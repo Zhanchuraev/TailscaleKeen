@@ -108,10 +108,6 @@ dialog>form>p,dialog>p{font-size:14px;line-height:22px;color:var(--text);margin-
 .drawer-tools .icon-button{width:36px;height:36px;color:var(--link)}
 .drawer-tools #appearance-close{border:1px solid var(--blue);border-radius:3px}
 .settings-drawer .outlined-field{margin:0 0 16px;flex:none}
-@media (forced-colors:none){
- .settings-drawer select,.login-language-field select{appearance:none;padding:0 32px 0 12px}
- .settings-drawer .outlined-field::after,.login-language-field::after{content:"";position:absolute;right:10px;top:calc(50% - 2px);border:4px solid transparent;border-top:5px solid var(--muted);pointer-events:none}
-}
 .drawer-links{display:flex;flex-direction:column;align-items:flex-start;gap:16px;line-height:22px}
 .drawer-links a{text-decoration:underline}
 .settings-bottom{margin-top:auto;padding-top:24px;display:grid;gap:16px}
@@ -951,14 +947,6 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 .publication .pub-line-count {margin-top:6px}
 .publication .pub-select {position:relative;margin:22px 0}
 .publication .pub-select>span {position:absolute;top:-9px;left:11px;padding:0 3px;font-size:12px;line-height:18px;color:var(--muted);background:var(--bg);pointer-events:none}
-.publication .pub-select [role=combobox] {display:block;width:100%;padding:0 32px 0 12px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;height:40px;font-size:14px;font-weight:400;line-height:22px;color:var(--text);background:var(--bg);border:1px solid var(--input-line);border-radius:4px}
-.publication .pub-select [role=combobox]::after {content:"";position:absolute;right:11px;top:18px;border:4px solid transparent;border-top-color:var(--muted)}
-.publication .pub-select [role=combobox]:is(:focus,[aria-expanded=true]) {border-color:var(--blue);outline:none}
-.publication .pub-select [aria-expanded=true]::after {border-top-color:transparent;border-bottom-color:var(--blue);top:13px}
-.publication [role=listbox] {position:fixed;z-index:10;overflow:auto;overscroll-behavior:contain;box-shadow:0 0 18px rgba(6,8,11,.5);border-radius:0 0 4px 4px;background:var(--bg);color:var(--text);scrollbar-width:thin}
-.publication [role=option] {display:flex;align-items:center;min-height:40px;line-height:22px;padding:8px 12px;cursor:pointer;overflow-wrap:anywhere}
-.publication [role=option]:is(:hover,.current,[aria-selected=true]) {background:var(--raised)}
-.publication [role=option][aria-disabled=true] {opacity:.55;cursor:not-allowed}
 .publication .pub-select+label.check-row {max-width:none}
 @container publication (max-width:720px) {
  .publication .pub-dialog {padding:20px}
@@ -974,3 +962,68 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 .pub-named details{margin:0 0 8px 8px}
 .pub-addresses{margin:6px 0;font-size:13px;max-height:140px;overflow:auto}
 .pub-dialog #pub-sources:has(.pub-named:not([hidden])){max-height:38vh}
+
+/* One choice field throughout the panel. Keep native form semantics and
+   the platform picker where customizable select is unavailable. */
+:root{--pick-scroll:#455977;--pick-shadow:0 4px 16px #06080b6b;--pick-hover:#26354b}
+:root[data-theme=light]{--pick-scroll:#c5c9cc;--pick-shadow:0 4px 16px #17273930;--pick-hover:#f2f5f7}
+.publication .pub-select [role=combobox]{display:block;width:100%;filter:none;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (forced-colors:none){
+ select:not([multiple],[size]),.publication .pub-select [role=combobox]{
+  --caret:var(--muted);
+  appearance:none;box-sizing:border-box;min-width:0;height:40px;padding:0 32px 0 12px;
+  color:var(--text);background-color:var(--bg);border:1px solid var(--input-line);border-radius:4px;
+  font:400 14px/22px Roboto,Arial,sans-serif;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  cursor:pointer;background-image:conic-gradient(from 319deg at 50% 100%,var(--caret) 0deg 82deg,transparent 83deg);
+  background-repeat:no-repeat;background-size:8px 5px;background-position:right 11px center;
+ }
+ select:not([multiple],[size]):disabled,.publication .pub-select button:disabled{opacity:.55;cursor:not-allowed}
+ select:not([multiple],[size]):focus,.publication .pub-select [role=combobox]:is(:focus,[aria-expanded=true]){
+  --caret:var(--blue);outline:none;border-color:var(--blue)
+ }
+ select:not([multiple],[size]):focus-visible,.publication .pub-select [role=combobox]:focus-visible{outline:1px solid var(--blue);outline-offset:0}
+ .publication .pub-select [aria-expanded=true],select:not([multiple],[size]):open{
+  --caret:var(--blue);border-color:var(--blue);outline:none;
+  background-image:conic-gradient(from 139deg at 50% 0,var(--caret) 0deg 82deg,transparent 83deg)
+ }
+ .publication .pub-select:has([aria-expanded=true])>span,.outlined-field:has(>select:open)>.field-caption{color:var(--link)}
+}
+.publication .pub-select [role=listbox]{
+ position:fixed;z-index:10;overflow:auto;overscroll-behavior:contain;
+ box-shadow:var(--pick-shadow);border-radius:0 0 4px 4px;background:var(--bg);color:var(--text);
+ scrollbar-width:thin;scrollbar-color:var(--pick-scroll) transparent
+}
+.publication .pub-select [role=option]{
+ display:flex;align-items:center;min-height:40px;line-height:22px;padding:8px 12px;cursor:pointer;overflow-wrap:anywhere
+}
+.publication .pub-select [role=option]:hover{background-color:var(--pick-hover)}
+.publication .pub-select [role=option]:is(.current,[aria-selected=true]){background:var(--raised)}
+.publication .pub-select [role=option].current:not([aria-selected=true]){box-shadow:inset 3px 0 var(--blue)}
+.publication .pub-select [role=option][aria-disabled=true]{opacity:.55;cursor:not-allowed}
+@supports (appearance:base-select) and selector(select::picker(select)){
+ @media (forced-colors:none){
+  select:not([multiple],[size]),select:not([multiple],[size])::picker(select){appearance:base-select}
+  select:not([multiple],[size]){position:relative;padding-block:8px}
+  select:not([multiple],[size])::picker-icon{
+   content:"";position:absolute;inset:0 0 0 auto;width:30px;background:inherit;
+   box-shadow:-5px 0 5px -1px var(--bg);pointer-events:none;
+  }
+  select:not([multiple],[size]) option::checkmark{display:none}
+  select:not([multiple],[size])::picker(select){
+   box-sizing:border-box;width:anchor-size(width);min-width:0;max-width:calc(100vw - 16px);
+   position-try-order:most-height;max-height:min(270px,calc(100% - 12px));margin:0 0 10px;padding:0;overflow:auto;overscroll-behavior:contain;
+   border:none;border-radius:0 0 4px 4px;box-shadow:var(--pick-shadow);
+   color:var(--text);background:var(--bg);font:400 14px/22px Roboto,Arial,sans-serif;
+   scrollbar-width:thin;scrollbar-color:var(--pick-scroll) transparent;
+  }
+  select:not([multiple],[size]) option{
+   display:flex;align-items:center;min-height:40px;padding:8px 12px;line-height:22px;
+   white-space:normal;overflow-wrap:anywhere;cursor:pointer;color:var(--text);
+  }
+  select:not([multiple],[size]) option[hidden]{display:none}
+  select:not([multiple],[size]) option:where(:enabled):hover{background:var(--pick-hover)}
+  select:not([multiple],[size]) option:is(:checked,:focus-visible){background:var(--raised);outline:none}
+  select:not([multiple],[size]) option:focus-visible:not(:checked){box-shadow:inset 3px 0 var(--blue)}
+  select:not([multiple],[size]) option:disabled{color:var(--muted);opacity:.65;cursor:not-allowed}
+ }
+}

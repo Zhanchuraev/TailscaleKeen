@@ -744,3 +744,77 @@ test('offline client and unreachable panel have distinct states, retry keeps rou
     assert.equal(await page.locator('.sidebar-bottom').count(),0);
     assert.equal(await field.inputValue(),'192.0.2.0/24');
 });
+
+test('appearance menu and sign-in use the shared picker, including keyboard and short screens',async t=>{
+    for(const [width,height,lang,theme,authenticated] of [
+        [320,580,'ru','dark',false],[390,590,'en','light',true],[1280,720,'ru','dark',true]
+    ]){
+        const p=await fixture(t,authenticated);
+        p.setDefaultTimeout(4500);
+        await p.setViewportSize({width,height});
+        await p.goto(origin+'/?lang='+lang+'#overview');
+        if(authenticated)await p.click('#theme');
+        const id=authenticated?'#theme-mode':'#login-language';
+        const field=p.locator(id);
+        await field.waitFor();
+        await p.evaluate(theme=>applyTheme(theme),theme);
+        const fancy=await p.evaluate(()=>CSS.supports('appearance','base-select')&&CSS.supports('selector(select::picker(select))'));
+        assert.equal(await field.evaluate(e=>e.getBoundingClientRect().height),40);
+        assert.equal(await field.evaluate(e=>getComputedStyle(e.parentElement,'::after').content),'none');
+        if(!fancy)continue;
+        const before=await field.inputValue();
+        await field.click();
+        await p.waitForSelector(id+':open');
+        const metrics=await field.evaluate(e=>{
+            const f=e.getBoundingClientRect(),o=e.options[e.selectedIndex],r=o.getBoundingClientRect();
+            const style=getComputedStyle(o),picker=getComputedStyle(e,'::picker(select)');
+            return {appearance:getComputedStyle(e).appearance,height:r.height,delta:Math.abs(r.width-f.width),
+              fits:r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1&&(r.top>=f.bottom-1||r.bottom<=f.top+1),
+              background:style.backgroundColor,panel:picker.backgroundColor};
+        });
+        assert.equal(metrics.appearance,'base-select');
+        assert.equal(metrics.height,40);
+        assert.ok(metrics.delta<=18&&metrics.fits,JSON.stringify(metrics));
+        assert.equal(metrics.background,theme==='dark'?'rgb(46, 61, 87)':'rgb(235, 235, 235)');
+        assert.equal(metrics.panel,theme==='dark'?'rgb(27, 36, 52)':'rgb(255, 255, 255)');
+        await p.keyboard.press('Escape');
+        await p.waitForSelector(id+':open',{state:'detached'});
+        assert.equal(await field.inputValue(),before);
+        if(authenticated){
+            assert.ok(await p.isVisible('#appearance[open]'));
+            await field.focus();await p.keyboard.press('Space');await p.waitForSelector(id+':open');
+            await p.keyboard.press('End');await p.keyboard.press('Enter');
+            assert.equal(await field.inputValue(),'dark');
+            await p.keyboard.press('Escape');await p.waitForSelector('#appearance[open]',{state:'detached'});
+        }
+    }
+});
+
+test('appearance menu styles apply to new selectors, long options and forced colors',async t=>{
+    const p=await fixture(t,false);
+    p.setDefaultTimeout(4500);
+    await p.setViewportSize({width:320,height:370});
+    await p.goto(origin+'/?lang=ru');
+    await p.waitForSelector('#login-language');
+    if(!await p.evaluate(()=>CSS.supports('appearance','base-select')&&CSS.supports('selector(select::picker(select))')))return;
+    await p.evaluate(()=>{
+        const e=document.createElement('select');
+        e.id='dynamic-test';
+        e.style.cssText='position:fixed;bottom:16px;left:20px;width:280px';
+        for(let i=0;i<24;i++) e.add(new Option(i===23?'fd7a:115c:a1e0:ab12:cd34:5678:1234:ffff/128 '+ 'Router'.repeat(12):'LAN '+i,String(i)));
+        e.options[1].disabled=true;
+        e.selectedIndex=23;
+        document.body.append(e);
+    });
+    const field=p.locator('#dynamic-test');
+    await field.click();
+    await p.waitForSelector('#dynamic-test:open');
+    assert.ok(await field.evaluate(e=>{
+        const option=e.selectedOptions[0],r=option.getBoundingClientRect(),f=e.getBoundingClientRect();
+        return r.height>40&&r.bottom<=f.top&&r.top>=0&&option.scrollWidth<=option.clientWidth+1&&r.width<=f.width+1;
+    }));
+    await p.keyboard.press('Home');await p.keyboard.press('ArrowDown');await p.keyboard.press('Enter');
+    assert.equal(await field.inputValue(),'2');
+    await p.emulateMedia({forcedColors:'active'});
+    assert.notEqual(await field.evaluate(e=>getComputedStyle(e).appearance),'base-select');
+});

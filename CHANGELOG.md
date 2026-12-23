@@ -1,5 +1,17 @@
 # Изменения
 
+## 1.27.1
+
+**Русский**
+
+- Единый вид выпадающих списков на странице входа, в настройках, управлении сетью, маршрутах и остальных формах. Выбранная строка выделяется, стрелка меняет направление, длинные значения переносятся в меню.
+- Список открывается с учётом свободного места. Проверены обе темы, короткие экраны и выбор с клавиатуры. Если браузер не поддерживает оформление раскрытого списка, используется его системное меню.
+
+**English**
+
+- A consistent picker on the sign-in page, in settings, network administration, routing and other forms. The selected row is highlighted, the arrow indicates the open state and long options wrap.
+- Menus use available space above or below the field. Tested both themes, short viewports and keyboard navigation. Browsers without customizable select support keep their platform menu.
+
 ## 1.27.0
 
 **Русский**

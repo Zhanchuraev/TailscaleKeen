@@ -224,10 +224,10 @@ const publicationPanel=(()=>{
    }
   }
   function open(){
-   const rect=btn.getBoundingClientRect(),below=innerHeight-rect.bottom-12,up=below<190&&rect.top>below;
-   const height=Math.max(50,Math.min(270,up?rect.top-12:below));
+   const rect=btn.getBoundingClientRect(),below=innerHeight-rect.bottom-12,above=rect.top-22,up=below<270&&above>below;
+   const height=Math.max(50,Math.min(270,up?above:below));
    Object.assign(box.style,{left:rect.left+'px',width:rect.width+'px',maxHeight:height+'px',
-    top:up?'auto':rect.bottom+'px',bottom:up?(innerHeight-rect.top)+'px':'auto'});
+    top:up?'auto':rect.bottom+'px',bottom:up?(innerHeight-rect.top+10)+'px':'auto'});
    box.hidden=false;btn.setAttribute('aria-expanded','true');
    move(index<0?items.findIndex(v=>!v.disabled):index);
   }
