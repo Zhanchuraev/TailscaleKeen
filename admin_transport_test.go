@@ -80,6 +80,10 @@ func TestAdminPinAndAddressPolicy(t *testing.T) {
 
 func TestAdminEndpointBoundaries(t *testing.T) {
 	app := testPanel(t)
+	pw := b64Token()
+	if err := app.acc.setup(M{"username": "test", "password": pw, "password_confirm": pw}); err != nil {
+		t.Fatal(err)
+	}
 	sid, s := app.createSession("test")
 	const canary = "credential-do-not-log"
 	for _, tc := range []struct {
