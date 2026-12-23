@@ -1,0 +1,63 @@
+/* Management shares the router UI's form, table, typography and theme tokens. */
+#admin-shell{container:admin / inline-size;overflow-wrap:anywhere;min-width:0}
+#admin-shell .error:empty,#admin-status:empty{display:none}
+#admin-shell .section-heading{align-items:center;gap:12px 24px;flex-wrap:wrap}
+#admin-shell .admin-header h2{margin-bottom:4px}
+#admin-shell .actions,#admin-editor .dialog-actions{display:flex;flex-wrap:wrap;gap:10px 14px}
+#admin-shell .admin-header{margin-bottom:24px}
+#admin-status{margin:0 0 16px}
+#admin-shell .serve-tabs button{min-width:0;gap:6px}
+#admin-shell .admin-guide{max-width:780px}
+.admin-guide ol{padding-inline-start:24px}
+.admin-guide li{padding-left:6px;margin-block:20px}
+.admin-guide li::marker{font-weight:500;color:var(--link)}
+.admin-command,.admin-open,.admin-forward{display:flex;align-items:center;flex-wrap:wrap;gap:12px 16px}
+.admin-open,.admin-command{margin-top:12px}
+.admin-command{background:var(--sidebar);padding:12px 16px;border-radius:4px}
+.admin-command code{flex:1 1 270px;user-select:all;white-space:pre-wrap}
+.admin-open code{color:var(--muted)}
+.admin-forward .outlined-field{width:178px;max-width:100%;margin-bottom:0}
+#admin-shell .admin-connect{max-width:570px}
+#admin-login .outlined-field{max-width:420px}
+#admin-trust{margin-block:-14px;padding-block:4px}
+#admin-login .muted{margin-top:-14px}
+#admin-login button{min-height:40px}
+#admin-login + details{font-size:14px}
+#admin-login + details code{display:block;width:fit-content;background:var(--sidebar);padding:10px 14px;margin-top:8px;user-select:all}
+#admin-results .admin-table{table-layout:fixed;min-width:0}
+#admin-results .admin-table :is(th,td){white-space:normal;overflow-wrap:anywhere;text-align:left}
+.admin-table td small{display:block;margin-top:2px;color:var(--muted)}
+.admin-table td small.admin-warn{color:var(--warn)}
+.admin-table .text-link{white-space:normal;text-align:left;overflow-wrap:anywhere;max-width:100%;min-height:30px}
+#admin-editor{overflow-wrap:anywhere}
+#admin-editor .outlined-field{max-width:none}
+#admin-editor .definition{grid-template-columns: minmax(0,35%) minmax(0,1fr)}
+#admin-editor .definition dd{white-space:normal;overflow-wrap:anywhere}
+#admin-editor .definition dt{padding-inline-end:12px}
+#admin-editor .check-row{padding:9px 0;border-bottom:1px solid var(--line);cursor:pointer}
+#admin-choices,.admin-diff{max-height:min(41dvh,370px);overflow:auto;overscroll-behavior:contain}
+#admin-choices{padding-left:4px}
+.admin-diff{max-height:22dvh;margin-bottom:16px}
+@container admin (max-width:720px){
+ #admin-shell .admin-header,.admin-tools{align-items:flex-start}
+ #admin-shell .admin-tools input{max-width:none}
+ #admin-shell .admin-tabs button{font-size:14px;padding-inline:8px}
+ #admin-shell .admin-tabs{flex-wrap:wrap}
+ .admin-table,.admin-table tbody,.admin-table tr{display:block;width:100%}
+ .admin-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #admin-results .admin-table tr{padding:10px 0;border-block-start:1px solid var(--line)}
+ #admin-results .admin-table td{display:block;position:relative;padding:4px 0 4px 37%;min-height:30px;border:0}
+ #admin-results .admin-table td::before{content:attr(data-label);position:absolute;left:0;top:4px;width:35%;font-size:12px;color:var(--muted)}
+ #admin-results .admin-table td:first-child{padding-left:0;font-weight:500}
+ #admin-results .admin-table td:first-child::before{display:none}
+ .admin-forward{gap:0 12px}
+ .admin-forward .outlined-field{width:100%;margin-top:18px}
+ #admin-shell .admin-tools button,.admin-guide .button,.admin-command button{flex:1 1 auto;min-height:40px}
+}
+@media (max-width:480px){
+ #admin-editor{padding:20px 16px}
+ #admin-editor h2{font-size:20px;line-height:26px}
+ #admin-editor .dialog-actions button{flex-grow:1;min-height:40px}
+ #admin-editor .definition{font-size:13px;grid-template-columns: minmax(0,40%) minmax(0,1fr)}
+ #admin-editor .definition dt{padding-inline-end:8px}
+}

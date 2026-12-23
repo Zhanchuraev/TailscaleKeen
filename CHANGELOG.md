@@ -1,5 +1,19 @@
 # Изменения
 
+## 1.26.0
+
+**Русский**
+
+- Появился раздел «Управление сетью» для нового API Headscale 0.30 и официального Tailscale API v2. Для подключения нужен API-токен, настройки VPN роутера сохраняются.
+- В карточке устройства можно проверить его адреса, одобрить маршруты и Exit Node, переименовать устройство или удалить регистрацию. В Headscale можно также создать пользователя и зарегистрировать устройство по коду из браузера.
+- Ввод токена доступен через локальный SSH-туннель или HTTPS. Для HTTP в локальной сети панель показывает готовую команду. Сеанс завершается при выходе из раздела и после 10 минут бездействия. [Инструкция](README.ru.md#управление-сетью)
+
+**English**
+
+- Network administration supports the new Headscale 0.30 API and Tailscale API v2. Connecting with an API token leaves the router's VPN profile unchanged.
+- Inspect devices, review access, approve routes and exit nodes, rename and remove devices. Headscale also supports user creation and registration by request ID.
+- Token entry requires a local SSH tunnel or HTTPS. LAN HTTP shows the appropriate SSH command. Credentials expire on leaving the view or after ten idle minutes. [Guide](README.md#network-administration)
+
 ## 1.25.0
 
 **Русский**

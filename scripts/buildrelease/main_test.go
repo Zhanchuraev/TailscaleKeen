@@ -56,6 +56,7 @@ func TestLegacyAssets(t *testing.T) {
 		}
 	}
 	search := files["web/search.js"]
+	adminJS, adminCSS := files["web/admin.js"], files["web/admin.css"]
 	const version = "1.99.7"
 	hash := strings.Repeat("a", 64)
 	if err := legacyAssets(files, version, hash); err != nil {
@@ -67,6 +68,9 @@ func TestLegacyAssets(t *testing.T) {
 	}
 	if !bytes.Contains(files["web/app.js"], js) || !bytes.Contains(files["web/app.js"], wake) || !bytes.Contains(files["web/keenetic.css"], css) {
 		t.Fatal("routing assets missing from the compatibility bundle")
+	}
+	if len(adminJS) == 0 || len(adminCSS) == 0 || !bytes.Contains(files["web/app.js"], adminJS) || !bytes.Contains(files["web/keenetic.css"], adminCSS) {
+		t.Fatal("administration assets missing from legacy bundle")
 	}
 	if len(search) == 0 || !bytes.Contains(files["web/app.js"], search) {
 		t.Fatal("settings search missing from the compatibility bundle")

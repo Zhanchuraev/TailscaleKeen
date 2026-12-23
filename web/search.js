@@ -22,6 +22,7 @@ function initSettingsSearch(){
   ['system','[name=ssh]','Tailscale SSH','терминал'],
   ['system','[name=webclient]','Встроенный веб-клиент','web client webclient'],
   ['system','#purge-plan','Полное удаление','purge uninstall удалить клиент панель'],
+  ['admin','h1','Управление сетью','headscale tailscale сервер api токен ключ администратора регистрация устройства пользователи одобрение маршрутов token admin users devices approve routes exit node'],
   ['profiles','h1','Профили подключения','headscale переключение сети profile switch account'],
   ['routes','#routes-form','Маршруты подсетей','advertise routes subnet опубликовать раздача подсети маршрутов'],
   ['routes','[name=accept_routes]','Принимать маршруты','accept routes приём маршрутов других устройств'],

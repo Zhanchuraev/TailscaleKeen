@@ -1,0 +1,510 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+// Neither the browser nor an API response can supply an endpoint or HTTP verb.
+// The authenticated handler validates the configured origin and pins its dialer.
+type adminRequest struct {
+	Provider     string   `json:"provider"`
+	Server       string   `json:"server"`
+	Token        string   `json:"token"`
+	Action       string   `json:"action"`
+	ID           string   `json:"id"`
+	Revision     string   `json:"revision"`
+	Name         string   `json:"name"`
+	PreviousName string   `json:"previousName"`
+	Approved     []string `json:"approved"`
+	Previous     []string `json:"previous"`
+	Authorized   *bool    `json:"authorized"`
+	AuthID       string   `json:"authId"`
+	UserID       string   `json:"userId"`
+}
+
+// Only these fields may be returned to the browser. Do not proxy raw device
+// objects: both APIs include key material and internal connectivity details.
+type adminDevice struct {
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Hostname          string   `json:"hostname"`
+	User              string   `json:"user"`
+	IPs               []string `json:"ips"`
+	Online            bool     `json:"online"`
+	LastSeen          string   `json:"lastSeen"`
+	Created           string   `json:"created"`
+	Expiry            string   `json:"expiry"`
+	Tags              []string `json:"tags"`
+	Authorized        *bool    `json:"authorized,omitempty"`
+	Revision          string   `json:"revision,omitempty"`
+	RoutesUnavailable bool     `json:"routesUnavailable,omitempty"`
+	adminRoutes
+}
+
+type adminRoutes struct {
+	Advertised []string `json:"advertised"`
+	Approved   []string `json:"approved"`
+}
+
+type adminUser struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+	Email       string `json:"email"`
+}
+
+type adminOverview struct {
+	Devices []adminDevice `json:"devices"`
+	Users   []adminUser   `json:"users"`
+	Warning string        `json:"warning,omitempty"`
+}
+
+type adminDirectoryUser struct {
+	adminUser
+	Login string `json:"loginName"`
+}
+
+func (u adminDirectoryUser) public() adminUser {
+	if u.Name == "" {
+		u.Name = u.Login
+	}
+	if u.Email == "" && strings.Contains(u.Login, "@") {
+		u.Email = u.Login
+	}
+	return u.adminUser
+}
+
+type adminRouteFields struct {
+	Advertised []string `json:"advertisedRoutes"`
+	Enabled    []string `json:"enabledRoutes"`
+}
+
+func (r adminRouteFields) public() adminRoutes {
+	return adminRoutes{append([]string{}, r.Advertised...), append([]string{}, r.Enabled...)}
+}
+
+// Headscale /api/headscale/v0 and Tailscale /api/v2 share the route fields.
+// Headscale v0 name is the editable label. hostname remains device-reported.
+type adminNode struct {
+	ID, NodeID, Name, Hostname, User             string
+	LastSeen, Created, Expiry, Expires, Revision string
+	ConnectedToControl, KeyExpiryDisabled        bool
+	Authorized, Approved                         *bool
+	Tags, Addresses                              []string
+	Owner                                        struct {
+		User adminDirectoryUser
+		Tags []string
+	}
+	adminRouteFields
+}
+
+func (n adminNode) public(cloud bool) adminDevice {
+	d := adminDevice{ID: n.ID, Name: n.Name, Hostname: n.Hostname, Online: n.ConnectedToControl,
+		IPs: append([]string{}, n.Addresses...), LastSeen: n.LastSeen, Created: n.Created,
+		adminRoutes:       n.adminRouteFields.public(),
+		RoutesUnavailable: n.Advertised == nil || n.Enabled == nil}
+	if cloud {
+		if n.NodeID != "" {
+			d.ID = n.NodeID
+		}
+		d.Name, _, _ = strings.Cut(n.Name, ".")
+		d.User, d.Authorized = n.User, n.Authorized
+		if !n.KeyExpiryDisabled {
+			d.Expiry = n.Expires
+		}
+		d.Tags = append([]string{}, n.Tags...)
+	} else {
+		d.User, d.Authorized, d.Expiry, d.Revision = n.Owner.User.public().Name, n.Approved, n.Expiry, n.Revision
+		d.Tags = append([]string{}, n.Owner.Tags...)
+	}
+	return d
+}
+
+const (
+	adminMaxRows  = 4096
+	adminMaxBytes = 8 << 20
+)
+
+var (
+	adminCloudID     = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	adminDeviceName  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	adminAuthID      = regexp.MustCompile(`^hskey-authreq-[a-zA-Z0-9_-]{1,50}$`)
+	errAdminRequest  = errors.New("Проверьте параметры операции.")
+	errAdminInvalid  = errors.New("Не удалось прочитать ответ API. Проверьте адрес сервера и версию API.")
+	errAdminConflict = errors.New("Данные изменились. Обновите список и проверьте выбор.")
+	errAdminSize     = errors.New("Слишком большой ответ API. Данные не применены.")
+	errAdminUnknown  = errors.New("Результат операции неизвестен. Обновите список перед повторной попыткой.")
+)
+
+func adminNumericID(id string) bool {
+	n, err := strconv.ParseUint(id, 10, 64)
+	return err == nil && n != 0 && strconv.FormatUint(n, 10) == id
+}
+
+type adminAPI struct {
+	ctx         context.Context
+	client      *http.Client
+	base, token string
+	cloud       bool
+	remaining   int64
+}
+
+func adminProvider(ctx context.Context, client *http.Client, req adminRequest) (any, error) {
+	u, err := url.Parse(req.Server)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || req.Server != "https://"+u.Host ||
+		client == nil || req.Token == "" || len(req.Token) > 4096 || strings.IndexFunc(req.Token, func(x rune) bool { return x < 33 || x > 126 }) >= 0 {
+		return nil, errAdminRequest
+	}
+	// Refuse even same-origin redirects. Data-changing calls must not silently
+	// turn into GETs, or be replayed against other URLs.
+	httpClient := *client
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	httpClient.Jar = nil
+	a := adminAPI{ctx: ctx, client: &httpClient, token: req.Token, remaining: adminMaxBytes}
+	switch req.Provider {
+	case "headscale":
+		a.base = req.Server + "/api/headscale/v0"
+	case "tailscale":
+		if req.Server != "https://api.tailscale.com" {
+			return nil, errAdminRequest
+		}
+		a.base = req.Server + "/api/v2"
+		a.cloud = true
+	default:
+		return nil, errAdminRequest
+	}
+	switch req.Action {
+	case "list":
+		return a.overview()
+	case "getRoutes":
+		if !a.cloud || !adminCloudID.MatchString(req.ID) {
+			return nil, errAdminRequest
+		}
+		return a.cloudRoutes(req.ID)
+	case "createUser":
+		if a.cloud || len(req.Name) > 254 || req.Name == "" || strings.IndexFunc(req.Name, func(x rune) bool { return unicode.IsControl(x) || unicode.IsSpace(x) }) >= 0 {
+			return nil, errAdminRequest
+		}
+		err = a.call(http.MethodPost, "/users", map[string]string{"name": req.Name}, "", nil)
+	case "register":
+		if a.cloud || !adminNumericID(req.UserID) || !adminAuthID.MatchString(req.AuthID) {
+			return nil, errAdminRequest
+		}
+		err = a.call(http.MethodPost, "/auth-requests/"+req.AuthID+"/register", map[string]string{"userId": req.UserID}, "", nil)
+	case "routes", "rename", "delete", "authorize":
+		err = a.update(req)
+	default:
+		return nil, errAdminRequest
+	}
+	if err != nil {
+		return nil, err
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
+// Never expose upstream bodies, Location headers, or url.Error (request URLs
+// can contain a registration ID). Bound the combined size across all pages.
+func (a *adminAPI) call(method, path string, payload any, revision string, output any) error {
+	var body io.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return errAdminRequest
+		}
+		body = bytes.NewReader(data)
+	}
+	r, err := http.NewRequestWithContext(a.ctx, method, a.base+path, body)
+	if err != nil {
+		return errAdminRequest
+	}
+	r.Header.Set("Authorization", "Bearer "+a.token)
+	r.Header.Set("Accept", "application/json")
+	if body != nil {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	if revision != "" {
+		if len(revision) > 256 || strings.IndexFunc(revision, func(x rune) bool { return x < 33 || x > 126 || x == '"' || x == '\\' }) >= 0 {
+			return errAdminInvalid
+		}
+		r.Header.Set("If-Match", `"`+revision+`"`)
+	}
+	res, err := a.client.Do(r)
+	if err != nil {
+		if method != http.MethodGet {
+			return errAdminUnknown
+		}
+		return errors.New("Не удалось подключиться к API. Проверьте адрес, DNS и сертификат сервера.")
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
+	case http.StatusUnauthorized:
+		return errors.New("Токен недействителен или срок его действия истёк.")
+	case http.StatusForbidden:
+		return errors.New("У токена недостаточно прав для этой операции.")
+	case http.StatusConflict, http.StatusPreconditionFailed:
+		return errAdminConflict
+	case http.StatusNotFound:
+		return errors.New("Объект или метод API не найден. Проверьте адрес, версию сервера и актуальность запроса.")
+	case http.StatusTooManyRequests:
+		return errors.New("Сервер ограничил число запросов. Повторите позже.")
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return errors.New("Сервер отклонил параметры операции. Проверьте введённые данные.")
+	default:
+		if method != http.MethodGet && res.StatusCode >= 500 {
+			return errAdminUnknown
+		}
+		return errors.New("Запрос к API не выполнен. Код HTTP " + strconv.Itoa(res.StatusCode) + ".")
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, a.remaining+1))
+	a.remaining -= int64(len(data))
+	if err != nil || a.remaining < 0 {
+		if method != http.MethodGet {
+			return errAdminUnknown
+		}
+		if err != nil {
+			return errAdminInvalid
+		}
+		return errAdminSize
+	}
+	if output == nil {
+		if len(bytes.TrimSpace(data)) > 0 && !json.Valid(data) {
+			return errAdminUnknown
+		}
+		return nil
+	}
+	if json.Unmarshal(data, output) != nil {
+		return errAdminInvalid
+	}
+	// A gateway may unexpectedly echo the Authorization value in a reply.
+	// Only inspect the decoded fields retained by our provider.
+	if len(a.token) >= 16 {
+		fields, err := json.Marshal(output)
+		if err != nil || bytes.Contains(fields, []byte(a.token)) {
+			return errAdminInvalid
+		}
+	}
+	return nil
+}
+
+func (a *adminAPI) overview() (adminOverview, error) {
+	o := adminOverview{Devices: []adminDevice{}, Users: []adminUser{}}
+	ids := map[string]bool{}
+	err := a.pages(false, func(page adminPage) error {
+		rows := page.Nodes
+		if a.cloud {
+			rows = page.Devices
+		}
+		if rows == nil {
+			return errAdminInvalid
+		}
+		if len(o.Devices)+len(rows) > adminMaxRows {
+			return errAdminSize
+		}
+		for _, n := range rows {
+			d := n.public(a.cloud)
+			if ids[d.ID] || !a.validID(d.ID) {
+				return errAdminInvalid
+			}
+			ids[d.ID] = true
+			o.Devices = append(o.Devices, d)
+		}
+		return nil
+	})
+	if err != nil {
+		return adminOverview{}, err
+	}
+	// An OAuth client may be entitled to read devices only. Never return a
+	// partial list of users, particularly when selecting a registration owner.
+	err = a.pages(true, func(page adminPage) error {
+		if page.Users == nil {
+			return errAdminInvalid
+		}
+		if len(o.Users)+len(page.Users) > adminMaxRows {
+			return errAdminSize
+		}
+		for _, u := range page.Users {
+			if !a.validID(u.ID) {
+				return errAdminInvalid
+			}
+			o.Users = append(o.Users, u.public())
+		}
+		return nil
+	})
+	if err != nil {
+		o.Users = []adminUser{}
+		o.Warning = "Список пользователей недоступен. " + err.Error()
+	}
+	return o, nil
+}
+
+type adminPage struct {
+	Devices       []adminNode
+	Nodes         []adminNode
+	Users         []adminDirectoryUser
+	NextPageToken string
+}
+
+func (a *adminAPI) pages(users bool, visit func(adminPage) error) error {
+	path := "/nodes?pageSize=200"
+	if users {
+		path = "/users?pageSize=200"
+	}
+	if a.cloud {
+		path = "/tailnet/-/devices?fields=all"
+		if users {
+			path = "/tailnet/-/users"
+		}
+	}
+	seen := map[string]bool{}
+	for suffix := ""; ; {
+		var page adminPage
+		if err := a.call(http.MethodGet, path+suffix, nil, "", &page); err != nil {
+			return err
+		}
+		if err := visit(page); err != nil {
+			return err
+		}
+		token := page.NextPageToken
+		if token == "" {
+			return nil
+		}
+		if a.cloud || seen[token] || len(token) > 4096 || len(seen) >= 32 {
+			return errAdminInvalid
+		}
+		seen[token] = true
+		suffix = "&pageToken=" + url.QueryEscape(token)
+	}
+}
+
+func (a *adminAPI) validID(id string) bool {
+	if a.cloud {
+		return adminCloudID.MatchString(id)
+	}
+	return adminNumericID(id)
+}
+
+func (a *adminAPI) cloudRoutes(id string) (adminRoutes, error) {
+	var r adminRouteFields
+	if err := a.call(http.MethodGet, "/device/"+id+"/routes", nil, "", &r); err != nil {
+		return adminRoutes{}, err
+	}
+	if r.Advertised == nil || r.Enabled == nil {
+		return adminRoutes{}, errAdminInvalid
+	}
+	return r.public(), nil
+}
+
+func (a *adminAPI) update(req adminRequest) error {
+	if !a.validID(req.ID) {
+		return errAdminRequest
+	}
+	path, query := "/nodes/"+req.ID, ""
+	if a.cloud {
+		path, query = "/device/"+req.ID, "?fields=all"
+	}
+	var n adminNode
+	if err := a.call(http.MethodGet, path+query, nil, "", &n); err != nil {
+		return err
+	}
+	d := n.public(a.cloud)
+	if d.ID != req.ID || (!a.cloud && (d.Revision == "" || d.Revision != req.Revision)) {
+		return errAdminConflict
+	}
+	if req.Action != "routes" && d.Name != req.PreviousName {
+		return errAdminConflict
+	}
+	switch req.Action {
+	case "delete":
+		if d.Name == "" {
+			return errAdminRequest
+		}
+		return a.call(http.MethodDelete, path, nil, d.Revision, nil)
+	case "rename":
+		if !adminDeviceName.MatchString(req.Name) {
+			return errors.New("Для имени устройства используйте до 63 строчных латинских букв, цифр и дефисов. Дефис допускается только внутри имени.")
+		}
+		body := map[string]string{"name": req.Name}
+		if a.cloud {
+			return a.call(http.MethodPost, path+"/name", body, "", nil)
+		}
+		return a.call(http.MethodPatch, path, body, d.Revision, nil)
+	case "authorize":
+		if req.Authorized == nil || d.Authorized == nil {
+			return errAdminRequest
+		}
+		if *d.Authorized == *req.Authorized {
+			return nil
+		}
+		if a.cloud {
+			return a.call(http.MethodPost, path+"/authorized", map[string]bool{"authorized": *req.Authorized}, "", nil)
+		}
+		return a.call(http.MethodPut, path+"/approval", map[string]bool{"approved": *req.Authorized}, d.Revision, nil)
+	case "routes":
+		routes := d.adminRoutes
+		method := http.MethodPut
+		if a.cloud {
+			var err error
+			routes, err = a.cloudRoutes(req.ID)
+			if err != nil {
+				return err
+			}
+			method = http.MethodPost
+		} else if d.RoutesUnavailable {
+			return errAdminInvalid
+		}
+		if err := routes.check(req); err != nil {
+			return err
+		}
+		return a.call(method, path+"/routes", map[string][]string{"routes": req.Approved}, d.Revision, nil)
+	}
+	return errAdminRequest
+}
+
+// A route update is a full replacement. Allow retaining existing approvals
+// after an advertisement is withdrawn, but never enable a new unoffered route.
+func (r adminRoutes) check(req adminRequest) error {
+	if req.Approved == nil || req.Previous == nil || len(req.Approved) > 4096 {
+		return errAdminRequest
+	}
+	if !slices.Equal(sortedAdminRoutes(r.Approved), sortedAdminRoutes(req.Previous)) {
+		return errAdminConflict
+	}
+	allowed := map[string]bool{}
+	for _, s := range r.Approved {
+		allowed[s] = true
+	}
+	for _, s := range r.Advertised {
+		allowed[s] = true
+	}
+	chosen := map[string]bool{}
+	for _, s := range req.Approved {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || p.Masked() != p || chosen[s] || !allowed[s] {
+			return errors.New("Список маршрутов изменился или содержит недоступную сеть. Обновите список.")
+		}
+		chosen[s] = true
+	}
+	if chosen["0.0.0.0/0"] != chosen["::/0"] {
+		return errors.New("Для Exit Node выберите оба маршрута по умолчанию или отключите оба.")
+	}
+	return nil
+}
+
+func sortedAdminRoutes(in []string) []string {
+	out := slices.Clone(in)
+	slices.Sort(out)
+	return out
+}

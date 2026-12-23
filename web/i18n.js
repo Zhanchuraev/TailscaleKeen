@@ -633,6 +633,25 @@ const enMessages = {
     "Адрес Tailscale": "Tailscale address",
     "Состояние": "Status",
     "Управление": "Management",
+    "Управление сетью": "Network administration",
+    "Недоступен публичный HTTPS-адрес API.": "The public HTTPS address of the API is unavailable.",
+    "Откройте панель по HTTPS или через локальный SSH-туннель.": "Open the panel over HTTPS or a local SSH tunnel.",
+    "Укажите адрес HTTPS без пути и параметров. Доступны порты 443 и 8443.": "Use an HTTPS address without a path or parameters. Ports 443 and 8443 are supported.",
+    "Дождитесь окончания предыдущего запроса к API.": "Wait for the previous API request to complete.",
+    "Проверьте параметры операции.": "Check the operation parameters.",
+    "Не удалось прочитать ответ API. Проверьте адрес сервера и версию API.": "Could not read the API response. Check the server address and API version.",
+    "Данные изменились. Обновите список и проверьте выбор.": "The data has changed. Refresh the list and review your selection.",
+    "Слишком большой ответ API. Данные не применены.": "The API response is too large. No data has been applied.",
+    "Результат операции неизвестен. Обновите список перед повторной попыткой.": "The operation result is unknown. Refresh the list before trying again.",
+    "Не удалось подключиться к API. Проверьте адрес, DNS и сертификат сервера.": "Could not connect to the API. Check the server address, DNS and certificate.",
+    "Токен недействителен или срок его действия истёк.": "The token is invalid or has expired.",
+    "У токена недостаточно прав для этой операции.": "The token does not have permission for this action.",
+    "Объект или метод API не найден. Проверьте адрес, версию сервера и актуальность запроса.": "API method or object not found. Check the server address, version and request.",
+    "Сервер ограничил число запросов. Повторите позже.": "Server rate limit reached. Try again later.",
+    "Сервер отклонил параметры операции. Проверьте введённые данные.": "The server rejected the parameters. Check your entries.",
+    "Для имени устройства используйте до 63 строчных латинских букв, цифр и дефисов. Дефис допускается только внутри имени.": "Use up to 63 lowercase letters, digits and internal hyphens for the device name.",
+    "Список маршрутов изменился или содержит недоступную сеть. Обновите список.": "Routes have changed or include an unavailable network. Refresh the list.",
+    "Для Exit Node выберите оба маршрута по умолчанию или отключите оба.": "For an exit node, enable or disable both default routes together.",
     "Подтвердите вход в браузере:": "Confirm sign-in in your browser:",
     "Открыть страницу регистрации": "Open registration page",
     "Tailscale на роутере: устройства, защищённые маршруты и выход в интернет.": "Devices, subnet routes and internet access through Tailscale on this router.",
@@ -1695,6 +1714,7 @@ for (const picker of [loginLanguage, document.getElementById('appearance-languag
 // Use complete, anchored templates for the few backend messages that contain
 // arguments. Never translate the argument itself (a policy, interface or IP).
 const parameterizedMessages = [
+    ['Запрос к API не выполнен. Код HTTP {}.', 'The API request failed with HTTP {}.'],
     ['Маршруты внешних адресов · {}', 'Public routes · {}'],
     ['Автоматические подсети · {}', 'Automatic subnets · {}'],
     ['Ограничения IPv4 · {}', 'IPv4 limits · {}'],
@@ -1818,6 +1838,8 @@ function panelMessage(message) {
         return message;
     }
     if (Object.hasOwn(enMessages, message)) return uiText(message);
+    const userWarning = 'Список пользователей недоступен. ';
+    if (message.startsWith(userWarning)) return 'User list unavailable. ' + panelMessage(message.slice(userWarning.length));
     for (const [prefix, suffix, english] of parameterizedMessages) {
         if (message.startsWith(prefix) && message.endsWith(suffix)) {
             const value = message.slice(prefix.length, message.length - suffix.length);

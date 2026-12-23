@@ -1,0 +1,180 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Even with an authenticated cookie, never accept an administrator's API token
+// over cleartext LAN HTTP. Do not infer transport security from forwarded headers.
+// SSH local forwarding to 127.0.0.1 must loop back at both ends.
+func adminSecureRequest(r *http.Request) bool {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if r.Header.Get("Origin") != scheme+"://"+r.Host {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	h := r.Host
+	if name, _, err := net.SplitHostPort(h); err == nil {
+		h = name
+	}
+	remote, err := netip.ParseAddr(clientIP(r))
+	return (h == "127.0.0.1" || h == "::1" || h == "[::1]") && err == nil && remote.Unmap().IsLoopback()
+}
+
+var adminLabel = regexp.MustCompile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+func adminOrigin(provider, raw string) (string, error) {
+	const ts = "https://api.tailscale.com"
+	if provider == "tailscale" && (raw == "" || raw == ts) {
+		return ts, nil
+	}
+	if provider != "headscale" || len(raw) > 280 {
+		return "", errAdminRequest
+	}
+	raw = strings.TrimSuffix(raw, "/")
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || raw != "https://"+u.Host ||
+		strings.HasSuffix(u.Host, ":") || (u.Port() != "" && u.Port() != "443" && u.Port() != "8443") {
+		return "", errAdminRequest
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "api.tailscale.com" || len(host) > 253 || !strings.Contains(host, ".") {
+		return "", errAdminRequest
+	}
+	for _, p := range strings.Split(host, ".") {
+		if !adminLabel.MatchString(p) {
+			return "", errAdminRequest
+		}
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && !adminPublic(ip) {
+		return "", errAdminRequest
+	}
+	return raw, nil
+}
+
+func adminPublic(ip netip.Addr) bool {
+	if ip.Is4() {
+		return exitProbePublic(ip) && !netip.MustParsePrefix("192.88.99.0/24").Contains(ip)
+	}
+	// Only public IPv6 unicast. Exclude translation, documentation and transitional blocks.
+	if !netip.MustParsePrefix("2000::/3").Contains(ip) || ip.Zone() != "" {
+		return false
+	}
+	for _, s := range []string{"2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20"} {
+		if netip.MustParsePrefix(s).Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+var errAdminDial = errors.New("Недоступен публичный HTTPS-адрес API.")
+
+type adminLookup func(context.Context, string, string) ([]netip.Addr, error)
+
+// Resolve once for the operation. Only connect to validated addresses. The DNS
+// name stays in the URL and in TLS verification, including after paging.
+func adminClient(ctx context.Context, origin string, lookup adminLookup) (*http.Client, error) {
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" {
+		return nil, errAdminDial
+	}
+	host, port := u.Hostname(), u.Port()
+	if port == "" {
+		port = "443"
+	}
+	ips, err := lookup(ctx, "ip", host)
+	if err != nil || len(ips) == 0 || len(ips) > 64 {
+		return nil, errAdminDial
+	}
+	for i, addr := range ips {
+		ip := addr.Unmap()
+		ips[i] = ip
+		if !adminPublic(ip) {
+			return nil, errAdminDial
+		}
+	}
+	address := net.JoinHostPort(host, port)
+	d := &net.Dialer{Timeout: 4 * time.Second}
+	tr := &http.Transport{
+		Proxy: nil, DisableCompression: true, MaxResponseHeaderBytes: 64 << 10, MaxConnsPerHost: 2,
+		ResponseHeaderTimeout: 10 * time.Second, TLSHandshakeTimeout: 6 * time.Second,
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr != address || network != "tcp" {
+				return nil, errAdminDial
+			}
+			for _, ip := range ips {
+				if ctx.Err() != nil {
+					break
+				}
+				c, e := d.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), port))
+				if e == nil {
+					return c, nil
+				}
+			}
+			return nil, errAdminDial
+		},
+	}
+	return &http.Client{Transport: tr, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+}
+
+func (a *App) adminCall(r *http.Request, data M) (any, error) {
+	if !adminSecureRequest(r) {
+		return nil, E("Откройте панель по HTTPS или через локальный SSH-туннель.", 403)
+	}
+	if r.ContentLength > 512<<10 {
+		return nil, E("Недопустимый размер запроса", 413)
+	}
+	var q adminRequest
+	dec := json.NewDecoder(bytes.NewReader(jsonBytes(data)))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&q) != nil || q.Token == "" || len(q.Token) > 4096 || q.Action == "" {
+		return nil, E(errAdminRequest.Error())
+	}
+	if (q.Provider == "headscale" && strings.HasPrefix(q.Token, "tskey-")) ||
+		(q.Provider == "tailscale" && strings.HasPrefix(q.Token, "hskey-")) ||
+		strings.HasPrefix(q.Token, "tskey-auth-") || strings.HasPrefix(q.Token, "tskey-client-") ||
+		strings.HasPrefix(q.Token, "hskey-auth-") || strings.HasPrefix(q.Token, "hskey-authreq-") {
+		return nil, E(errAdminRequest.Error())
+	}
+	origin, err := adminOrigin(q.Provider, q.Server)
+	if err != nil {
+		return nil, E("Укажите адрес HTTPS без пути и параметров. Доступны порты 443 и 8443.")
+	}
+	q.Server = origin
+	select {
+	case a.adminSem <- struct{}{}:
+		defer func() { <-a.adminSem }()
+	default:
+		return nil, E("Дождитесь окончания предыдущего запроса к API.", 429)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	client, err := adminClient(ctx, origin, net.DefaultResolver.LookupNetIP)
+	if err != nil {
+		return nil, E(errAdminDial.Error())
+	}
+	defer client.CloseIdleConnections()
+	result, err := adminProvider(ctx, client, q)
+	if err != nil {
+		return nil, E(err.Error(), 400)
+	}
+	return result, nil
+}

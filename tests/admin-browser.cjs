@@ -1,0 +1,256 @@
+const {before,after,test}=require('node:test');
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {chromium}=require('playwright');
+
+const web=path.resolve(__dirname,'../web');
+const secret='fixture-only-entered-token';
+const sample={id:'42',name:'test-router',hostname:'<input autofocus>',ips:['100.64.1.1','fd7a:115c:a1e0::abcd'],
+ online:true,authorized:true,revision:'etag-4',user:'User 1',advertised:['0.0.0.0/0','::/0','192.0.2.0/24'],approved:['198.51.100.0/24'],tags:[]};
+let browser;
+before(async()=>{browser=await chromium.launch({channel:process.env.TSK_CHROMIUM_CHANNEL})});
+after(async()=>{await browser?.close()});
+
+async function fixture(t,{width=1280,origin='http://127.0.0.1:18092',lang='en',server='https://hs.example.org'}={}){
+ const page=await browser.newPage({viewport:{width,height:840},colorScheme:width<480?'dark':'light'});
+ const data={devices:[{...sample}],users:[{id:'7',name:'user-7',email:'owner@example.org'}]};
+ const app={page,data,calls:[],signedIn:true,origin};
+ const errors=[];
+ page.setDefaultTimeout(4800);
+ page.on('pageerror',err=>errors.push(err.message));
+ t.after(async()=>{await page.context().close();assert.deepEqual(errors,[])});
+ await page.route('**/*',async r=>{
+  const req=r.request(),url=new URL(req.url()),p=url.pathname;
+  if(url.origin!==origin||url.href.includes(secret)){errors.push('unexpected external request');return r.abort()}
+  if(p==='/')return r.fulfill({path:path.join(web,'index.html')});
+  if(p.startsWith('/static/'))return r.fulfill({path:path.join(web,p.slice(8))});
+  const send=(json,status=200)=>r.fulfill({json,status});
+  if(p==='/api/session')return send({authenticated:app.signedIn,configured:true,version:'1.26.0',csrf:'csrf-fixture'});
+  if(p==='/api/dashboard')return send({panel_version:'1.26.0',config:{},system:{},jobs:[],devices:{},tailscale:{online:true,
+   backend_state:'Running',prefs:{ControlURL:server},version:'1.106.6',self:{ID:'42',HostName:'local-router'},health:[],peers:[]}});
+  if(p==='/api/logout'){app.signedIn=false;return send({})}
+  if(p==='/api/admin'){
+   const body=req.postDataJSON();
+   assert.equal(req.method(),'POST');
+   assert.equal(req.headers()['x-csrf-token'],'csrf-fixture');
+   assert.equal(body.token,secret);
+   app.calls.push(body);
+   if(app.guard&&await app.guard(body,r,send))return;
+   if(body.action==='list')return send(app.data);
+   if(body.action==='getRoutes')return send({advertised:sample.advertised,approved:[]});
+   if(body.action==='rename')app.data.devices[0].name=body.name;
+   if(body.action==='routes')app.data.devices[0].approved=body.approved;
+   return send({ok:true});
+  }
+  assert.ok(!req.postData()?.includes(secret));
+  return send({});
+ });
+ await page.goto(origin+'/?lang='+lang+'#admin');
+ await page.locator('#admin-shell').waitFor();
+ return app;
+}
+async function connect(app,cloud=false){
+ const {page}=app;
+ if(cloud)await page.selectOption('#admin-provider','tailscale');
+ else await page.check('#admin-trusted');
+ await page.fill('#admin-token',secret);
+ await page.click('#admin-connect');
+ await page.locator('#admin-refresh').waitFor();
+}
+async function fits(page){
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
+  [...document.querySelectorAll('#admin-shell, #admin-editor[open]')].every(el=>el.scrollWidth<=el.clientWidth+1)));
+}
+async function inspect(page){
+ await page.locator('[data-admin-device]').first().click();
+ await page.locator('#admin-editor').waitFor();
+}
+async function clean(page){
+ assert.ok(!await page.evaluate(key=>[location.href,document.documentElement.outerHTML,JSON.stringify(localStorage),JSON.stringify(sessionStorage),
+  ...[...document.querySelectorAll('input')].map(e=>e.value)].some(v=>v.includes(key)),secret));
+}
+
+test('plain HTTP has only the SSH guide, validated editable ports and a loopback link',async t=>{
+ const app=await fixture(t,{origin:'http://192.0.2.1:9000',width:320,lang:'ru'});
+ const {page}=app;
+ assert.equal(await page.locator('#admin-token').count(),0);
+ assert.match(await page.innerText('#admin-ssh'),/-L 127\.0\.0\.1:18092:127\.0\.0\.1:9000 -p 222 root@192\.0\.2\.1$/);
+ await fits(page);
+ await page.fill('#admin-port','65536');
+ assert.ok(await page.isDisabled('#admin-copy'));
+ assert.equal(await page.getAttribute('#admin-local','href'),null);
+ await page.fill('#admin-port','18093');await page.fill('#admin-ssh-port','5222');
+ assert.equal(await page.getAttribute('#admin-local','href'),'http://127.0.0.1:18093/#admin');
+ assert.match(await page.innerText('#admin-ssh'),/:18093:127\.0\.0\.1:9000 -p 5222 /);
+ assert.deepEqual(app.calls,[]);
+});
+test('trust is tied to a validated origin, separate cloud credentials, refresh does not persist keys',async t=>{
+ const app=await fixture(t,{origin:'https://router.example.org',server:'https://bad.example.org/path?key=omit',width:320});
+ const {page}=app;
+ assert.equal(await page.inputValue('#admin-server'),'');
+ assert.ok(await page.isDisabled('#admin-token'));
+ for(const address of ['https://user@fake.invalid','http://site.example.org','https://site.example.org:8092',
+  'https://127.0.0.1','https://100.64.1.2','https://192.168.10.1','https://[::1]','https://api.tailscale.com','https://site.example.org/api']){
+  await page.fill('#admin-server',address);
+  assert.ok(await page.isDisabled('#admin-trusted'),address);
+ }
+ for(const address of ['https://hs.example.org:8443','https://hs.example.org:443/','https://1.1.1.1']){
+  await page.fill('#admin-server',address);
+  assert.ok(await page.isEnabled('#admin-trusted'),address);
+ }
+ await page.fill('#admin-server','https://s1.example.org');
+ await page.check('#admin-trusted');
+ await page.fill('#admin-token',secret);
+ await page.fill('#admin-server','https://s2.example.org');
+ assert.ok(await page.isDisabled('#admin-token'));await clean(page);
+ await page.check('#admin-trusted');await page.fill('#admin-token',secret);
+ await page.selectOption('#admin-provider','tailscale');
+ assert.equal(await page.inputValue('#admin-token'),'');
+ assert.ok(await page.locator('#admin-server').evaluate(e=>e.readOnly));
+ app.data.devices[0].routesUnavailable=true;
+ await connect(app,true);await clean(page);await fits(page);
+ assert.equal(app.calls[0].server,'https://api.tailscale.com');
+ assert.equal(await page.locator('#admin-register').count(),0);
+ assert.equal(await page.locator('#admin-results input').count(),0);
+ await inspect(page);await fits(page);
+ await page.click('#admin-getRoutes');await page.locator('#admin-choices').waitFor();
+ assert.equal(app.calls[1].action,'getRoutes');
+ await page.keyboard.press('Escape');
+ await page.click('#admin-disconnect');
+ await page.locator('#admin-token').waitFor();
+ await clean(page);
+});
+test('routes require confirmation, keep previous stale approvals, pair Exit Node, reload after apply',async t=>{
+ const app=await fixture(t,{width:370,lang:'ru'});
+ const {page}=app;
+ await fits(page);await connect(app);await fits(page);
+ await inspect(page);await page.click('#admin-routes');
+ await page.locator('#admin-choices input').first().check();
+ await page.locator('#admin-change [type=submit]').click();
+ await fits(page);await page.click('#admin-cancel');
+ assert.equal(app.calls.length,1);
+ await inspect(page);await page.click('#admin-routes');
+ await page.locator('#admin-choices input').first().check();
+ await page.locator('#admin-change [type=submit]').click();
+ await page.click('#admin-apply');await page.locator('#admin-status').waitFor();
+ assert.deepEqual(app.calls.map(c=>c.action),['list','routes','list']);
+ assert.deepEqual(app.calls[1].approved,['0.0.0.0/0','::/0','198.51.100.0/24']);
+ assert.deepEqual(app.calls[1].previous,['198.51.100.0/24']);
+ assert.equal(app.calls[1].revision,sample.revision);
+ await page.click('#admin-users');await fits(page);
+ await page.fill('#admin-filter','missing');assert.equal(await page.locator('#admin-results tbody tr').count(),0);
+ await page.fill('#admin-filter','owner@example.org');assert.equal(await page.locator('#admin-results tbody tr').count(),1);
+});
+test('registration, user creation, rename, authorization and delete send only confirmed changes',async t=>{
+ const app=await fixture(t);
+ const {page}=app;
+ await connect(app);
+ async function submit(){
+  await page.locator('#admin-change [type=submit]').click();
+  await apply();
+ }
+ async function apply(){
+  const editor=await page.locator('#admin-editor').elementHandle();
+  await page.click('#admin-apply');await editor.waitForElementState('hidden');
+  await page.locator('#admin-shell:not([aria-busy]) #admin-status').waitFor();
+  return app.calls.at(-2);
+ }
+ await page.click('#admin-register');
+ await page.selectOption('#admin-owner','7');
+ const code='hskey-authreq-somefixtureid';
+ await page.fill('#admin-auth-id',code);
+ await submit();
+ assert.equal(app.calls.at(-2).userId,'7');assert.equal(app.calls.at(-2).authId,code);
+ assert.ok(!(await page.content()).includes(code));
+ await page.click('#admin-new-user');await page.fill('#admin-name','testing');await submit();
+ assert.equal(app.calls.at(-2).action,'createUser');await page.click('#admin-devices');
+ await inspect(page);await page.click('#admin-rename');await page.fill('#admin-name','new-name');await submit();
+ assert.equal(app.calls.at(-2).previousName,'test-router');
+ assert.equal(await page.innerText('[data-admin-device]'),'new-name');
+ await inspect(page);await page.click('#admin-authorize');assert.equal((await apply()).authorized,false);
+ await inspect(page);await page.click('#admin-delete');await page.click('#admin-cancel');
+ assert.equal(app.calls.at(-2).action,'authorize');
+ await inspect(page);await page.click('#admin-delete');assert.equal((await apply()).action,'delete');
+ await clean(page);
+});
+test('errors and late replies never restore secrets or replay changes after navigation',async t=>{
+ const app=await fixture(t);
+ const {page}=app;
+ await connect(app);
+ app.guard=async(body,r,send)=>{
+  if(body.action!=='delete')return false;
+  await send({error:'Conflict'},400);return true;
+ };
+ await inspect(page);await page.click('#admin-delete');await page.click('#admin-apply');
+ await page.locator('#admin-status.error').waitFor();
+ assert.equal(await page.locator('[data-admin-device]').count(),0);
+ assert.equal(app.calls.length,2);
+ let release;
+ const held=new Promise(resolve=>{release=resolve});
+ app.guard=async()=>{await held;return false};
+ const pending=page.waitForRequest('**/api/admin');
+ await page.click('#admin-refresh');await pending;
+ await page.evaluate(()=>{location.hash='overview'});
+ await page.locator('#main.page-overview').waitFor();release();
+ await page.evaluate(()=>{location.hash='admin'});
+ await page.locator('#admin-token').waitFor();
+ assert.equal(await page.locator('#admin-refresh').count(),0);
+ await clean(page);
+});
+test('expiry and pagehide discard a connected session',async t=>{
+ const app=await fixture(t);
+ const {page}=app;
+ await connect(app);
+ await page.evaluate(()=>{const old=Date.now();Date.now=()=>old+11*60*1000;document.dispatchEvent(new Event('visibilitychange'))});
+ await page.locator('#admin-token').waitFor();
+ await clean(page);
+ await connect(app);
+ await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+ await clean(page);
+ assert.equal(await page.locator('#admin-refresh').count(),0);
+});
+test('rejects credentials for a different service locally, handles expired token and read-only access',async t=>{
+ const app=await fixture(t);
+ const {page}=app;
+ await page.check('#admin-trusted');
+ for(const key of ['tskey-api-wrong-provider','hskey-auth-fixture','hskey-authreq-do-not-send']){
+  await page.fill('#admin-token',key);
+  await page.click('#admin-connect');
+  assert.equal(await page.inputValue('#admin-token'),'');
+  assert.match(await page.innerText('#admin-sign-error'),/key type/);
+ }
+ assert.equal(app.calls.length,0);
+ await page.selectOption('#admin-provider','tailscale');
+ app.guard=async(body,r,send)=>{await send({error:'Токен недействителен или срок его действия истёк.'},400);return true};
+ await page.fill('#admin-token',secret);await page.click('#admin-connect');
+ await page.locator('#admin-sign-error').filter({hasText:'expired'}).waitFor();
+ assert.equal(await page.inputValue('#admin-provider'),'tailscale');
+ assert.equal(await page.inputValue('#admin-token'),'');
+ app.guard=null;
+ app.data.warning='Список пользователей недоступен. У токена недостаточно прав для этой операции.';
+ app.data.users=[];
+ await connect(app,true);
+ assert.match(await page.innerText('#admin-shell .warn'),/User list unavailable.*permission/);
+ await page.click('#theme');await page.click('#logout');
+ await page.locator('#login-screen').waitFor();
+ await clean(page);
+});
+test('search finds administration and modal never drops hidden selections in a long route list',async t=>{
+ const app=await fixture(t,{width:320});
+ const {page}=app;
+ await page.evaluate(()=>{location.hash='overview'});
+ await page.locator('#main.page-overview').waitFor();
+ await page.click('#settings-search-open');
+ await page.fill('#settings-search-input','headscale api');
+ await page.getByRole('option',{name:/Network administration/}).first().click();
+ await page.locator('#admin-shell').waitFor();
+ const cidrs=Array.from({length:256},(_,index)=>'192.0.2.'+index+'/32');
+ app.data.devices[0].advertised=cidrs;app.data.devices[0].approved=cidrs.slice(1);
+ await connect(app);await inspect(page);await page.click('#admin-routes');
+ await page.fill('#admin-route-filter','192.0.2.0/');
+ assert.equal(await page.locator('#admin-choices label:visible').count(),1);
+ await page.locator('#admin-choices input').first().check();
+ await page.locator('#admin-change [type=submit]').click();
+ await page.click('#admin-apply');await page.locator('#admin-status').waitFor();
+ assert.equal(app.calls[1].approved.length,256);
+});

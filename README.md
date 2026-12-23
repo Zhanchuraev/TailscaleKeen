@@ -6,6 +6,17 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## Network administration
+
+Open **Management → Network administration**. This view does not switch the router's VPN profile. Sign in to the panel first, then use an administrator API token for your server. Device enrollment keys cannot sign in.
+
+1. When accessing the panel over LAN HTTP, copy the suggested SSH command, verify the router's host key and keep the tunnel open. The router's Entware SSH server must support TCP forwarding. Use the displayed loopback URL and sign in to the panel again.
+2. Choose Headscale or Tailscale. Verify the Headscale HTTPS origin before entering a token. The server must have a public address and use port 443 or 8443. Tailscale uses a fixed API endpoint.
+3. For [Headscale 0.30.0-beta.1](https://github.com/juanfont/headscale/releases/tag/v0.30.0-beta.1), the panel uses `/api/headscale/v0`. Use an existing key or run `headscale api keys create --expiry 90d` on your server to create one. For the [Tailscale API v2](https://tailscale.com/docs/reference/tailscale-api), use an API access token from [Keys](https://console.tailscale.com/admin/settings/keys).
+4. Select a device to review its addresses, status and last connection, approve or withdraw advertised routes and exit nodes, change authorization, rename or remove it. Removal requires the device to rejoin. Permissions and server settings determine available operations. Headscale also supports creating users and registering a device by request ID.
+
+Only use a trusted router and server. The browser sends the token to the router over HTTPS or local SSH forwarding for each API operation. The panel does not persist it in settings or backups. The tab clears credentials on leaving this view or after 10 minutes of inactivity. Suspended tabs check expiration on resume. Server-side auto-approval can re-enable routes. Revoking approval does not stop a device from advertising them.
+
 ## Per-device limits
 
 1. Open **Device access → Per device**. Choose a LAN computer with a stable IPv4 address and MAC. Select its remote subnets or automatic route sources.

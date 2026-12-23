@@ -34,6 +34,8 @@ type asset struct {
 }
 
 var staticFiles = map[string]string{
+	"admin.js":         "text/javascript; charset=utf-8",
+	"admin.css":        "text/css; charset=utf-8",
 	"search.js":        "text/javascript; charset=utf-8",
 	"wake.js":          "text/javascript; charset=utf-8",
 	"serve.js":         "text/javascript; charset=utf-8",
@@ -75,6 +77,7 @@ type App struct {
 	failures     map[string][]time.Time
 	failureEpoch string
 	loginSem     chan struct{}
+	adminSem     chan struct{}
 	stopping     atomic.Bool
 }
 
@@ -84,7 +87,7 @@ func NewApp(state string, svc *Service) (*App, error) {
 		assets:   map[string]*asset{},
 		files:    newTaildropAPI(),
 		sessions: map[string]*Session{}, failures: map[string][]time.Time{},
-		loginSem: make(chan struct{}, 2),
+		loginSem: make(chan struct{}, 2), adminSem: make(chan struct{}, 2),
 	}
 	if err := a.acc.ensure(); err != nil {
 		return nil, err
@@ -644,6 +647,8 @@ func (a *App) doPost(r *http.Request) reply {
 	}
 	var result any
 	switch {
+	case path == "/api/admin":
+		result, err = a.adminCall(r, data)
 	case path == "/api/list-access":
 		result, err = svc.setListReaders(data)
 	case path == "/api/peer-lists":
