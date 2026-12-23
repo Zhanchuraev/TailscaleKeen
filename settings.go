@@ -202,8 +202,8 @@ func setArgs(in M, s M) ([]string, []M, error) {
 			}
 		case "routes":
 			list, ok := value.([]any)
-			if !ok || len(list) > publicationLimit {
-				return nil, nil, E("Ожидается список из не более 256 подсетей")
+			if !ok {
+				return nil, nil, E("Ожидается список подсетей")
 			}
 			bad := E("Подсети должны быть в виде 192.168.10.0/24 или fd00::/64")
 			set := map[string]bool{}
@@ -237,7 +237,10 @@ func setArgs(in M, s M) ([]string, []M, error) {
 			sort.Strings(old)
 			if strings.Join(nets, ",") != strings.Join(old, ",") {
 				all := append(append([]string{}, nets...), preserved...)
-				args = append(args, "--advertise-routes="+strings.Join(all, ","))
+				if !routeArgFits(all) {
+					return nil, nil, E(listRoutes, 409)
+				}
+				args = append(args, routeFlag+strings.Join(all, ","))
 				if nets == nil {
 					nets = []string{}
 				}

@@ -81,7 +81,7 @@ func publicResolve(entries []string, lookup routeLookup) ([]netip.Prefix, error)
 			return nil, E(publicInvalid)
 		}
 		ips, err := lookup(ctx, "ip4", item+".")
-		if err != nil || len(ips) == 0 {
+		if err != nil || len(ips) == 0 || len(ips) > 64 {
 			return nil, E(publicDNS, 409)
 		}
 		for _, ip := range ips {
@@ -100,12 +100,11 @@ func publicResolve(entries []string, lookup routeLookup) ([]netip.Prefix, error)
 		return a.Addr().Compare(b.Addr())
 	})
 	out := []netip.Prefix{}
+	kept := make(map[netip.Prefix]string, len(found))
 	for _, p := range found {
-		if !slices.ContainsFunc(out, p.Overlaps) {
+		if _, covered := coveringPolicy(kept, p); !covered {
+			kept[p] = "system"
 			out = append(out, p)
-		}
-		if len(out) > 64 {
-			return nil, E(publicInvalid)
 		}
 	}
 	return out, nil
@@ -121,16 +120,15 @@ func publicLive(snap M) []string {
 	return out
 }
 func publicMerge(live, owned []string, want []netip.Prefix) ([]string, error) {
-	return mergeBound(live, owned, want, 64)
-}
-func mergeBound(live, owned []string, want []netip.Prefix, limit int) ([]string, error) {
+	managed := routeSet(owned)
+	overlaps := routeOverlapCheck(want)
 	out := []string{}
 	for _, r := range live {
-		if slices.Contains(owned, r) {
+		if managed[r] {
 			continue
 		}
 		prev, err := netip.ParsePrefix(r)
-		if err != nil || slices.ContainsFunc(want, prev.Overlaps) {
+		if err != nil || overlaps(prev) {
 			return nil, E(publicConflict, 409)
 		}
 		out = append(out, r)
@@ -138,8 +136,8 @@ func mergeBound(live, owned []string, want []netip.Prefix, limit int) ([]string,
 	for _, p := range want {
 		out = append(out, p.String())
 	}
-	if len(out) > limit {
-		return nil, E(publicInvalid)
+	if !routeArgFits(out) {
+		return nil, E(listRoutes, 409)
 	}
 	slices.Sort(out)
 	return out, nil
@@ -167,7 +165,7 @@ func (s *Service) publicConfig(snap M) (M, error) {
 		return nil, E(publicUnknown, 409)
 	}
 	rows, ok := netStrings(cfg["owned"])
-	if !ok || len(rows) > publicationLimit {
+	if !ok || !routeArgFits(rows) {
 		return nil, E(publicUnknown, 409)
 	}
 	for _, r := range rows {
@@ -187,7 +185,8 @@ func (s *Service) publicView(snap M) (M, error) {
 		return nil, err
 	}
 	live := publicLive(snap)
-	drift := slices.ContainsFunc(strList(cfg["owned"]), func(r string) bool { return !slices.Contains(live, r) })
+	liveSet := routeSet(live)
+	drift := slices.ContainsFunc(strList(cfg["owned"]), func(r string) bool { return !liveSet[r] })
 	current := readJSON(filepath.Join(s.state, "egress.json"))
 	view := M{"revision": policyRevision(M{"realm": lanPeerRealm(snap), "settings": cfg, "prefs": gm(snap, "prefs"), "policy": current}),
 		"entries": cfg["entries"], "owned": cfg["owned"], "enabled": gb(cfg, "enabled"), "drift": drift, "pending": cfg["pending"] != nil, "degraded": gb(cfg, "degraded"),
@@ -223,15 +222,12 @@ func (s *Service) planPublic(p, snap, record, preview M) error {
 	var resolution listResolution
 	if enabled {
 		if mixed {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
 			resolution, err = resolveLists(ctx, p["catalog"], net.DefaultResolver.LookupNetIP, false)
 			prefixes = resolution.routes
 		} else {
 			prefixes, err = publicResolve(entries, net.DefaultResolver.LookupNetIP)
-		}
-		if catalog && err != nil && err.Error() == publicInvalid {
-			return E(catalogRoutes)
 		}
 		if err != nil {
 			return err
@@ -240,13 +236,7 @@ func (s *Service) planPublic(p, snap, record, preview M) error {
 			return err
 		}
 	}
-	if err = s.publicChangeFor(snap, entries, prefixes, enabled, len(resolution.missing) > 0, record, preview, mixed); err != nil {
-		if mixed && err.Error() == publicInvalid {
-			return E(listRoutes)
-		}
-		if catalog && err.Error() == publicInvalid {
-			return E(catalogRoutes)
-		}
+	if err = s.publicChange(snap, entries, prefixes, enabled, len(resolution.missing) > 0, record, preview); err != nil {
 		return err
 	}
 	if catalog {
@@ -262,9 +252,6 @@ func (s *Service) planPublic(p, snap, record, preview M) error {
 	return s.previewListPolicies(record, preview)
 }
 func (s *Service) publicChange(snap M, entries []string, prefixes []netip.Prefix, enabled, degraded bool, record, preview M) error {
-	return s.publicChangeFor(snap, entries, prefixes, enabled, degraded, record, preview, false)
-}
-func (s *Service) publicChangeFor(snap M, entries []string, prefixes []netip.Prefix, enabled, degraded bool, record, preview M, mixed bool) error {
 	cfg, err := s.publicConfig(snap)
 	if err != nil {
 		return err
@@ -278,12 +265,13 @@ func (s *Service) publicChangeFor(snap M, entries []string, prefixes []netip.Pre
 			return E(publicUnknown, 409)
 		}
 	}
-	limit := 64
-	if mixed || hasLists(cfg["catalog"]) {
-		limit = publicationLimit
-	}
-	desired, err := mergeBound(live, old, prefixes, limit)
+	desired, err := publicMerge(live, old, prefixes)
 	if err != nil {
+		return err
+	}
+	// Preview the complete command, including preserved default routes,
+	// before applying a policy, writing a recovery record or starting a job.
+	if _, _, err = setArgs(M{"routes": publicList(desired)}, snap); err != nil {
 		return err
 	}
 	owned := []string{}
@@ -423,9 +411,9 @@ func (s *Service) protectPublic(p, snap M) error {
 	if cfg["pending"] != nil {
 		return E(publicUnknown, 409)
 	}
-	live := publicLive(snap)
+	active, wanted := routeSet(publicLive(snap)), routeSet(values)
 	for _, owned := range strList(cfg["owned"]) {
-		if slices.Contains(live, owned) && !slices.Contains(values, owned) {
+		if active[owned] && !wanted[owned] {
 			return E(publicManaged, 409)
 		}
 	}
@@ -470,15 +458,16 @@ func (s *Service) refreshPublic(ctx context.Context) error {
 		return err
 	}
 	live := publicLive(snap)
+	active := routeSet(live)
 	for _, owned := range strList(cfg["owned"]) {
-		if !slices.Contains(live, owned) {
+		if !active[owned] {
 			return E(publicStale, 409)
 		}
 	}
 	entries := strList(cfg["entries"])
 	var targets []netip.Prefix
 	degraded := false
-	deadline, cancel := context.WithTimeout(ctx, 10*time.Second)
+	deadline, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	lookup := func(_ context.Context, network, name string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(deadline, network, name)
@@ -492,16 +481,20 @@ func (s *Service) refreshPublic(ctx context.Context) error {
 		catalog, expanded := s.learnedCatalog(cfg, listScope(cfg, s.listReaders(snap)))
 		resolution, err = resolveLists(deadline, catalog, lookup, true)
 		// Optional discoveries must not evict configured lists or bypass limits.
-		if expanded && (err != nil || len(resolution.routes)+len(live)-len(strList(cfg["owned"])) > publicationLimit) {
+		if expanded && err == nil {
+			err = s.publicChange(snap, entries, resolution.routes, true, false, M{}, nil)
+		}
+		if expanded && err != nil {
 			resolution, err = resolveLists(deadline, cfg["catalog"], lookup, true)
 		}
 		if err != nil {
 			return err
 		}
 		if expanded {
-			resolution.missing = slices.DeleteFunc(resolution.missing, func(name string) bool { return !slices.Contains(entries, name) })
+			configured := routeSet(entries)
+			resolution.missing = slices.DeleteFunc(resolution.missing, func(name string) bool { return !configured[name] })
 			for name, ips := range resolution.answers {
-				if len(ips) == 0 && !slices.Contains(entries, name) {
+				if len(ips) == 0 && !configured[name] {
 					delete(resolution.answers, name)
 				}
 			}
@@ -535,7 +528,7 @@ func (s *Service) refreshPublic(ctx context.Context) error {
 		}
 	}
 	r := M{"prefs_revision": policyRevision(gm(snap, "prefs"))}
-	if err = s.publicChangeFor(snap, entries, targets, true, degraded, r, nil, mixed); err != nil {
+	if err = s.publicChange(snap, entries, targets, true, degraded, r, nil); err != nil {
 		return err
 	}
 	if mixed {

@@ -6,12 +6,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 const (
 	listV6          = "IPv6 хранится в списке. Для публикации добавьте домен или публичный IPv4."
-	listLimit       = "В правилах можно включить до 1024 разных доменов и IPv4."
-	listRoutes      = "После проверки DNS получилось больше 256 маршрутов с учётом локальных сетей. Уменьшите список."
+	listRoutes      = "Список маршрутов не помещается в одну команду Tailscale. Уменьшите объём объявлений."
 	listOverlap     = "Один адрес попадает под разные политики. Устраните пересечение списков."
 	listUnavailable = "Политика списка недоступна или её параметры изменились. Проверьте подключения роутера."
 	listConflict    = "Для отдельных политик списков выберите общий выход «Как настроено в роутере»."
@@ -86,6 +86,11 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 		err error
 	}
 	results := make([]reply, len(names))
+	// Do not retain an unbounded product of names and DNS answer sets on
+	// an embedded device. A cancelled batch never reaches the apply path.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var answerBytes atomic.Int64
 	var wg sync.WaitGroup
 	jobs := make(chan int, len(names))
 	for i := range names {
@@ -98,7 +103,13 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 				if ctx.Err() != nil {
 					return
 				}
-				results[i].ip, results[i].err = lookup(ctx, "ip4", names[i]+".")
+				ips, e := lookup(ctx, "ip4", names[i]+".")
+				// netip.Addr holds two words of address data and a zone pointer.
+				if len(ips) > 64 || answerBytes.Add(int64(len(ips))*24) > 2<<20 {
+					cancel()
+					return
+				}
+				results[i] = reply{ip: ips, err: e}
 			}
 		})
 	}
@@ -112,9 +123,6 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 		if a.err != nil || len(a.ip) == 0 {
 			r.missing = append(r.missing, name)
 			continue
-		}
-		if len(a.ip) > 64 {
-			return r, E(publicDNS, 409)
 		}
 		for _, ip := range a.ip {
 			if !publicPrefix(netip.PrefixFrom(ip.Unmap(), 32)) {
@@ -172,26 +180,29 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 		}
 		return a.prefix.Addr().Compare(b.prefix.Addr())
 	})
+	// Shortest masks first. Only parents of the current prefix can cover it.
+	// Avoid scanning thousands of unrelated hosts for each DNS answer.
+	kept := make(map[netip.Prefix]string)
+	bytesLeft := routeArgBytes - len(routeFlag)
 	for _, t := range sorted {
-		skip := false
-		for _, p := range r.routes {
-			if p.Overlaps(t.prefix) {
-				if pool[p] != t.policy {
-					return r, E(listOverlap, 409)
-				}
-				skip = true
-				break
+		if owner, ok := coveringPolicy(kept, t.prefix); ok {
+			if owner != t.policy {
+				return r, E(listOverlap, 409)
 			}
-		}
-		if skip {
 			continue
 		}
-		r.routes = append(r.routes, t.prefix)
-		if len(r.routes) > publicationLimit {
-			return r, E(listRoutes, 409)
+		// Each CIDR costs one separator (the last costs the trailing NUL).
+		// Remaining prefixes can no longer absorb these shorter networks.
+		cidr := t.prefix.String()
+		bytesLeft -= len(cidr) + 1
+		if bytesLeft < 0 {
+			return listResolution{}, E(listRoutes, 409)
 		}
+		kept[t.prefix] = t.policy
+		r.routes = append(r.routes, t.prefix)
 		if t.policy != "system" {
-			r.byPolicy[t.policy] = append(strList(r.byPolicy[t.policy]), t.prefix.String())
+			routes, _ := r.byPolicy[t.policy].([]string)
+			r.byPolicy[t.policy] = append(routes, cidr)
 		}
 	}
 	return r, nil

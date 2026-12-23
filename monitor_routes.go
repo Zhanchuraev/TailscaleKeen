@@ -11,9 +11,11 @@ import (
 	"time"
 )
 
-// Bound the comparison pass independently of the size of the tailnet.
+// The diagnostic map includes both published and received routes, plus
+// connected networks. These budgets never change what the node advertises.
 const (
-	monitorRouteLimit     = 256
+	monitorRouteLimit     = 12 << 10
+	monitorRouteTableSize = 1 << 20
 	monitorRoutePeerLimit = 1024
 )
 
@@ -48,7 +50,7 @@ func (s *Service) monitorRoutes(snap M) M {
 	return routerAt(s, "/").collectMonitorRoutes(snap, func(family, table string) (string, bool, bool) {
 		cmd := exec.CommandContext(ctx, "ip", family, "route", "show", "table", table)
 		cmd.WaitDelay = 200 * time.Millisecond
-		var out monitorCommandBuffer
+		out := monitorCommandBuffer{limit: monitorRouteTableSize}
 		cmd.Stdout = &out
 		if err := cmd.Run(); err != nil || ctx.Err() != nil {
 			return "", false, out.overflow
@@ -131,6 +133,9 @@ func (m *monitorRouteMap) snapshot(snap M) {
 			m.complete = false
 		}
 	}
+	// Each prefix can occur in both PrimaryRoutes and AllowedIPs. Bound the
+	// raw work too, even if a malformed snapshot repeats the same prefix.
+	remaining := 4 * monitorRouteLimit
 	for _, peer := range monitorRouteList[M](m, snap["peers"], monitorRoutePeerLimit) {
 		if m.truncated && len(m.rows) == monitorRouteLimit {
 			break
@@ -140,9 +145,11 @@ func (m *monitorRouteMap) snapshot(snap M) {
 			m.complete = false
 			continue
 		}
-		own := monitorRouteList[string](m, peer["TailscaleIPs"], monitorRouteLimit)
+		own := monitorRouteList[string](m, peer["TailscaleIPs"], 256)
 		for _, field := range []string{"PrimaryRoutes", "AllowedIPs"} {
-			for _, raw := range monitorRouteList[string](m, peer[field], monitorRouteLimit) {
+			values := monitorRouteList[string](m, peer[field], min(remaining, monitorRouteLimit+len(own)))
+			remaining -= len(values)
+			for _, raw := range values {
 				p, ok := nativePrefix(raw)
 				if !ok {
 					m.complete = false
@@ -181,6 +188,72 @@ func monitorRouteIssues(a, b monitorRouteKey) uint8 {
 		return routeDuplicate
 	}
 	return routeNested
+}
+
+// For a given prefix relationship (equal or nested), conflict flags depend
+// only on the source class and whether two routes have the same owner.
+// Two distinct owners per class suffice even for a large HA group.
+type routeSamples [4][2]*monitorRoute
+
+func (s *routeSamples) include(row *monitorRoute) {
+	class := 0 // peer
+	switch row.source {
+	case "advertised":
+		class = 1
+	case "local":
+		class = 2
+		if lanZT.MatchString(row.via) {
+			class = 3
+		}
+	}
+	if s[class][0] == nil {
+		s[class][0] = row
+	} else if s[class][0].via != row.via {
+		s[class][1] = row
+	}
+}
+
+func (s *routeSamples) mark(row *monitorRoute) {
+	for i := range s {
+		for _, other := range s[i] {
+			if other != nil && row != other {
+				row.issues |= monitorRouteIssues(row.monitorRouteKey, other.monitorRouteKey)
+			}
+		}
+	}
+}
+
+// Prefix.Compare orders masked addresses with parents before children.
+// Each descendant is visited once per covering prefix length, not once per
+// advertiser. Unrelated /32 routes require only a single pass after sorting.
+func markMonitorIssues(rows []*monitorRoute) {
+	for len(rows) > 0 {
+		p := rows[0].prefix
+		n := 1
+		for n < len(rows) && rows[n].prefix == p {
+			n++
+		}
+		group := rows[:n]
+		rows = rows[n:]
+		if p.Bits() == 0 {
+			continue
+		}
+		var equal, nested routeSamples
+		for _, row := range group {
+			equal.include(row)
+		}
+		for _, child := range rows {
+			if !p.Contains(child.prefix.Addr()) {
+				break
+			}
+			equal.mark(child)
+			nested.include(child)
+		}
+		for _, row := range group {
+			equal.mark(row)
+			nested.mark(row)
+		}
+	}
 }
 
 func (m *monitorRouteMap) table(read monitorRouteReader, family, table string) (string, bool) {
@@ -263,16 +336,12 @@ func (r *keenRouter) collectMonitorRoutes(snap M, read monitorRouteReader) M {
 	installed := m.installed(read, r.s.tun)
 	rows := make([]*monitorRoute, 0, len(m.rows))
 	for _, row := range m.rows {
-		for _, other := range rows {
-			issues := monitorRouteIssues(row.monitorRouteKey, other.monitorRouteKey)
-			row.issues |= issues
-			other.issues |= issues
-		}
 		rows = append(rows, row)
 	}
 	slices.SortFunc(rows, func(a, b *monitorRoute) int {
 		return cmp.Or(a.prefix.Compare(b.prefix), strings.Compare(a.source, b.source), strings.Compare(a.via, b.via))
 	})
+	markMonitorIssues(rows)
 	routes := make([]M, 0, len(rows))
 	zt, overlap := false, false
 	for _, row := range rows {

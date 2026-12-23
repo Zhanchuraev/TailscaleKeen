@@ -17,10 +17,15 @@ const monitorCommandLimit = 128 << 10
 type monitorCommandBuffer struct {
 	text     strings.Builder
 	overflow bool
+	limit    int // zero keeps the smaller budget for metrics and probes
 }
 
 func (b *monitorCommandBuffer) Write(p []byte) (int, error) {
-	if b.overflow || len(p) > monitorCommandLimit-b.text.Len() {
+	limit := b.limit
+	if limit <= 0 {
+		limit = monitorCommandLimit
+	}
+	if b.overflow || len(p) > limit-b.text.Len() {
 		b.overflow = true
 		return 0, io.ErrShortWrite
 	}

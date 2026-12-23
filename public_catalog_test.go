@@ -24,8 +24,11 @@ func TestCatalogStrictProjectionAndCapacity(t *testing.T) {
 	if err != nil || len(got) != 64 || got[0] != "1.1.1.1/32" || got[63] != "video-62.example.org" {
 		t.Fatal(len(got), err)
 	}
+	if active, e := catalogProjection([]any{row("More", true, 2500)}); e != nil || len(active) != 2500 {
+		t.Fatal(len(active), e)
+	}
 	for _, bad := range []any{
-		nil, M{}, []any{nil}, []any{ip, ip}, []any{row("too many", true, 65)}, []any{row("overflow", false, 1025)},
+		nil, M{}, []any{nil}, []any{ip, ip}, []any{row("overflow", false, 30000)},
 		[]any{row("", false, 1)}, []any{row("video", false, 1), row("Video", true, 4)}, []any{row("hidden\u202e", false, 1)},
 		[]any{M{"kind": "dns", "enabled": false, "name": "x", "entries": []string{"*.example.org"}}},
 		[]any{M{"kind": "dns", "enabled": true, "name": "x", "entries": []string{"8.8.8.8"}}},

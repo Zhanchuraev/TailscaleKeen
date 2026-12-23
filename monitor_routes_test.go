@@ -264,3 +264,73 @@ func TestMonitorRoutesBounded(t *testing.T) {
 		t.Fatal("peer limit ignored")
 	}
 }
+
+func TestMonitorRoutesLargePublication(t *testing.T) {
+	const n = 4096
+	snap, _, inputs := routingFixture()
+	owned, remote := make([]string, n), make([]string, n)
+	buf := monitorCommandBuffer{limit: monitorRouteTableSize}
+	for i := range n {
+		owned[i] = fmt.Sprintf("8.8.%d.%d/32", i/256, i%256)
+		remote[i] = fmt.Sprintf("9.9.%d.%d/32", i/256, i%256)
+		if _, e := fmt.Fprintf(&buf, "%s dev opkgtun0 scope link\n", remote[i]); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if buf.text.Len() <= monitorCommandLimit {
+		t.Fatal("fixture should exceed the old read budget")
+	}
+	gm(snap, "prefs")["AdvertiseRoutes"] = owned
+	snap["peers"] = []M{{"ID": "peer", "PrimaryRoutes": remote, "AllowedIPs": remote, "Online": true}}
+	r := routerAt(&Service{tun: "opkgtun0"}, t.TempDir())
+	got := r.collectMonitorRoutes(snap, func(family, table string) (string, bool, bool) {
+		switch family + table {
+		case "-4main":
+			return "192.168.10.0/24 dev br0\n192.168.10.0/24 dev br1", true, false
+		case "-452":
+			return buf.text.String(), true, false
+		}
+		return "", true, false
+	})
+	view, err := makeRoutingView(inputs, snap, got, true, nil)
+	if err != nil || !view.Complete || view.Block != "" || len(view.Groups) != 2*n+1 || len(view.LAN) != 1 {
+		t.Fatalf("complete=%v, groups=%d, block=%s, err=%v", view.Complete, len(view.Groups), view.Block, err)
+	}
+	if row := view.Groups[2*n-1]; row.Prefix != remote[n-1] || len(row.Sources) != 1 || row.Sources[0].Installed != "yes" {
+		t.Fatal("last remote route missing from table verification")
+	}
+	if _, err := buf.Write(make([]byte, monitorRouteTableSize)); err == nil || !buf.overflow {
+		t.Fatal("oversized routing table was accepted")
+	}
+}
+
+func TestMonitorIssuesGroupedMatchPairs(t *testing.T) {
+	owners := []monitorRouteKey{
+		{source: "peer", via: "a"}, {source: "peer", via: "b"}, {source: "peer", via: "c"},
+		{source: "advertised"}, {source: "local", via: "br0"}, {source: "local", via: "br1"},
+		{source: "local", via: "zt1234"}, {source: "local", via: "zt5678"},
+	}
+	prefixes := []string{"0.0.0.0/0", "10.0.0.0/8", "10.0.0.0/16", "10.1.0.0/16", "10.1.2.0/24", "10.1.2.3/32", "10.2.3.4/32", "::/0", "fd00::/8", "fd11::/32", "fd11::1/128"}
+	for seed := range 64 {
+		var rows []*monitorRoute
+		for i, raw := range prefixes {
+			for j, owner := range owners {
+				if (seed*i+3*j+seed+i*i)%13 > seed%9 {
+					continue
+				}
+				owner.prefix, _ = nativePrefix(raw)
+				rows = append(rows, &monitorRoute{monitorRouteKey: owner})
+			}
+		}
+		markMonitorIssues(rows)
+		for _, row := range rows {
+			var want uint8
+			for _, other := range rows {
+				want |= monitorRouteIssues(row.monitorRouteKey, other.monitorRouteKey)
+			}
+			if row.issues != want {
+				t.Fatalf("seed %d, %+v: got %d, want %d", seed, row.monitorRouteKey, row.issues, want)
+			}
+		}
+	}
+}

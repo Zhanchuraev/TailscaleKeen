@@ -5,9 +5,11 @@
 const publicationPanel=(()=>{
  const tabs=[['dns','Маршруты DNS'],['receive','Приём маршрутов']];
  const tr=uiText;
- const limit=2048, activeLimit=1024;
- const invalid='Проверьте названия списков, адреса и повторы. В каталоге допускается до 2048 записей.';
- const tooMany='В правилах можно включить до 1024 разных доменов и IPv4.';
+ const catalogBytes=512*1024;
+ const invalid='Проверьте названия списков, адреса и повторы.';
+ const tooLarge='Каталог занимает больше 512 КиБ. Уменьшите объём списков.';
+ // Match encoding/json with HTML escaping off, including the two line separators.
+ const byteSize=list=>new TextEncoder().encode(JSON.stringify(list).replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029')).length;
  const incomplete='Роутер вернул неполный ответ. Проверьте соединение.';
  const headers=keys=>'<thead><tr>'+keys.map(k=>'<th scope="col">'+tr(k)+'</th>').join('')+'</tr></thead>';
  const table=(labels,rows,empty)=>rows?`<table class="pub-table">${headers(labels)}<tbody>${rows}</tbody></table>`:
@@ -147,7 +149,8 @@ const publicationPanel=(()=>{
   return {values:[...values]};
  }
  function validate(list,parse){
-  if(!Array.isArray(list)||list.length>limit)return invalid;
+  if(!Array.isArray(list))return invalid;
+  if(byteSize(list)>catalogBytes)return tooLarge;
   const keys=new Set();
   for(const r of list){
    if(!r||Object.keys(r).length!==(r.kind==='list'?5:4)||typeof r.enabled!=='boolean'||typeof r.name!=='string'||
@@ -159,14 +162,12 @@ const publicationPanel=(()=>{
     if(!r.name||typeof r.policy!=='string'||(!r.policy&&r.enabled)||r.policy&&!/^(system|policy:[a-zA-Z0-9_-]{1,32})$/.test(r.policy))return invalid;
     if(r.enabled&&r.entries.every(v=>v.includes(':')))return v6only;
    }else if(r.kind!=='dns'||!r.name||r.entries.some(s=>s.includes('/')))return invalid;
-   const values=r.kind==='list'?parseMixed(r.entries.join('\n'),parse).values:parse(r.entries.join('\n'),limit);
+   const values=r.kind==='list'?parseMixed(r.entries.join('\n'),parse).values:parse(r.entries.join('\n'),r.entries.length);
    if(JSON.stringify(values)!==JSON.stringify(r.entries))return invalid;
    const key=r.kind==='ipv4'?'ip:'+r.entries[0]:'list:'+r.name.toLowerCase();
    if(keys.has(key))return tr('Список с таким именем уже есть.');
    keys.add(key);
   }
-  if(size(list)>limit)return invalid;
-  if(active(list).length>activeLimit)return tooMany;
   return '';
  }
  function migrate(state){
@@ -318,6 +319,38 @@ const publicationPanel=(()=>{
   }
   $$('[data-named]',form).forEach(activate);
  }
+ function showLive(state){
+  const live=new Set(state.live),routes=state.owned.filter(v=>live.has(v));
+  const root=$('#pub-live'),pageSize=50,paged=routes.length>pageSize;
+  root.innerHTML=`${paged?`<div class="pub-tools pub-pager">
+   <input type="search" class="search" aria-label="${tr('Поиск по адресу или сети')}" placeholder="${tr('Поиск по адресу или сети')}">
+   <button type="button" class="quiet" data-prev>${tr('Назад')}</button>
+   <span class="muted small" role="status"></span>
+   <button type="button" class="quiet" data-next>${tr('Далее')}</button>
+   </div>`:''}
+   <div data-results></div>
+   <p class="muted small">${tr('Показаны объявления этой панели. Одобрение и доступ проверяйте в Headscale или Tailscale.')}</p>`;
+  let matches=routes,offset=0;
+  function display(){
+   const end=Math.min(offset+pageSize,matches.length);
+   $('[data-results]',root).innerHTML=table(['Сеть назначения','Интерфейс'],matches.slice(offset,end).map(v=>
+    `<tr><td>${E(v)}</td><td>Tailscale</td></tr>`).join(''),routes.length?'Совпадений нет. Попробуйте другое имя или адрес.':'Нет действующих маршрутов');
+   if(!paged)return;
+   $('[data-prev]',root).disabled=offset===0;
+   $('[data-next]',root).disabled=end===matches.length;
+   $('[role=status]',root).textContent=(end?`${offset+1}–${end}`:'0')+' / '+matches.length;
+  }
+  if(paged){
+   $('input',root).oninput=e=>{
+    const filter=e.target.value.trim();
+    matches=filter?routes.filter(v=>v.includes(filter)):routes;
+    offset=0;display();
+   };
+   $('[data-prev]',root).onclick=()=>{offset-=pageSize;display()};
+   $('[data-next]',root).onclick=()=>{offset+=pageSize;display()};
+  }
+  display();
+ }
  function draw(root,state,warnings,parse){
   let list=migrate(state);
   if(validate(list,parse)||state.catalog!==null&&(JSON.stringify(active(list))!==JSON.stringify(state.entries)||state.enabled!==!!state.entries.length)||
@@ -346,10 +379,7 @@ const publicationPanel=(()=>{
    }catch{}
    if(form.isConnected)error.textContent=tr('Настройки или профиль изменились. Обновите список маршрутов.');
   };
-  const effective=state.owned.filter(v=>state.live.includes(v));
-  $('#pub-live').innerHTML=table(['Сеть назначения','Интерфейс'],effective.map(v=>
-   `<tr><td>${E(v)}</td><td>Tailscale</td></tr>`).join(''),'Нет действующих маршрутов')+
-   `<p class="muted small">${tr('Показаны объявления этой панели. Одобрение и доступ проверяйте в Headscale или Tailscale.')}</p>`;
+  showLive(state);
   const replace=(next)=>{
    const problem=validate(next,parse);
    if(problem)return problem;
@@ -385,11 +415,11 @@ const publicationPanel=(()=>{
     const btn=$('[type=submit]',f);
     file.disabled=btn.disabled=true;text.readOnly=true;
     try{
-     if(file.files[0].size>300*1024)throw Error();
+     if(file.files[0].size>catalogBytes)throw Error();
      text.value=new TextDecoder('utf-8',{fatal:true}).decode(await file.files[0].arrayBuffer());
      if(!f.elements.labelText.value)f.elements.labelText.value=file.files[0].name.replace(/\.txt$/i,'').slice(0,64);
      $('.error',f).textContent='';update();
-    }catch{$('.error',f).textContent=tr('Нужен текстовый файл UTF-8 до 300 КБ.')}
+    }catch{$('.error',f).textContent=tr('Нужен текстовый файл UTF-8 до 512 КиБ.')}
     finally{file.disabled=btn.disabled=false;text.readOnly=false}
    };
   }
@@ -413,7 +443,9 @@ const publicationPanel=(()=>{
   }
   const withoutRule=r=>({...r,kind:'list',name:r.name||titleOf(r),enabled:false,policy:''});
   function paint(){
-   $('.pub-count',form).textContent=tr('Записей')+' · '+size(list)+' / '+limit+(changed()?' · '+tr('Изменения не сохранены'):'');
+   $('.pub-count',form).textContent=tr('Записей')+' · '+size(list)+' · '+tr('В активных правилах')+' · '+active(list).length+
+    ' · '+tr('Размер каталога')+' · '+Math.ceil(byteSize(list)/1024)+' / '+(catalogBytes/1024)+' '+tr('КиБ')+
+    (changed()?' · '+tr('Изменения не сохранены'):'');
    $('#pub-reset').hidden=!changed();
    $('[type=submit]',form).disabled=!changed()&&!state.drift&&!state.degraded&&!state.pending;
    const section=$('#panel-dns',form);

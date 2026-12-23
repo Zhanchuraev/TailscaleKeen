@@ -82,7 +82,7 @@ async function fixture(t,{width=1280,lang='en',version='1.17.0',overrides={},sta
     if(body.action==='public_routes'){
      const before=prefs.AdvertiseRoutes.filter(x=>!x.endsWith('/0'));
      const after=before.filter(x=>!view.owned.includes(x));
-     if(body.params.enabled)after.push('1.1.1.1/32');
+     if(body.params.enabled)after.push(...(state.published||['1.1.1.1/32']));
      response.message='Изменятся объявления IPv4. Адреса доменов обновляются автоматически. Один адрес могут использовать несколько сайтов. Проверьте одобрение и доступ на сервере.';
      response.changes=[
       {name:'Раздавать маршруты',before:view.enabled,after:body.params.enabled},
@@ -92,6 +92,7 @@ async function fixture(t,{width=1280,lang='en',version='1.17.0',overrides={},sta
     if(body.params.catalog){
      response.catalog=state.badCatalog?[]:body.params.catalog;
      response.changes.push({name:'Записи и списки',before:[],after:[]});
+     if(state.missing)response.changes.push({name:'Без ответа DNS',before:[],after:state.missing});
     }
     return send(response);
    }
@@ -101,7 +102,7 @@ async function fixture(t,{width=1280,lang='en',version='1.17.0',overrides={},sta
     const {action,params}=state.plans.at(-1);
     if(action==='public_routes'){
      prefs.AdvertiseRoutes=prefs.AdvertiseRoutes.filter(x=>!view.owned.includes(x));
-     Object.assign(view,params,{revision:String(state.applies.length+1).repeat(64),owned:params.enabled?['1.1.1.1/32']:[]});
+     Object.assign(view,params,{revision:String(state.applies.length+1).repeat(64),owned:params.enabled?(state.published||['1.1.1.1/32']):[],dns_missing:state.missing});
      prefs.AdvertiseRoutes.push(...view.owned);
      view.live=view.owned;
     }

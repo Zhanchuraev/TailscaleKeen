@@ -72,32 +72,36 @@ func (l List) Contains(p netip.Prefix) bool {
 // Keep only grants covered by the current primary routes in both directions.
 // A /32 inside an aggregate remains a /32 even when two lists overlap.
 func Intersect(lists []List, keys []string, owned []string, valid Valid) []string {
-	var owners []netip.Prefix
-	for _, s := range owned {
-		if p, e := netip.ParsePrefix(s); e == nil && valid(p) {
-			owners = append(owners, p)
+	// A CIDR intersection is the narrower prefix, if there is any.
+	// Probe its ancestors in the other set in both directions. This
+	// preserves overlapping selections while avoiding the full product.
+	owners, selected := map[netip.Prefix]bool{}, map[netip.Prefix]bool{}
+	add := func(dst map[netip.Prefix]bool, values []string) {
+		for _, raw := range values {
+			if p, e := netip.ParsePrefix(raw); e == nil && valid(p) {
+				dst[p] = true
+			}
+		}
+	}
+	add(owners, owned)
+	for _, l := range lists {
+		if slices.Contains(keys, l.Key) {
+			add(selected, l.Routes)
 		}
 	}
 	set := map[string]bool{}
-	for _, l := range lists {
-		if slices.Contains(keys, l.Key) {
-			for _, s := range l.Routes {
-				p, e := netip.ParsePrefix(s)
-				if e != nil || !valid(p) {
-					continue
-				}
-				for _, q := range owners {
-					if p.Overlaps(q) {
-						if p.Bits() > q.Bits() {
-							set[p.String()] = true
-						} else {
-							set[q.String()] = true
-						}
-					}
+	covered := func(left, right map[netip.Prefix]bool) {
+		for p := range left {
+			for bits := p.Bits(); bits >= 0; bits-- {
+				if right[netip.PrefixFrom(p.Addr(), bits).Masked()] {
+					set[p.String()] = true
+					break
 				}
 			}
 		}
 	}
+	covered(owners, selected)
+	covered(selected, owners)
 	a := []string{}
 	for k := range set {
 		a = append(a, k)
@@ -110,12 +114,13 @@ func Validate(lists []List, valid Valid, domain DomainCheck) error {
 	if len(lists) > MaxLists {
 		return Err
 	}
-	count, routes := 0, 0
+	// Bound the serialized catalog by the wire budget, regardless of CIDR count.
+	if body, err := json.Marshal(lists); err != nil || len(body) > maxResponse {
+		return Err
+	}
 	keys := map[string]bool{}
 	for _, l := range lists {
-		count += len(l.Domains)
-		routes += len(l.Routes)
-		if l.Name == "" || strings.TrimSpace(l.Name) != l.Name || utf8.RuneCountInString(l.Name) > 64 || strings.ContainsFunc(l.Name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) || l.Key != Key(l.Name) || keys[l.Key] || count > 2048 || routes > 4096 {
+		if l.Name == "" || strings.TrimSpace(l.Name) != l.Name || utf8.RuneCountInString(l.Name) > 64 || strings.ContainsFunc(l.Name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) || l.Key != Key(l.Name) || keys[l.Key] {
 			return Err
 		}
 		keys[l.Key] = true

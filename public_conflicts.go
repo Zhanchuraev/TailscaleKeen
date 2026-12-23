@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/netip"
-	"slices"
 	"strings"
 )
 
@@ -28,8 +27,9 @@ func (n *networkRuntime) checkPublicDestinations(snap M, prefixes []netip.Prefix
 			return E(publicRouteConflict, 409)
 		}
 	}
+	intersects := routeOverlapCheck(prefixes)
 	overlaps := func(p netip.Prefix) bool {
-		return p.Addr().Is4() && p.Bits() > 0 && slices.ContainsFunc(prefixes, p.Overlaps)
+		return p.Addr().Is4() && p.Bits() > 0 && intersects(p)
 	}
 	for _, peer := range nativeMaps(snap["peers"]) {
 		for _, key := range []string{"PrimaryRoutes", "AllowedIPs"} {

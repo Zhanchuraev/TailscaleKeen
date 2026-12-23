@@ -1,5 +1,21 @@
 # Изменения
 
+## 1.29.0
+
+**Русский**
+
+- В «Публикации маршрутов» сняты квоты на 2048 записей, 1024 активных адреса и домена и 256 итоговых префиксов. Внизу виден размер каталога. Если набор после проверки DNS не помещается в одну команду, действующие объявления сохраняются.
+- В таблице действующих IPv4-маршрутов появились поиск и страницы по 50 строк. В окне подтверждения длинные списки можно развернуть.
+- Ускорена проверка пересечений, правил выхода и обмена списками. Карта маршрутов обрабатывает до 12 288 записей. Проверка одобрений в разделе управления поддерживает большие наборы.
+- Обновление не включает списки, не выдаёт разрешения в Headscale и не меняет правила доступа для устройств LAN. На приёмниках действуют отдельные ограничения.
+
+**English**
+
+- Removed the 2,048 saved entry, 1,024 active input and 256 advertised prefix quotas in Route publication. The panel displays catalog size and preserves existing advertisements if DNS expansion exceeds the single-command budget.
+- Search active IPv4 routes, browse 50 entries per page and expand long lists in confirmation dialogs.
+- Improved overlap detection, egress policy checks and list exchange. The route map processes up to 12,288 rows. Network administration supports larger approvals.
+- Updating the panel leaves list activation, Headscale approvals and LAN client access unchanged. Receiver limits apply separately.
+
 ## 1.28.0
 
 **Русский**

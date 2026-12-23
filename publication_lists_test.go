@@ -85,10 +85,10 @@ func TestNamedListPoliciesAndResolution(t *testing.T) {
 		t.Fatal("cancelled lookup must not withdraw routes")
 	}
 	var ips []string
-	for i := range publicationLimit + 1 {
+	for i := range 5000 {
 		ips = append(ips, fmt.Sprintf("8.8.%d.%d/32", i/256, i%256))
 	}
-	if _, err := resolveLists(t.Context(), []any{sampleList("Limit", "system", ips...)}, lookup, false); err == nil || err.Error() != listRoutes {
+	if resolved, err := resolveLists(t.Context(), []any{sampleList("Limit", "system", ips...)}, lookup, false); err != nil || len(resolved.routes) != len(ips) {
 		t.Fatal("unexpected route limit", err)
 	}
 }

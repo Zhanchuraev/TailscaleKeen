@@ -60,6 +60,13 @@ func (n *networkRuntime) listRules(cfg M) ([]string, error) {
 	if err != nil {
 		return nil, E(listUnavailable, 409)
 	}
+	// A persisted snapshot has []any, so decoding and linearly searching
+	// owned inside the loop would allocate a fresh slice for every prefix.
+	owned, ok := netStrings(cfg["owned"])
+	if !ok {
+		return nil, E(listFirewall, 409)
+	}
+	authorized := routeSet(owned)
 	var body []string
 	for _, policy := range netSorted(policies) {
 		opt := options[policy]
@@ -76,7 +83,7 @@ func (n *networkRuntime) listRules(cfg M) ([]string, error) {
 		}
 		for _, cidr := range addresses {
 			p, e := netip.ParsePrefix(cidr)
-			if e != nil || !listPrefix(p) || p.String() != cidr || !slices.Contains(strList(cfg["owned"]), cidr) {
+			if e != nil || !listPrefix(p) || p.String() != cidr || !authorized[cidr] {
 				return nil, E(listFirewall, 409)
 			}
 			stem := "-A " + listChain + " -d " + cidr + " -m comment --comment " + listTag + " -j "

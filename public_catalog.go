@@ -12,22 +12,21 @@ import (
 // A catalogue contains inactive as well as active lists. Only its validated
 // projection can be used as input to the existing publication transaction.
 const (
-	catalogCapacity  = 2048
-	publicationLimit = 256
-	listActive       = 1024
-	catalogActive    = 64
-	catalogInvalid   = "Проверьте названия списков, адреса и повторы. В каталоге допускается до 2048 записей."
-	catalogLimit     = "Включите не более 64 разных адресов и доменов одновременно."
-	catalogRoutes    = "После разрешения доменов можно объявить до 64 сетей вместе с локальными. Сократите список."
+	catalogBytes   = 512 << 10
+	catalogInvalid = "Проверьте названия списков, адреса и повторы."
+	catalogLimit   = "Каталог занимает больше 512 КиБ. Уменьшите объём списков."
 )
 
 func catalogProjection(raw any) ([]string, error) {
 	rows, ok := raw.([]any)
-	if !ok || rows == nil || len(rows) > catalogCapacity {
+	if !ok || rows == nil {
 		return nil, E(catalogInvalid)
 	}
-	total := 0
-	mixed := false
+	// Measure the same compact UTF-8 JSON the browser sends, including
+	// disabled entries. Never derive advertising capacity from the row count.
+	if len(jsonBytes(rows)) > catalogBytes {
+		return nil, E(catalogLimit)
+	}
 	index := map[string]bool{}
 	seen := map[string]bool{}
 	active := []string{}
@@ -39,14 +38,12 @@ func catalogProjection(raw any) ([]string, error) {
 		fields := 4
 		if row["kind"] == "list" {
 			fields = 5
-			mixed = true
 		}
-		if !ok || len(row) != fields || !named || !toggled || !listed || len(entries) == 0 || len(entries)+total > catalogCapacity ||
+		if !ok || len(row) != fields || !named || !toggled || !listed || len(entries) == 0 ||
 			strings.TrimSpace(name) != name || utf8.RuneCountInString(name) > 64 ||
 			strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
 			return nil, E(catalogInvalid)
 		}
-		total += len(entries)
 		key := ""
 		switch row["kind"] {
 		case "ipv4":
@@ -109,12 +106,6 @@ func catalogProjection(raw any) ([]string, error) {
 
 			}
 		}
-	}
-	if !mixed && (total > 1024 || len(active) > catalogActive) {
-		return nil, E(catalogLimit)
-	}
-	if len(active) > listActive {
-		return nil, E(listLimit)
 	}
 	return active, nil
 }

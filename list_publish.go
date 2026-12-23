@@ -15,17 +15,17 @@ func (s *Service) listCatalog(snap, cfg M, scope string) []peerfeed.List {
 	rows, _ := cfg["catalog"].([]any)
 	merged, _ := s.learnedCatalog(cfg, scope)
 	var result []peerfeed.List
-	live := publicLive(snap)
-	owned := slices.DeleteFunc(slices.Clone(strList(cfg["owned"])), func(v string) bool { return !slices.Contains(live, v) })
+	live := routeSet(publicLive(snap))
+	owned := slices.DeleteFunc(slices.Clone(strList(cfg["owned"])), func(v string) bool { return !live[v] })
 	for i, item := range rows {
 		row, _ := item.(M)
 		if !gb(row, "enabled") || gs(row, "kind") != "list" {
 			continue
 		}
-		roots := strList(row["entries"])
+		roots := routeSet(strList(row["entries"]))
 		l := peerfeed.NewList(gs(row, "name"), strList(merged[i].(M)["entries"]), addresses, owned, listPrefix)
 		// Never publish other readers' query history.
-		l.Domains = slices.DeleteFunc(l.Domains, func(host string) bool { return !slices.Contains(roots, host) })
+		l.Domains = slices.DeleteFunc(l.Domains, func(host string) bool { return !roots[host] })
 		result = append(result, l)
 	}
 	return result

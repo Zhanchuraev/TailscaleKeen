@@ -726,7 +726,7 @@ function peersView(){
 const publicRoutes=(()=>{
  let generation=0,job=null;
  const malformed=()=>Error(uiText("Роутер вернул неполный ответ. Проверьте соединение."));
- const items=(values,max)=>Array.isArray(values)&&values.length<=max&&values.every(x=>typeof x==='string'&&x.length>0&&x.length<=253);
+ const items=values=>Array.isArray(values)&&values.every(x=>typeof x==='string'&&x.length>0&&x.length<=253);
  function supported(){
   const match=/^v?(\d+)\.(\d+)\./.exec(data.panel_version||session.version||'');
   return !match||Number(match[1])>1||Number(match[1])===1&&Number(match[2])>=17;
@@ -915,7 +915,8 @@ const publicRoutes=(()=>{
   $('#manual-protected').hidden=!unsafe;
   form.managedRoutes=owned;
   if(editor.changed())return;
-  const previous=form.elements.routes.value.split('\n').filter(x=>x&&!old.includes(x)&&!owned.includes(x));
+  const managed=new Set([...old,...owned]);
+  const previous=form.elements.routes.value.split('\n').filter(x=>x&&!managed.has(x));
   form.elements.routes.value=previous.join('\n');
   editor.saved(editor.snapshot());
  }
@@ -956,13 +957,14 @@ const publicRoutes=(()=>{
   const changes=preview?.changes;
   if(!preview?.id||!Array.isArray(changes))return false;
   if(params.catalog&&changes.length===5){
-   if(changes[4]?.name!=='Без ответа DNS'||!items(changes[4].after,1024)||!changes[4].after.every(s=>params.entries.includes(s)))return false;
+   const requested=new Set(params.entries);
+   if(changes[4]?.name!=='Без ответа DNS'||!items(changes[4].after)||!changes[4].after.every(s=>requested.has(s)))return false;
   }else if(changes.length!==(params.catalog?4:3))return false;
   if(params.catalog&&(changes[3]?.name!=='Записи и списки'||!publicationPanel.matches(preview.catalog,params.catalog)))return false;
   const [toggle,entries,announced]=changes;
   return toggle?.name==='Раздавать маршруты'&&toggle.after===params.enabled&&
    entries?.name==='Список адресов и доменов'&&JSON.stringify(entries.after)===JSON.stringify(params.entries)&&
-   announced?.name==='Объявляемые подсети'&&items(announced.after,256)&&
+   announced?.name==='Объявляемые подсети'&&items(announced.after)&&
    announced.after.every(x=>!x.endsWith('/0')&&/^[\da-fA-F:.]+\/\d+$/.test(x));
  }
  function draw(root,state){
@@ -977,7 +979,8 @@ const publicRoutes=(()=>{
   if(state.pending)warnings.push(uiText("Результат предыдущей записи неизвестен. Сверьте маршруты перед повторным применением."));
   if(state.drift)warnings.push(uiText("Объявленные маршруты изменены вне панели. Проверьте список и примените нужные настройки."));
   if(state.degraded)warnings.push(uiText("Не удалось обновить адреса по DNS. Проверьте домены и соединение."));
-  if(items(state.dns_missing,1024)&&state.dns_missing.length)warnings.push('DNS · '+state.dns_missing.map(E).join(', '));
+  if(items(state.dns_missing)&&state.dns_missing.length)warnings.push(state.dns_missing.length>12?
+   routeDetails(uiText("Без ответа DNS"),state.dns_missing):'DNS · '+state.dns_missing.map(E).join(', '));
   if(page==='publish'&&data.route_catalog){
    publicationPanel.draw(root,state,warnings,entriesOf);
    return;
@@ -1037,7 +1040,7 @@ const publicRoutes=(()=>{
   try{
    const state=await api('/api/public-routes');
    if(!current())return;
-   if(typeof state?.revision!=='string'||!/^[a-f0-9]{64}$/.test(state.revision)||!items(state.entries,data.route_catalog?1024:32)||!items(state.owned,256)||
+   if(typeof state?.revision!=='string'||!/^[a-f0-9]{64}$/.test(state.revision)||!items(state.entries)||(!data.route_catalog&&state.entries.length>32)||!items(state.owned)||
     !['enabled','accept','lan_required','pending','drift','degraded'].every(k=>typeof state[k]==='boolean'))throw malformed();
    if(page==='publish'&&data.route_catalog){
     try{state.policy_choices=(await api('/api/egress')).choices}catch{state.policy_choices=[]}
@@ -2275,6 +2278,17 @@ async function refresh(manual=false,completedJob=null){
   if(manual&&$('#connection-warning').getBoundingClientRect().bottom<=64)toast(e.message,true);
  }finally{if(refreshBusy===pending)refreshBusy=null;}
 }
+function routeDetails(label,values){
+ return `<details class="pub-expanded"><summary>${E(label)} · ${values.length}</summary><div tabindex="0">${E(values.join('\n'))}</div></details>`;
+}
+function previewChange(c,action,params){
+ const title=`<strong>${E(labels[c.name]||panelMessage(c.name))}</strong>`;
+ if((action==='public_routes'||action==='settings'&&c.name==='Объявляемые подсети')&&
+    Array.isArray(c.before)&&Array.isArray(c.after)&&(c.before.length>12||c.after.length>12)){
+  return `<div class="change-row">${title}${routeDetails(uiText("До изменения"),c.before)}${routeDetails(uiText("После изменения"),c.after)}</div>`;
+ }
+ return `<div class="change-row">${title}<span class="before">${E(formatValue(c.before,c.name,action,params))}</span><span class="after">→ ${E(formatValue(c.after,c.name,action,params))}</span></div>`;
+}
 async function plan(action,params={},revision,editor=null){
  if(preparingPlan||pendingPlan||$('#confirm').open)return;
  const reboot=action==='router_reboot';
@@ -2289,6 +2303,8 @@ async function plan(action,params={},revision,editor=null){
  try{
   const body={action,params};
   if(revision!==undefined)body.lan_revision=revision;
+  if((action==='public_routes'||action==='settings'&&params.routes)&&new TextEncoder().encode(JSON.stringify(body)).length>1024*1024)
+   throw Error(uiText("Размер запроса превышает 1 МиБ. Уменьшите объём списков."));
   const preview=await api('/api/actions/plan',body);
   if(origin!==$('#main').firstElementChild||!session.authenticated||(savedDraft&&savedDraft.snapshot!==savedDraft.editor?.snapshot())){
    await api('/api/actions/cancel',{plan_id:preview.id});
@@ -2308,7 +2324,7 @@ async function plan(action,params={},revision,editor=null){
   if(reboot){
    $('#confirm-changes').replaceChildren();
    if(hasDrafts())$('#confirm-description').append(' '+uiText("Несохранённые изменения могут быть потеряны."));
-  }else $('#confirm-changes').innerHTML=preview.changes.length?preview.changes.map(c=>`<div class="change-row"><strong>${E(labels[c.name]||panelMessage(c.name))}</strong><span class="before">${E(formatValue(c.before,c.name,action,params))}</span><span class="after">→ ${E(formatValue(c.after,c.name,action,params))}</span></div>`).join(''):`<div class="note">${uiText("Изменений не требуется.")}</div>`;
+  }else $('#confirm-changes').innerHTML=preview.changes.length?preview.changes.map(c=>previewChange(c,action,params)).join(''):`<div class="note">${uiText("Изменений не требуется.")}</div>`;
   $('#confirm-error').textContent='';
   $('#confirm-apply').hidden=false;
   $('#confirm .dialog-actions [value=cancel]').textContent=uiText("Отмена");

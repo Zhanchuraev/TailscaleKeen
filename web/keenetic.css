@@ -900,6 +900,12 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 .publication .pub-live-heading {display:flex;gap:14px;justify-content:space-between;align-items:center;margin-top:30px}
 #route-directions .pub-live-heading h2{margin-bottom:0}
 #pub-live {margin-top:12px}
+#pub-live .pub-pager{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin-bottom:12px}
+#pub-live .pub-pager input{flex:1 1 260px;max-width:320px;min-width:0}
+#pub-live [role=status]{font-variant-numeric:tabular-nums}
+.pub-expanded{margin:6px 0 0;font-size:inherit;color:inherit}
+.pub-expanded summary{color:var(--link)}
+.pub-expanded div{margin-top:4px;max-height:12em;overflow:auto;overflow-wrap:anywhere;white-space:pre-line}
 .page-publish .publication #route-receive {padding:0;margin:0;border-top:0}
 .publication .pub-dialog {width:min(600px,calc(100vw - 32px));max-height:calc(100dvh - 40px);padding:32px;
  color:var(--text);background:var(--bg);overflow:auto;overscroll-behavior:contain}

@@ -24,10 +24,11 @@ type publicationDNS struct {
 type publicAnswers map[string][]string
 
 func (observed publicAnswers) watch(active []string, lookup routeLookup) routeLookup {
+	names := routeSet(active)
 	return func(ctx context.Context, network, name string) ([]netip.Addr, error) {
 		ips, e := lookup(ctx, network, name)
 		host := strings.TrimSuffix(name, ".")
-		if network == "ip4" && slices.Contains(active, host) && host != "" && siteDomain(host) == host {
+		if network == "ip4" && names[host] && host != "" && siteDomain(host) == host {
 			observed[host] = nil
 			if e == nil && len(ips) > 0 && len(ips) <= 64 && !slices.ContainsFunc(ips, func(ip netip.Addr) bool { return !publicPrefix(netip.PrefixFrom(ip.Unmap(), 32)) }) {
 				for _, ip := range ips {

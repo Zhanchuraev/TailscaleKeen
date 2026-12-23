@@ -111,7 +111,7 @@ func TestPublicMerge(t *testing.T) {
 	for i := range 64 {
 		many = append(many, fmt.Sprintf("10.0.%d.0/24", i))
 	}
-	if _, err := publicMerge(many, nil, want); err == nil || err.Error() != publicInvalid {
+	if all, err := publicMerge(many, nil, want); err != nil || len(all) != 65 {
 		t.Fatal(err)
 	}
 	if all, err := publicMerge(many[:63], nil, want); err != nil || len(all) != 64 {

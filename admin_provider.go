@@ -522,7 +522,7 @@ func (a *adminAPI) update(req adminRequest) error {
 // A route update is a full replacement. Allow retaining existing approvals
 // after an advertisement is withdrawn, but never enable a new unoffered route.
 func (r adminRoutes) check(req adminRequest) error {
-	if req.Approved == nil || req.Previous == nil || len(req.Approved) > 4096 {
+	if req.Approved == nil || req.Previous == nil {
 		return errAdminRequest
 	}
 	if !slices.Equal(sortedAdminRoutes(r.Approved), sortedAdminRoutes(req.Previous)) {

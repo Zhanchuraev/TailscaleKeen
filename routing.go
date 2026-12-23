@@ -122,7 +122,7 @@ func makeRoutingView(p, snap, routes M, forwarding bool, lan M) (routingView, er
 		}
 		names[idOf(peer)] = name
 	}
-	// collectMonitorRoutes returns canonical sorted prefixes, bounded to 256.
+	// Equal prefixes are contiguous, even when several bridges share a LAN.
 	rows := nativeMaps(routes["routes"])
 	for _, r := range rows {
 		prefix := gs(r, "prefix")
@@ -148,7 +148,7 @@ func makeRoutingView(p, snap, routes M, forwarding bool, lan M) (routingView, er
 		src := routingSource{Kind: gs(r, "source"), Name: gs(r, "via"), Online: gb(r, "online"), Primary: gb(r, "primary"), Installed: "unknown"}
 		switch src.Kind {
 		case "local":
-			if src.Online && network.Addr().Is4() && lanBridgeRE.MatchString(src.Name) && !slices.Contains(v.LAN, prefix) {
+			if src.Online && network.Addr().Is4() && lanBridgeRE.MatchString(src.Name) && (len(v.LAN) == 0 || v.LAN[len(v.LAN)-1] != prefix) {
 				v.LAN = append(v.LAN, prefix)
 			}
 		case "advertised":
