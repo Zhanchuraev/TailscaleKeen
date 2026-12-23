@@ -639,6 +639,7 @@ const enMessages = {
     "Последнего пользователя удалить нельзя.": "The last user cannot be deleted.",
     "Введите один адрес электронной почты без имени.": "Enter a single email address without a display name.",
     "Изменить можно только локальную учётную запись Headscale.": "Only local Headscale accounts can be changed.",
+    "Сохранённый токен недоступен. Введите API-токен заново.": "The saved token is unavailable. Enter your API token again.",
     "Недоступен публичный HTTPS-адрес API.": "The public HTTPS address of the API is unavailable.",
     "Откройте панель по локальному IP-адресу роутера или по HTTPS.": "Open the panel using the router’s local IP address or HTTPS.",
     "Укажите адрес HTTPS без пути и параметров. Доступны порты 443 и 8443.": "Use an HTTPS address without a path or parameters. Ports 443 and 8443 are supported.",

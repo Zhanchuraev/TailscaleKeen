@@ -17,7 +17,15 @@ Open **Management → Network administration**. This view does not switch the ro
 5. Open **Users** to change the username, display name or email of a local Headscale user. To delete a user review the server preview and type the username. Deletion is blocked for the last user, or if any devices or key records remain, including expired and revoked keys. External accounts and Tailscale users are read-only.
 6. **Expire device key** requires the device to authenticate again. Edit the existing tags of a tagged device with care as tags affect access permissions.
 
-**Plain HTTP exposes the token between the browser and the router for each operation.** Use a trusted network. HTTP access is available on private IP addresses, Tailscale addresses within 100.64.0.0/10 and loopback. The router uses HTTPS to reach the upstream API. The panel never persists the token to settings or backups. The tab clears credentials on leaving this view or after 10 minutes without an API request. Server-side auto-approval can re-enable routes. Revoking approval does not stop a device from advertising them.
+**Remember token in this browser** is on by default. Turn it off on a shared device. Only a successful sign-in saves a token. Each panel address has one slot in this browser. Saving another token replaces the previous one. Sign in again to use another browser or panel address.
+
+- **Disconnect** pauses automatic sign-in. Select **Use saved token** to resume.
+- **Forget token** deletes this browser’s record. Revoke the API key separately on the issuing server if needed.
+- The active management session closes after ten minutes without API requests. Changing the router profile’s control server pauses automatic sign-in. Changing or resetting the panel password requires entering the token again.
+
+**Plain HTTP exposes the entered token on the way to the router.** Use a trusted network. The browser stores an encrypted record. Using it requires a panel login, the original API destination and a key kept on the router. Panel settings exports exclude the token. If saving fails, the panel warns you and keeps the current session usable. HTTP is available at private IPs, Tailscale addresses within 100.64.0.0/10 and loopback. The upstream API connection uses HTTPS.
+
+Server-side auto-approval can re-enable routes. Revoking approval does not stop a device from advertising them.
 
 ## Per-device limits
 

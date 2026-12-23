@@ -10,7 +10,11 @@
 #admin-shell .admin-connect{max-width:570px}
 #admin-login .outlined-field{max-width:420px}
 #admin-trust{margin-block:-14px;padding-block:4px}
-#admin-login .muted{margin-top:-14px}
+#admin-remember-row{margin-block:0;align-items:flex-start;max-width:440px;cursor:pointer}
+#admin-remember-row small{display:block;color:var(--muted);font-size:12px;line-height:18px;margin-top:3px}
+#admin-shell .admin-saved{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:16px 0;padding:16px 0;border-block:1px solid var(--line)}
+#admin-shell .admin-saved .actions,#admin-shell .admin-header .actions{align-items:center}
+#admin-shell #admin-forget{min-height:36px}
 #admin-login button{min-height:40px}
 #admin-login + details{font-size:14px}
 #admin-login + details code{display:block;width:fit-content;background:var(--sidebar);padding:10px 14px;margin-top:8px;user-select:all}

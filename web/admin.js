@@ -1,7 +1,6 @@
 'use strict';
 
-// Deliberately separate from the dashboard, drafts, restore and saved profiles.
-// Only the active view knows the upstream credential. No persisted reconnect.
+// Keep administrator credentials separate from dashboard data, drafts and exports.
 const networkAdmin=(()=>{
  const t=(ru,en)=>panelLanguage==='en'?en:ru;
  const title=()=>uiText('Управление сетью');
@@ -42,6 +41,37 @@ const networkAdmin=(()=>{
  const slots=(name,text,placeholder='',extra='')=>`<label>${text}<input id="admin-${name}" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="${E(placeholder)}" required ${extra}></label>`;
  const password=(name,text)=>slots(name,text,'','type="password" maxlength="4096"');
  const clear=el=>{for(const input of $$('input[type=password]',el))input.value=''};
+ // One slot per panel origin. Only the router can open this opaque value.
+ const storageKey='ts-panel-admin-v1';
+ const forgetLabel=()=>t('Забыть токен','Forget token');
+ const sealed=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{39,5600}$/.test(value);
+ function activeControl(){
+  try{return new URL(data?.tailscale?.prefs?.ControlURL).origin}catch{return ''}
+ }
+ function readSaved(){
+  try{
+   const {provider,server,savedToken,control,auto}=JSON.parse(localStorage.getItem(storageKey));
+   if(!sealed(savedToken)||typeof server!=='string'||server.length>280||typeof control!=='string')return null;
+   const url=new URL(server);
+   if(provider==='tailscale'?server!==cloud:provider!=='headscale'||url.protocol!=='https:'||
+      url.origin!==server||!allowedHost(url.hostname)||(url.port&&url.port!=='8443'))return null;
+   return {provider,server,savedToken,control,auto:auto===true};
+  }catch{return null}
+ }
+ function writeSaved({provider,server,savedToken},auto,control=activeControl()){
+  if(!sealed(savedToken))return false;
+  try{
+   localStorage.setItem(storageKey,JSON.stringify({provider,server,savedToken,control,auto}));
+   return readSaved()?.savedToken===savedToken;
+  }catch{return false}
+ }
+ function pauseSaved(){
+  const entry=readSaved();
+  if(entry?.auto&&!writeSaved(entry,false,entry.control)){
+   // If storage is full, remove the old auto-login rather than reusing it.
+   try{localStorage.removeItem(storageKey)}catch{}
+  }
+ }
  const ttl=10*60*1000;
  let abandon=null;
  function reset(){abandon?.()}
@@ -64,7 +94,7 @@ const networkAdmin=(()=>{
   function forget(){
    clearTimeout(timer);
    flight?.abort();flight=null;
-   if(login)login.token='';
+   if(login){login.token='';login.savedToken=''}
    login=null;state=null;query='';section='devices';stale=false;
    clear(root);
    dialog?.close();dialog=null;
@@ -74,10 +104,33 @@ const networkAdmin=(()=>{
   function dispose(){
    abandon=null;
    document.removeEventListener('visibilitychange',checkTime);
+   window.removeEventListener('storage',storageChanged);
    forget();
   }
+  function removeSaved(){
+   if(flight)return;
+   try{localStorage.removeItem(storageKey)}
+   catch{toast(t('Не удалось удалить токен. Проверьте настройки браузера.','Could not forget the token. Check browser settings.'),true);return}
+   signIn();
+   toast(t('Токен удалён из этого браузера.','Token removed from this browser.'));
+  }
+  function resume(entry){
+   if(!alive()||flight||!entry||entry.control!==activeControl()||readSaved()?.savedToken!==entry.savedToken)return;
+   forget();
+   login={provider:entry.provider,server:entry.server,savedToken:entry.savedToken};
+   root.innerHTML='<p role="status">'+E(uiText('Загрузка…'))+' · '+E(entry.server)+'</p>';
+   renew();
+   void refreshList();
+  }
+  function storageChanged(event){
+   if(!alive()||(event.key!==storageKey&&event.key!==null))return;
+   const now=readSaved();
+   if(login?.savedToken&&now?.savedToken!==login.savedToken){
+    signIn(t('Сохранённый токен изменён в другой вкладке.','The saved token changed in another tab.'));
+   }else if(!login&&!$('#admin-token')?.value)signIn();
+  }
   function checkTime(){
-   if(alive()&&(login||$('#admin-token')?.value)&&deadline<=Date.now())signIn(t('Сеанс управления завершён. Введите токен заново.','Administration session ended. Enter the token again.'));
+   if(alive()&&(login||$('#admin-token')?.value)&&deadline<=Date.now())signIn(t('Сеанс управления завершён. Подключитесь снова.','Administration session ended. Connect again.'));
   }
   function renew(){
    clearTimeout(timer);deadline=Date.now()+ttl;
@@ -85,8 +138,10 @@ const networkAdmin=(()=>{
   }
   abandon=dispose;
   document.addEventListener('visibilitychange',checkTime);
+  window.addEventListener('storage',storageChanged);
   function signIn(message='',target=null){
    forget();
+   const stored=readSaved();
    const router=data?.tailscale?.self?.HostName||data?.tailscale?.prefs?.Hostname||'';
    const active=data?.tailscale?.prefs?.ControlURL||'';
    let server='',official=false;
@@ -104,15 +159,21 @@ const networkAdmin=(()=>{
    }
    root.innerHTML=`<section class="surface admin-connect">
     <h2>${t('Доступ администратора','Administrator access')}</h2>
+    ${stored?`<div class="admin-saved">
+     <div><strong>${t('Сохранённый токен','Saved token')}</strong><div dir="ltr" class="muted small">${E(stored.server)}</div></div>
+     <div class="actions">${stored.control===activeControl()?actionButton('admin-resume',t('Войти с сохранённым токеном','Use saved token'),'primary'):''}${actionButton('admin-forget',forgetLabel(),'text-link')}</div>
+    </div>`:''}
     ${router?`<p>${t('Роутер','Router')} · <strong>${E(router)}</strong></p>`:''}
-    <p>${t('Проверьте адрес сервера. Для управления нужен API-токен администратора. Ключ для подключения устройств не подходит.','Verify the server address. You need an administrator API token. Device registration keys cannot be used.')}</p>
+    <p>${stored?t('Для входа с другим токеном проверьте адрес сервера и введите новый ключ.','To use a different token, check the server address and enter the new key.'):t('Проверьте адрес сервера и введите API-токен администратора. Ключ для подключения устройств не подходит.','Verify the server address and enter an administrator API token. Device registration keys cannot be used.')}</p>
     ${location.protocol==='http:'&&!['127.0.0.1','[::1]','localhost'].includes(location.hostname)?`<p class="small muted" id="admin-http-note">${t('До роутера токен передаётся по HTTP без шифрования. Используйте доверенную сеть.','HTTP sends the token to the router without encryption. Use a trusted network.')}</p>`:''}
     <form id="admin-login" autocomplete="off">
      <label>${t('Сервис','Service')}<select id="admin-provider"><option value="headscale">Headscale 0.30+</option><option value="tailscale" ${official?'selected':''}>Tailscale</option></select></label>
      ${slots('server',uiText('Сервер управления'),'https://headscale.example.org','type="url" maxlength="256"')}
      <label class="check-row" id="admin-trust"><input id="admin-trusted" type="checkbox"><span>${t('Подтверждаю адрес сервера Headscale','I trust this Headscale server')}<small id="admin-destination" dir="ltr"></small></span></label>
      ${password('token',t('API-токен администратора','Administrator API token'))}
-     <p class="muted small">${t('Панель забудет токен при выходе из раздела или через 10 минут без запросов к серверу.','The panel forgets the token when you leave this page or after 10 minutes without an API request.')}</p>
+     <label class="check-row" id="admin-remember-row"><input type="checkbox" id="admin-remember" checked>
+      <span>${t('Запомнить токен в этом браузере','Remember token in this browser')}
+       <small>${stored?t('После входа новый токен заменит сохранённый.','Signing in will replace the saved token.'):t('В следующий раз вводить токен не придётся. На общем устройстве отключите эту опцию.','Skip token entry next time. Turn off on a shared device.')}</small></span></label>
      <p id="admin-sign-error" role="alert" class="error">${E(message)}</p>
      <button id="admin-connect" class="primary" type="submit">${t('Подключиться','Connect')}</button>
     </form>
@@ -122,6 +183,10 @@ const networkAdmin=(()=>{
     </details>
    </section>`;
    decorateFields(root);
+   if(stored){
+    if($('#admin-resume'))$('#admin-resume').onclick=()=>resume(stored);
+    $('#admin-forget').onclick=removeSaved;
+   }
    const form=$('#admin-login'),provider=$('#admin-provider'),address=$('#admin-server'),token=$('#admin-token');
    const submit=$('#admin-connect'),err=$('#admin-sign-error');
    const trust=$('#admin-trusted');
@@ -175,6 +240,10 @@ const networkAdmin=(()=>{
      token.focus();return;
     }
     login={server:candidate,provider:provider.value,token:key};
+    const remember=$('#admin-remember');
+    if(remember.checked)login.remember=true;
+    remember.disabled=true;
+    for(const button of $$('.admin-saved button',root))button.disabled=true;
     trust.disabled=provider.disabled=address.disabled=token.disabled=submit.disabled=true;
     submit.textContent=uiText('Загрузка…');err.textContent='';
     await refreshList();
@@ -211,12 +280,30 @@ const networkAdmin=(()=>{
     for(const node of result.devices){
      for(const key of ['ips','advertised','approved','tags'])if(!Array.isArray(node[key]))node[key]=[];
     }
+    let notice='';
+    if(!state&&owner.remember){
+     delete owner.remember;
+     if(!result.saveFailed&&sealed(result.savedToken)&&result.savedToken!==owner.token){
+      delete owner.token;
+      owner.savedToken=result.savedToken;
+     }
+     if(!owner.savedToken||!writeSaved(owner,true)){
+      pauseSaved();
+      notice=t('Вход выполнен, но токен не сохранён. Проверьте доступное место и настройки браузера.','Connected, but the token could not be saved. Check free space and browser settings.');
+     }
+    }else if(!state&&owner.savedToken){
+     const current=readSaved();
+     if(current?.savedToken!==owner.savedToken){signIn();return}
+     if(!current.auto||current.control!==activeControl())writeSaved(owner,true);
+    }else if(!state)pauseSaved();
+    delete result.savedToken;
     state=result;stale=false;
     dashboard();
+    if(notice)toast(notice,true);
     if(saved)status(t('Изменения применены. Список обновлён.','Changes applied. List refreshed.'));
    }catch(error){
     if(!connected()||owner!==login)return;
-    if(!state){signIn(error.message,owner);return}
+    if(!state){if(owner.savedToken)pauseSaved();signIn(error.message,owner);return}
     stale=true;
     dashboard();
     status((saved?t('Изменение принято. Обновите список для проверки. ','Change accepted. Refresh the list to verify. '):
@@ -229,7 +316,7 @@ const networkAdmin=(()=>{
    const hs=login.provider==='headscale';
    root.innerHTML=`<div class="section-heading admin-header">
     <div><h2>${hs?'Headscale':'Tailscale'}</h2><span class="muted" dir="ltr">${E(login.server)}</span></div>
-    <div class="actions">${actionButton('admin-refresh',uiText('Обновить'))}${actionButton('admin-disconnect',uiText('Отключить'))}</div>
+    <div class="actions">${actionButton('admin-refresh',uiText('Обновить'))}${actionButton('admin-disconnect',uiText('Отключить'))}${login.savedToken&&readSaved()?.savedToken===login.savedToken?actionButton('admin-forget',forgetLabel(),'text-link'):''}</div>
    </div>
    <p role="status" id="admin-status"></p>
    ${state.warning?`<p class="note warn">${E(panelMessage(state.warning))}</p>`:''}
@@ -246,7 +333,8 @@ const networkAdmin=(()=>{
    dialog=$('#admin-editor');
    dialog.oncancel=e=>{if(flight)e.preventDefault()};
    dialog.onclose=function(){if(!this.open){clear(this);this.replaceChildren()}};
-   $('#admin-disconnect').onclick=()=>signIn();
+   $('#admin-disconnect').onclick=()=>{pauseSaved();signIn()};
+   if($('#admin-forget'))$('#admin-forget').onclick=removeSaved;
    $('#admin-refresh').onclick=()=>void refreshList();
    for(const tab of ['users','devices'])$('#admin-'+tab).onclick=()=>{
     if(flight||section===tab)return;
@@ -600,7 +688,9 @@ const networkAdmin=(()=>{
     }finally{if(request.authId)request.authId=''}
    };
   }
-  signIn();
+  const stored=readSaved();
+  if(stored?.auto&&stored.control===activeControl())resume(stored);
+  else signIn();
  }
  return {view,bind,reset};
 })();

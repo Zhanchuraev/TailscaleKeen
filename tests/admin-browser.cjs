@@ -5,44 +5,54 @@ const {chromium}=require('playwright');
 
 const web=path.resolve(__dirname,'../web');
 const secret='fixture-only-entered-token';
+const wrapped='test_only-saved-credential_'.repeat(4);
 const sample={id:'42',name:'test-router',hostname:'<input autofocus>',ips:['100.64.1.1','fd7a:115c:a1e0::abcd'],
  online:true,authorized:true,revision:'etag-4',user:'User 1',advertised:['0.0.0.0/0','::/0','192.0.2.0/24'],approved:['198.51.100.0/24'],tags:[]};
 let browser;
 before(async()=>{browser=await chromium.launch({channel:process.env.TSK_CHROMIUM_CHANNEL})});
 after(async()=>{await browser?.close()});
 
-async function fixture(t,{width=1280,origin='http://127.0.0.1:18092',lang='en',server='https://hs.example.org'}={}){
+async function fixture(t,{width=1280,origin='http://127.0.0.1:18092',lang='en',server='https://hs.example.org',saving=false}={}){
  const page=await browser.newPage({viewport:{width,height:840},colorScheme:width<480?'dark':'light'});
  const data={devices:[{...sample}],users:[{id:'7',name:'user-7',email:'owner@example.org'}]};
- const app={page,data,calls:[],signedIn:true,origin};
+ const app={page,data,calls:[],signedIn:true,origin,server};
  const errors=[];
  page.setDefaultTimeout(4800);
  page.on('pageerror',err=>errors.push(err.message));
  t.after(async()=>{await page.context().close();assert.deepEqual(errors,[])});
  await page.route('**/*',async r=>{
   const req=r.request(),url=new URL(req.url()),p=url.pathname;
-  if(url.origin!==origin||url.href.includes(secret)){errors.push('unexpected external request');return r.abort()}
+  if(url.origin!==origin||[secret,wrapped].some(key=>url.href.includes(key)||JSON.stringify(req.headers()).includes(key)||
+     (p!=='/api/admin'&&req.postData()?.includes(key)))){
+   errors.push('unexpected external request or credential leak');return r.abort();
+  }
   if(p==='/')return r.fulfill({path:path.join(web,'index.html')});
   if(p.startsWith('/static/'))return r.fulfill({path:path.join(web,p.slice(8))});
   const send=(json,status=200)=>r.fulfill({json,status});
   if(p==='/api/session')return send({authenticated:app.signedIn,configured:true,version:'1.26.0',csrf:'csrf-fixture'});
   if(p==='/api/dashboard')return send({panel_version:'1.26.0',config:{},system:{},jobs:[],devices:{},tailscale:{online:true,
-   backend_state:'Running',prefs:{ControlURL:server},version:'1.106.6',self:{ID:'42',HostName:'local-router'},health:[],peers:[]}});
+   backend_state:'Running',prefs:{ControlURL:app.server},version:'1.106.6',self:{ID:'42',HostName:'local-router'},health:[],peers:[]}});
   if(p==='/api/logout'){app.signedIn=false;return send({})}
   if(p==='/api/admin'){
    const body=req.postDataJSON();
    assert.equal(req.method(),'POST');
    assert.equal(req.headers()['x-csrf-token'],'csrf-fixture');
-   assert.equal(body.token,secret);
+   if(Object.hasOwn(body,'savedToken')){
+    assert.equal(saving,true);
+    assert.equal(body.savedToken,wrapped);
+    assert.ok(!Object.hasOwn(body,'token')&&!Object.hasOwn(body,'remember'));
+   }else assert.equal(body.token,secret);
    app.calls.push(body);
    if(app.guard&&await app.guard(body,r,send))return;
+   if(saving&&body.action==='list'&&body.remember===true){
+    return send({...app.data,...(saving==='failed'?{saveFailed:true}:{savedToken:wrapped})});
+   }
    if(body.action==='list')return send(app.data);
    if(body.action==='getRoutes')return send({advertised:sample.advertised,approved:[]});
    if(body.action==='rename')app.data.devices[0].name=body.name;
    if(body.action==='routes')app.data.devices[0].approved=body.approved;
    return send({ok:true});
   }
-  assert.ok(!req.postData()?.includes(secret));
   return send({});
  });
  await page.goto(origin+'/?lang='+lang+'#admin');
@@ -66,8 +76,11 @@ async function inspect(page){
  await page.locator('#admin-editor').waitFor();
 }
 async function clean(page){
- assert.ok(!await page.evaluate(key=>[location.href,document.documentElement.outerHTML,JSON.stringify(localStorage),JSON.stringify(sessionStorage),
-  ...[...document.querySelectorAll('input')].map(e=>e.value)].some(v=>v.includes(key)),secret));
+ assert.ok(!await page.evaluate(([key,record])=>{
+  const surfaces=[location.href,document.cookie,document.documentElement.outerHTML,JSON.stringify(sessionStorage),
+   ...[...document.querySelectorAll('input')].map(e=>e.value)];
+  return JSON.stringify(localStorage).includes(key)||surfaces.some(v=>v.includes(key)||v.includes(record));
+ },[secret,wrapped]));
 }
 
 test('private LAN HTTP connects with a single pasted token, with no SSH or confirmation step',async t=>{
@@ -146,7 +159,7 @@ test('routes require confirmation, keep previous stale approvals, pair Exit Node
  await inspect(page);await page.click('#admin-routes');
  await page.locator('#admin-choices input').first().check();
  await page.locator('#admin-change [type=submit]').click();
- await page.click('#admin-apply');await page.locator('#admin-status').waitFor();
+ await page.click('#admin-apply');await page.locator('#admin-status').filter({hasText:'Изменения применены'}).waitFor();
  assert.deepEqual(app.calls.map(c=>c.action),['list','routes','list']);
  assert.deepEqual(app.calls[1].approved,['0.0.0.0/0','::/0','198.51.100.0/24']);
  assert.deepEqual(app.calls[1].previous,['198.51.100.0/24']);
@@ -265,7 +278,7 @@ test('search finds administration and modal never drops hidden selections in a l
  assert.equal(await page.locator('#admin-choices label:visible').count(),1);
  await page.locator('#admin-choices input').first().check();
  await page.locator('#admin-change [type=submit]').click();
- await page.click('#admin-apply');await page.locator('#admin-status').waitFor();
+ await page.click('#admin-apply');await page.locator('#admin-status').filter({hasText:'Changes applied'}).waitFor();
  assert.equal(app.calls[1].approved.length,256);
 });
 test('configured HTTPS target is ready immediately, changing it resets the token and trust',async t=>{
@@ -378,4 +391,136 @@ test('last user protected, cloud accounts read-only, tags restricted and expiry 
  assert.deepEqual(app.calls.map(c=>c.action),['list','list','tags','list','expire','list']);
  assert.equal(app.calls[4].previousName,sample.name);assert.equal(app.calls[4].id,sample.id);
  await clean(page);
+});
+
+async function checkSaved(page,expected){
+ await clean(page);
+ assert.equal(await page.evaluate(key=>JSON.stringify(localStorage).includes(key),wrapped),expected);
+}
+async function revisit(page){
+ await page.evaluate(()=>{location.hash='overview'});
+ await page.locator('#main.page-overview').waitFor();
+ await page.evaluate(()=>{location.hash='admin'});
+ await page.locator('#admin-shell').waitFor();
+}
+test('remember once, then use only the saved credential across actions, navigation and reload',async t=>{
+ const app=await fixture(t,{saving:true,origin:'http://192.168.9.1:8092',width:320,lang:'ru'});
+ const {page,calls}=app;
+ assert.ok(await page.isChecked('#admin-remember'));
+ await connect(app);
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].remember,true);
+ assert.equal(calls[0].token,secret);
+ assert.equal(calls[0].action,'list');
+ await checkSaved(page,true);await fits(page);
+ await page.click('#admin-refresh');
+ await page.locator('#admin-shell:not([aria-busy]) #admin-refresh:enabled').waitFor();
+ await revisit(page);
+ await page.locator('#admin-forget').waitFor();
+ await page.reload();
+ await page.locator('#admin-forget').waitFor();
+ await inspect(page);await page.click('#admin-rename');
+ await page.fill('#admin-name','renamed-router');
+ await page.click('#admin-change [type=submit]');await page.click('#admin-apply');
+ await page.locator('[data-admin-device]').filter({hasText:'renamed-router'}).waitFor();
+ assert.deepEqual(calls.map(c=>c.action),['list','list','list','list','rename','list']);
+ for(const c of calls.slice(1)){
+  assert.equal(c.savedToken,wrapped);
+  assert.equal(c.server,app.server);
+  assert.equal(c.provider,'headscale');
+ }
+ await checkSaved(page,true);
+ await page.click('#admin-forget');
+ await page.locator('#admin-token').waitFor();
+ await checkSaved(page,false);
+ await page.reload();await page.locator('#admin-token').waitFor();
+ assert.equal(calls.length,6);
+ assert.equal(await page.inputValue('#admin-token'),'');
+});
+test('disconnect pauses automatic sign-in, resume uses the saved token and forget also works on the form',async t=>{
+ const app=await fixture(t,{saving:true,server:'https://controlplane.tailscale.com',width:360});
+ const {page,calls}=app;
+ await connect(app,true);await page.click('#admin-disconnect');
+ await page.locator('#admin-resume').waitFor();
+ await checkSaved(page,true);await fits(page);
+ await revisit(page);await page.locator('#admin-resume').waitFor();
+ assert.equal(calls.length,1);
+ assert.equal(await page.inputValue('#admin-token'),'');
+ await page.click('#admin-resume');
+ await page.locator('#admin-refresh').waitFor();
+ assert.equal(calls.length,2);
+ assert.equal(calls[1].savedToken,wrapped);
+ assert.equal(calls[1].provider,'tailscale');
+ assert.equal(calls[1].server,'https://api.tailscale.com');
+ await page.click('#admin-disconnect');await page.click('#admin-forget');
+ await checkSaved(page,false);
+ assert.ok(await page.isHidden('#admin-resume'));
+ await revisit(page);await page.locator('#admin-token').waitFor();
+ assert.equal(calls.length,2);
+});
+test('opting out sends no remember field and leaves no credential for the next visit',async t=>{
+ const app=await fixture(t,{saving:true});
+ const {page,calls}=app;
+ await page.uncheck('#admin-remember');
+ await connect(app);await checkSaved(page,false);
+ assert.ok(!Object.hasOwn(calls[0],'remember'));
+ assert.ok(await page.isHidden('#admin-forget'));
+ await revisit(page);await page.locator('#admin-token').waitFor();
+ assert.equal(calls.length,1);
+});
+test('a different control server never receives a previously saved credential',async t=>{
+ const app=await fixture(t,{saving:true});
+ const {page,calls}=app;
+ await connect(app);await checkSaved(page,true);
+ app.server='https://other.example.org';
+ await page.reload();await page.locator('#admin-token').waitFor();
+ assert.equal(await page.inputValue('#admin-server'),app.server);
+ assert.equal(await page.inputValue('#admin-token'),'');
+ assert.equal(calls.length,1);
+ assert.ok(await page.isHidden('#admin-resume'));
+ await page.click('#admin-forget');
+ await checkSaved(page,false);
+ assert.equal(calls.length,1);
+ await clean(page);
+});
+test('invalid saved credentials and expired tokens stop automatic sign-in without a retry loop',async t=>{
+ for(const error of ['Сохранённый токен недоступен. Введите API-токен заново.','Токен недействителен или срок его действия истёк.']){
+  const app=await fixture(t,{saving:true});
+  const {page,calls}=app;
+  await connect(app);
+  app.guard=async(body,r,send)=>{await send({error},400);return true};
+  await page.reload();
+  await page.locator('#admin-sign-error').filter({hasText:/unavailable|expired/i}).waitFor();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].savedToken,wrapped);
+  assert.equal(await page.inputValue('#admin-token'),'');
+  await clean(page);
+  await revisit(page);await page.locator('#admin-token').waitFor();
+  await page.reload();await page.locator('#admin-token').waitFor();
+  assert.equal(calls.length,2);
+ }
+});
+test('failed saving on router or in browser leaves access usable without storing a plain token',async t=>{
+ for(const saving of ['failed',true]){
+  const app=await fixture(t,{saving});
+  const {page,calls}=app;
+  if(saving===true)await page.evaluate(()=>{
+   const set=Storage.prototype.setItem;
+   Storage.prototype.setItem=function(name,value){
+    if(this===localStorage)throw new DOMException('Storage full','QuotaExceededError');
+    return set.call(this,name,value);
+   };
+  });
+  await connect(app);
+  assert.equal(calls[0].remember,true);
+  assert.match(await page.innerText('#toasts'),/could not be saved/i);
+  await checkSaved(page,false);
+  await page.click('#admin-refresh');
+  await page.locator('#admin-shell:not([aria-busy]) #admin-refresh:enabled').waitFor();
+  assert.equal(calls.length,2);
+  assert.ok(!Object.hasOwn(calls[1],'remember'));
+  await checkSaved(page,false);
+  await page.reload();await page.locator('#admin-token').waitFor();
+  assert.equal(calls.length,2);
+ }
 });

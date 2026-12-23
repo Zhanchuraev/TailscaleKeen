@@ -1,5 +1,17 @@
 # Изменения
 
+## 1.28.0
+
+**Русский**
+
+- В «Управлении сетью» можно запомнить API-токен Headscale или Tailscale в этом браузере. После входа в панель раздел подключается к сохранённому серверу автоматически. На общем устройстве отключите переключатель перед входом.
+- **Отключить** приостанавливает автоматическое подключение. **Забыть токен** удаляет сохранённый доступ из браузера. Пароль панели и срок действия токена по-прежнему проверяются.
+
+**English**
+
+- Network administration can remember a Headscale or Tailscale API token in this browser and reconnect after panel sign-in. Turn off this option before signing in on shared devices.
+- **Disconnect** pauses automatic reconnection. **Forget token** clears the saved access in this browser. Panel authentication and token validity checks still apply.
+
 ## 1.27.1
 
 **Русский**

@@ -151,23 +151,25 @@ func adminClient(ctx context.Context, origin string, lookup adminLookup) (*http.
 	return &http.Client{Transport: tr, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
 
-func (a *App) adminCall(r *http.Request, data M) (any, error) {
+// Browser persistence is only handled here. Provider requests never contain
+// the saved credential or instructions to store it.
+type adminLoginRequest struct {
+	adminRequest
+	Remember   bool   `json:"remember"`
+	SavedToken string `json:"savedToken"`
+}
+
+func (a *App) adminCall(r *http.Request, data M, session *Session) (any, error) {
 	if !adminAllowedRequest(r) {
 		return nil, E("Откройте панель по локальному IP-адресу роутера или по HTTPS.", 403)
 	}
 	if r.ContentLength > 512<<10 {
 		return nil, E("Недопустимый размер запроса", 413)
 	}
-	var q adminRequest
+	var q adminLoginRequest
 	dec := json.NewDecoder(bytes.NewReader(jsonBytes(data)))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&q) != nil || q.Token == "" || len(q.Token) > 4096 || q.Action == "" {
-		return nil, E(errAdminRequest.Error())
-	}
-	if (q.Provider == "headscale" && strings.HasPrefix(q.Token, "tskey-")) ||
-		(q.Provider == "tailscale" && strings.HasPrefix(q.Token, "hskey-")) ||
-		strings.HasPrefix(q.Token, "tskey-auth-") || strings.HasPrefix(q.Token, "tskey-client-") ||
-		strings.HasPrefix(q.Token, "hskey-auth-") || strings.HasPrefix(q.Token, "hskey-authreq-") {
+	if dec.Decode(&q) != nil || q.Action == "" {
 		return nil, E(errAdminRequest.Error())
 	}
 	origin, err := adminOrigin(q.Provider, q.Server)
@@ -183,14 +185,47 @@ func (a *App) adminCall(r *http.Request, data M) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
-	client, err := adminClient(ctx, origin, net.DefaultResolver.LookupNetIP)
+	return q.execute(ctx, a.state, r.Header.Get("Origin"), session.rev, adminClient)
+}
+
+func (q adminLoginRequest) execute(ctx context.Context, state, origin, revision string,
+	newClient func(context.Context, string, adminLookup) (*http.Client, error)) (any, error) {
+	if (q.Token == "") == (q.SavedToken == "") || len(q.Token) > 4096 || revision == "" ||
+		q.Remember && (q.Action != "list" || q.SavedToken != "") {
+		return nil, E(errAdminRequest.Error())
+	}
+	// The panel session revision covers the username and salted password hash.
+	// Use the authenticated snapshot even if a password change races the API.
+	scope := jsonBytes([5]string{"admin-v1", origin, revision, q.Provider, q.Server})
+	if q.SavedToken != "" {
+		var err error
+		q.Token, err = openAdminToken(state, scope, q.SavedToken)
+		if err != nil {
+			return nil, E("Сохранённый токен недоступен. Введите API-токен заново.")
+		}
+	}
+	if (q.Provider == "headscale" && strings.HasPrefix(q.Token, "tskey-")) ||
+		(q.Provider == "tailscale" && strings.HasPrefix(q.Token, "hskey-")) ||
+		strings.HasPrefix(q.Token, "tskey-auth-") || strings.HasPrefix(q.Token, "tskey-client-") ||
+		strings.HasPrefix(q.Token, "hskey-auth-") || strings.HasPrefix(q.Token, "hskey-authreq-") {
+		return nil, E(errAdminRequest.Error())
+	}
+	client, err := newClient(ctx, q.Server, net.DefaultResolver.LookupNetIP)
 	if err != nil {
 		return nil, E(errAdminDial.Error())
 	}
 	defer client.CloseIdleConnections()
-	result, err := adminProvider(ctx, client, q)
+	result, err := adminProvider(ctx, client, q.adminRequest)
 	if err != nil {
 		return nil, E(err.Error(), 400)
+	}
+	if overview, ok := result.(adminOverview); ok && q.Remember {
+		saved, err := sealAdminToken(state, scope, q.Token)
+		return struct {
+			adminOverview
+			SavedToken string `json:"savedToken,omitempty"`
+			SaveFailed bool   `json:"saveFailed,omitempty"`
+		}{overview, saved, err != nil}, nil
 	}
 	return result, nil
 }

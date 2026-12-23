@@ -637,7 +637,7 @@ func (a *App) doPost(r *http.Request) reply {
 		rp.cookie = cookieFor(token)
 		return rp
 	}
-	token, _, err := a.require(r, true)
+	token, session, err := a.require(r, true)
 	if err != nil {
 		return errReply(err, generic)
 	}
@@ -648,7 +648,7 @@ func (a *App) doPost(r *http.Request) reply {
 	var result any
 	switch {
 	case path == "/api/admin":
-		result, err = a.adminCall(r, data)
+		result, err = a.adminCall(r, data, session)
 	case path == "/api/list-access":
 		result, err = svc.setListReaders(data)
 	case path == "/api/peer-lists":
