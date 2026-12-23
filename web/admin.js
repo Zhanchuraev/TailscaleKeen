@@ -6,8 +6,17 @@ const networkAdmin=(()=>{
  const t=(ru,en)=>panelLanguage==='en'?en:ru;
  const title=()=>uiText('Управление сетью');
  const cloud='https://api.tailscale.com';
- const secure=()=>window.isSecureContext&&(location.protocol==='https:'||
-  (location.protocol==='http:'&&['127.0.0.1','[::1]'].includes(location.hostname)));
+ // Mirror adminAllowedRequest. The panel checks the peer and Origin separately.
+ function allowedPanel(){
+  if(location.protocol==='https:')return true;
+  if(location.protocol!=='http:')return false;
+  const host=location.hostname;
+  if(['127.0.0.1','[::1]','localhost'].includes(host))return true;
+  if(/^\[f[cd][0-9a-f]{2}:/.test(host))return true;
+  if(!/^\d+\.\d+\.\d+\.\d+$/.test(host))return false;
+  const [a,b]=host.split('.').map(Number);
+  return a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===100&&b>=64&&b<=127);
+ }
  // Match adminOrigin's public IPv4 check for literal addresses. DNS answers
  // and the actual dial target are verified separately on the router.
  function allowedHost(host){
@@ -41,55 +50,13 @@ const networkAdmin=(()=>{
   if(e.persisted&&page==='admin'&&session.authenticated&&$('#admin-shell'))bind();
  });
 
- function localHelp(root){
-  const host=location.hostname.replace(/^\[|\]$/g,''),port=location.port||'80';
-  if(!/^[a-z0-9][a-z0-9.-]*$|^[0-9a-f:]+$/i.test(host)){
-   root.innerHTML=`<p class="note warn">${t('Откройте панель по HTTPS или через локальный SSH-туннель.','Open the panel over HTTPS or a local SSH tunnel.')}</p>`;
-   return;
-  }
-  root.innerHTML=`<section class="surface admin-guide">
-    <h2>${t('Защищённое подключение','Secure connection')}</h2>
-    <p>${t('По HTTP внутри сети ввод токена заблокирован. Откройте панель по HTTPS или подключитесь к роутеру через SSH.','Token entry is blocked on plain HTTP over the network. Open the panel over HTTPS or connect to the router over SSH.')}</p>
-    <ol>
-     <li>${t('Скопируйте команду и выполните её на своём компьютере в PowerShell или терминале.','Copy the command and run it in PowerShell or a terminal on your computer.')}
-      <div class="admin-forward">
-       <label>${t('Порт на компьютере','Local port')}<input id="admin-port" type="number" value="18092" min="1024" max="65535" required></label>
-       <label>${t('Порт SSH на роутере','Router SSH port')}<input id="admin-ssh-port" type="number" value="222" min="1" max="65535" required></label>
-      </div>
-      <p class="error" id="admin-port-error" role="alert"></p>
-      <div class="admin-command"><code id="admin-ssh"></code>${actionButton('admin-copy',t('Скопировать','Copy'))}</div>
-     </li>
-     <li>${t('Проверьте ключ SSH роутера, войдите и оставьте терминал открытым. Убедитесь, что порт не занят.','Verify the router SSH key, sign in and leave the terminal open. Make sure the port is free.')}</li>
-     <li>${t('Откройте панель через туннель, войдите и проверьте имя роутера. После работы закройте туннель сочетанием Ctrl+C.','Open the panel through the tunnel, sign in and check the router name. When finished, close the tunnel with Ctrl+C.')}
-      <div class="admin-open"><a class="button primary" id="admin-local" target="_blank" rel="noopener noreferrer">${t('Открыть через SSH','Open via SSH')}</a><code id="admin-address"></code></div>
-     </li>
-    </ol>
-    <p class="small muted">${t('Для одновременной работы с другим роутером выберите другой локальный порт и отдельный профиль браузера.','To manage another router at the same time, use a different local port and a separate browser profile.')}</p>
-   </section>`;
-  decorateFields(root);
-  const local=$('#admin-port'),remote=$('#admin-ssh-port'),cmd=$('#admin-ssh'),copy=$('#admin-copy'),link=$('#admin-local');
-  function configure(){
-   const ok=local.validity.valid&&remote.validity.valid;
-   const dest=ok?`http://127.0.0.1:${local.valueAsNumber}/#admin`:'';
-   cmd.textContent=ok?`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:${local.valueAsNumber}:127.0.0.1:${port} -p ${remote.valueAsNumber} root@${host}`:'';
-   $('#admin-port-error').textContent=ok?'':t('Проверьте номера портов.','Check both port numbers.');
-   $('#admin-address').textContent=dest;
-   if(ok)link.href=dest;else link.removeAttribute('href');
-   link.setAttribute('aria-disabled',String(!ok));
-   copy.disabled=!ok;
-  }
-  local.oninput=remote.oninput=configure;
-  configure();
-  copy.onclick=()=>{
-   try{copySelection(cmd.textContent,cmd);toast(t('Команда скопирована','Command copied'))}
-   catch{toast(t('Выделите команду и скопируйте вручную.','Select the command and copy it manually.'),true)}
-  };
- }
-
  function bind(){
   reset();
   const root=$('#admin-shell'),owner=session;
-  if(!secure()){localHelp(root);return}
+  if(!allowedPanel()){
+   root.innerHTML='<p class="note warn">'+E(uiText('Откройте панель по локальному IP-адресу роутера или по HTTPS.'))+'</p>';
+   return;
+  }
   let login=null,state=null,flight=null,timer,deadline,stale=false;
   let section='devices',query='',dialog=null;
   const alive=()=>root.isConnected&&session===owner&&session.authenticated&&abandon===dispose;
@@ -128,6 +95,9 @@ const networkAdmin=(()=>{
     official=['controlplane.tailscale.com','login.tailscale.com'].includes(url.hostname);
     if(url.protocol==='https:'&&!url.username&&!url.password&&!official&&url.pathname==='/'&&!url.search&&!url.hash)server=url.origin;
    }catch{}
+   // Only the authenticated dashboard's current HTTPS origin is preselected.
+   // Retrying a failed connection must never promote a custom destination.
+   const configuredServer=server;
    if(target){
     official=target.provider==='tailscale';
     if(!official)server=target.server;
@@ -136,6 +106,7 @@ const networkAdmin=(()=>{
     <h2>${t('Доступ администратора','Administrator access')}</h2>
     ${router?`<p>${t('Роутер','Router')} · <strong>${E(router)}</strong></p>`:''}
     <p>${t('Проверьте адрес сервера. Для управления нужен API-токен администратора. Ключ для подключения устройств не подходит.','Verify the server address. You need an administrator API token. Device registration keys cannot be used.')}</p>
+    ${location.protocol==='http:'&&!['127.0.0.1','[::1]','localhost'].includes(location.hostname)?`<p class="small muted" id="admin-http-note">${t('До роутера токен передаётся по HTTP без шифрования. Используйте доверенную сеть.','HTTP sends the token to the router without encryption. Use a trusted network.')}</p>`:''}
     <form id="admin-login" autocomplete="off">
      <label>${t('Сервис','Service')}<select id="admin-provider"><option value="headscale">Headscale 0.30+</option><option value="tailscale" ${official?'selected':''}>Tailscale</option></select></label>
      ${slots('server',uiText('Сервер управления'),'https://headscale.example.org','type="url" maxlength="256"')}
@@ -172,9 +143,10 @@ const networkAdmin=(()=>{
    }
    function addressChanged(){
     const ts=provider.value==='tailscale',url=destination();
-    $('#admin-trust').hidden=ts;
+    const known=ts||!!url&&url===configuredServer;
+    $('#admin-trust').hidden=known;
     $('#admin-destination').textContent=url||t('Укажите домен или публичный IPv4 с https:// без пути и параметров. Доступны порты 443 и 8443.','Enter an https:// domain or public IPv4 address without a path or parameters. Use port 443 or 8443.');
-    trust.checked=ts;trust.disabled=!url;
+    trust.checked=known;trust.disabled=!url;
     trustChanged();
    }
    function chooseServer(){
@@ -191,7 +163,7 @@ const networkAdmin=(()=>{
    token.oninput=renew;
    form.onsubmit=async e=>{
     e.preventDefault();
-    if(flight||!alive()||!secure())return;
+    if(flight||!alive()||!allowedPanel())return;
     if(deadline<=Date.now()){checkTime();return}
     const candidate=destination();
     if(!candidate||candidate!==trusted){addressChanged();address.focus();return}
@@ -210,7 +182,7 @@ const networkAdmin=(()=>{
   }
 
   async function send(action,fields={}){
-   if(!connected()||!secure()||flight||deadline<=Date.now()){
+   if(!connected()||!allowedPanel()||flight||deadline<=Date.now()){
     checkTime();throw Error(t('Сеанс управления недоступен.','Administration session unavailable.'));
    }
    renew();
@@ -297,9 +269,17 @@ const networkAdmin=(()=>{
    const el=$('#admin-results'),search=query.trim().toLowerCase();
    const filter=fields=>fields.join(' ').toLowerCase().includes(search);
    if(section==='users'){
-    const users=state.users.filter(u=>filter([u.id,u.name,u.displayName,u.email]));
-    el.innerHTML=users.length?table([t('Пользователь','User'),t('Имя','Name'),t('Электронная почта','Email'),'ID'],
-     users.map(u=>[E(u.name||u.displayName||u.id),E(u.displayName),E(u.email),E(u.id)])):'';
+    const users=state.users.filter(u=>filter([u.id,u.name,u.displayName,u.email,u.provider,u.role]));
+    el.innerHTML=users.length?table([t('Пользователь','User'),t('Почта','Email'),t('Тип входа','Sign-in'),devicesLabel,'ID'],
+     users.map((u,i)=>{
+      const label=E(u.name||u.displayName||u.id);
+      const title=stale?label:`<button type="button" class="text-link" data-admin-user="${i}">${label}</button>`;
+      return [title+(u.displayName&&u.displayName!==u.name?`<small>${E(u.displayName)}</small>`:''),
+       E(u.email),providerName(u),E(u.deviceCount),E(u.id)];
+     })):'';
+    for(const b of $$('[data-admin-user]',el))b.onclick=()=>{
+     if(!flight&&!stale)userDetails(users[Number(b.dataset.adminUser)]);
+    };
    }else{
     const devices=state.devices.filter(n=>filter([n.name,n.hostname,n.id,n.user,...n.ips,...n.tags,...n.advertised,...n.approved]));
     el.innerHTML=devices.length?table([uiText('Устройство'),uiText('Адрес'),t('Пользователь','User'),uiText('Состояние'),routesLabel],
@@ -337,6 +317,129 @@ const networkAdmin=(()=>{
    dialog.scrollTop=0;
    ($('[autofocus]',dialog)||$('#admin-close')).focus();
   }
+  function providerName(user){
+   if(login.provider==='tailscale')return 'Tailscale'+(user.role?`<small>${E(user.role)}</small>`:'');
+   if(user.provider==='local')return t('Локальный','Local');
+   return user.provider==='oidc'?'OIDC':E(user.provider||'—');
+  }
+  function validUserName(name){
+   return /^[\p{L}0-9][\p{L}\p{Nd}_.@-]{1,253}$/u.test(name)&&name.indexOf('@')===name.lastIndexOf('@');
+  }
+  function userNameHint(){
+   return t('От 2 до 254 знаков. Начните с буквы или цифры. Допустимы также точка, дефис, подчёркивание и один знак @.','Use 2–254 characters. Start with a letter or digit. Periods, hyphens, underscores and a single @ are also allowed.');
+  }
+  function userDetails(user,warning=''){
+   const hs=login.provider==='headscale',local=hs&&user.provider==='local';
+   const linked=state.devices.filter(n=>n.userId?n.userId===user.id:
+    !hs&&n.user&&(n.user===user.email||n.user===user.name));
+   const count=Math.max(linked.length,user.deviceCount||0);
+   const fields=[['ID',E(user.id)],[t('Имя в профиле','Display name'),E(user.displayName)||'—'],
+    [t('Электронная почта','Email'),E(user.email)||'—'],[t('Тип входа','Sign-in'),providerName(user)]];
+   const list=linked.length?`<ul class="admin-linked">${linked.map((node,i)=>
+    `<li><button type="button" class="text-link" data-owner-node="${i}">${E(deviceName(node))}</button>
+     <span class="muted small">${E(node.ips[0]||node.id)}</span></li>`).join('')}</ul>`:'';
+   const readOnly=hs?t('Внешняя учётная запись. Профилем управляет поставщик входа.','This account is managed by its identity provider.'):
+    t('Пользователи Tailscale доступны для просмотра. Изменяйте их в консоли Tailscale.','Tailscale accounts are read-only here. Manage them in the Tailscale console.');
+   const info=!local?readOnly:count?t('Удаление недоступно, пока у пользователя есть устройства.','This user cannot be deleted while they own devices.'):
+    state.users.length<2?t('Последнего пользователя удалить нельзя.','The last user cannot be deleted.'):'';
+   openEditor(user.name||user.displayName||user.id,pairs(fields)+
+    `<h3>${devicesLabel} <span class="pill">${E(count)}</span></h3>${list}
+     ${info?`<p class="muted small">${info}</p>`:''}
+     ${local?`<div class="dialog-actions">${actionButton('admin-user-edit',t('Изменить профиль','Edit profile'),'primary')}
+       ${actionButton('admin-user-delete',t('Удалить пользователя','Delete user'),'danger')}</div>`:''}`);
+   for(const button of $$('[data-owner-node]',dialog))button.onclick=()=>details(linked[Number(button.dataset.ownerNode)]);
+   if(local){
+    $('#admin-user-edit').onclick=()=>userEdit(user);
+    $('#admin-user-delete').disabled=!!info;
+    $('#admin-user-delete').onclick=()=>void reviewUserDelete(user);
+   }
+   if(warning)$('#admin-editor-error').textContent=warning;
+  }
+  function userEdit(user){
+   const fields=[
+    ['name','previousName',t('Имя пользователя','Username')],
+    ['displayName','previousDisplayName',t('Имя в профиле','Display name')],
+    ['email','previousEmail',t('Электронная почта','Email')]
+   ];
+   openEditor(t('Изменить профиль','Edit profile'),`<p>${E(user.name)} · ID ${E(user.id)}</p>
+    <form id="admin-edit-user" autocomplete="off">
+    ${fields.map(([field,,label])=>`<label>${label}<input id="admin-user-${field}" type="${field==='email'?'email':'text'}"
+     ${field==='name'?'required autofocus':''} maxlength="${field==='displayName'?128:254}" value="${E(user[field])}" spellcheck="false" autocapitalize="off"></label>`).join('')}
+     <div class="dialog-actions"><button type="submit" class="primary">${t('Проверить','Review')}</button>${actionButton('admin-cancel',uiText('Отмена'))}</div>
+    </form>`);
+   $('#admin-cancel').onclick=()=>userDetails(user);
+   $('#admin-edit-user').onsubmit=e=>{
+    e.preventDefault();
+    if(flight||!connected()||stale)return;
+    const request={userId:user.id},diff=[],error=$('#admin-editor-error');
+    for(const [field,prev,label] of fields){
+     const input=$('#admin-user-'+field);
+     request[field]=input.value.trim();
+     request[prev]=user[field]||'';
+     if(request[field]!==request[prev]){
+      diff.push([label,`${E(request[prev]||'—')} → ${E(request[field]||'—')}`]);
+     }
+    }
+    if(request.name!==request.previousName&&!validUserName(request.name)){error.textContent=userNameHint();return}
+    if(!diff.length){error.textContent=t('Изменений нет.','No changes.');return}
+    review('updateUser',request,t('Изменить профиль?','Update profile?'),
+     `<p>${E(user.name)} · ID ${E(user.id)}</p>${pairs(diff)}`+
+     (request.name===request.previousName?'':`<p class="note warn">${t('Если имя используется в правилах доступа, проверьте их после переименования.','If this name appears in access rules, review the rules after renaming.')}</p>`));
+   };
+  }
+  async function reviewUserDelete(user){
+   if(!connected()||flight||stale||state.users.length<2||user.deviceCount||user.provider!=='local'||login.provider!=='headscale')return;
+   const curr=dialog,request={userId:user.id,previousName:user.name};
+   lockEditor();
+   try{
+    const preview=await send('reviewUserDelete',request);
+    if(!connected()||dialog!==curr||!curr.open)return;
+    const counts=[preview?.deviceCount,preview?.authKeyCount,preview?.apiKeyCount];
+    if(!counts.every(n=>Number.isSafeInteger(n)&&n>=0))throw Error(t('Не удалось проверить связанные устройства и ключи.','Could not verify linked devices and keys.'));
+    const body=`<p><strong>${E(user.name)}</strong> · ID ${E(user.id)}</p>`+pairs([
+     [devicesLabel,String(counts[0])],[t('Ключи регистрации','Auth keys'),String(counts[1])],[t('Ключи API','API keys'),String(counts[2])]]);
+    if(counts.some(Boolean)){
+     openEditor(t('Удаление недоступно','Deletion unavailable'),body+
+      `<p class="note warn">${t('У пользователя есть устройства или ключи. Учитываются и отозванные, и истёкшие ключи. Профиль сохранён.','The user still owns devices or keys, including revoked or expired keys. The profile was retained.')}</p>`+
+      actionButton('admin-cancel',uiText('Закрыть')));
+     $('#admin-cancel').onclick=()=>dialog.close();return;
+    }
+    if(typeof preview.expect!=='string'||!/^([a-f0-9]{16})$/.test(preview.expect)||!user.name)throw Error(t('Обновите список пользователей.','Refresh the user list.'));
+    review('deleteUser',{...request,expect:preview.expect},t('Удалить пользователя?','Delete user?'),body+
+     `<p class="note warn">${t('Профиль будет удалён без возможности отмены.','The user profile will be deleted permanently.')}</p>`+
+     slots('confirm-user',t('Для подтверждения введите имя пользователя','Type the username to confirm')),true);
+    const input=$('#admin-confirm-user'),apply=$('#admin-apply');
+    apply.disabled=true;
+    input.oninput=()=>{apply.disabled=input.value!==user.name};
+    input.focus();
+   }catch(error){
+    if(connected()&&dialog===curr&&curr.open)userDetails(user,error.message);
+   }
+  }
+  function editTags(node,request,description){
+   if(!node.tags.length)return;
+   openEditor(t('Изменить теги','Edit tags'),description+
+    `<form id="admin-tags-form" autocomplete="off">
+     <p>${t('Укажите хотя бы один тег. Разделяйте теги запятыми или переносами строк.','Keep at least one tag. Separate tags with commas or line breaks.')}</p>
+     <label>${t('Теги','Tags')}<textarea id="admin-tags-input" autofocus required maxlength="18000" spellcheck="false" autocapitalize="off">${E(node.tags.join('\n'))}</textarea></label>
+     <div class="dialog-actions"><button type="submit" class="primary">${t('Проверить','Review')}</button>${actionButton('admin-cancel',uiText('Отмена'))}</div>
+    </form>`);
+   $('#admin-cancel').onclick=()=>details(node);
+   $('#admin-tags-form').onsubmit=e=>{
+    e.preventDefault();
+    if(flight||!connected()||stale)return;
+    const tags=$('#admin-tags-input').value.split(/[,\s]+/).filter(Boolean);
+    const error=$('#admin-editor-error');
+    if(!tags.length||tags.length>256||tags.some(s=>!/^tag:[a-z][a-z0-9-]{0,62}$/.test(s))||new Set(tags).size!==tags.length){
+     error.textContent=t('Введите от 1 до 256 разных тегов вида tag:office.','Enter 1 to 256 unique tags such as tag:office.');return;
+    }
+    const removed=node.tags.filter(s=>!tags.includes(s)),added=tags.filter(s=>!node.tags.includes(s));
+    if(!removed.length&&!added.length){error.textContent=t('Изменений нет.','No changes.');return}
+    review('tags',{...request,tags,previousTags:node.tags},t('Изменить теги?','Change tags?'),description+
+     pairs([[t('Добавить','Add'),added.map(E).join('<br>')||'—'],[t('Убрать','Remove'),removed.map(E).join('<br>')||'—']])+
+     `<p class="note warn">${t('Теги влияют на правила доступа. Устройство может получить или потерять доступ к ресурсам сети.','Tags affect access rules. This device may gain or lose access to network resources.')}</p>`);
+   };
+  }
   function details(node){
    const yes=t('Разрешено','Allowed'),no=t('Без допуска','Not authorized');
    const info=[['ID',E(node.id)],[uiText('Адрес'),node.ips.map(E).join('<br>')||'—'],
@@ -347,9 +450,10 @@ const networkAdmin=(()=>{
    if(!node.routesUnavailable)info.push([t('Одобрено маршрутов','Approved routes'),routeCounts(node)]);
    const actions=[['rename',t('Переименовать','Rename')]];
    if(!node.routesUnavailable&&routesFor(node).length)actions.unshift(['routes',routesLabel]);
+   if(node.tags.length)actions.push(['tags',t('Изменить теги','Edit tags')]);
    if(node.routesUnavailable&&login.provider==='tailscale')actions.unshift(['getRoutes',t('Запросить маршруты','Load routes')]);
    if(typeof node.authorized==='boolean')actions.push(['authorize',node.authorized?t('Отозвать доступ','Revoke access'):t('Разрешить доступ','Allow access')]);
-   actions.push(['delete',t('Удалить устройство','Remove device')]);
+   actions.push(['expire',t('Завершить сеанс','Expire device key')],['delete',t('Удалить устройство','Remove device')]);
    openEditor(deviceName(node),pairs(info)+`<div class="dialog-actions">${actions.map(([key,label])=>actionButton('admin-'+key,label,key==='delete'?'danger':key==='routes'?'primary':'')).join('')}</div>`);
    for(const [key] of actions)$('#admin-'+key).onclick=()=>key==='getRoutes'?loadRoutes(node):startAction(key,node);
   }
@@ -396,6 +500,15 @@ const networkAdmin=(()=>{
    const request=node?{id:node.id,revision:node.revision,previousName:node.name}:{};
    const description=node?`<p><strong>${E(deviceName(node))}</strong> · ${E(node.ips[0]||node.id)}</p>`:'';
    const caution=t('Проверьте, что у вас останется другой способ доступа к роутеру.','Make sure you have another way to reach the router.');
+   if(action==='expire'){
+    review(action,request,t('Завершить сеанс устройства?','Expire this device key?'),description+
+     `<p class="note warn">${t('Ключ устройства перестанет действовать. Для подключения потребуется новый вход. Запись об устройстве останется в сети.','The device will need to sign in again. Its record will remain in the network.')} ${caution}</p>`,true);
+    return;
+   }
+   if(action==='tags'){
+    editTags(node,request,description);
+    return;
+   }
    if(action==='delete'){
     review(action,request,t('Удалить устройство?','Remove this device?'),description+
      `<p class="note warn">${t('Для повторного подключения потребуется новая регистрация.','The device must register again to reconnect.')} ${caution}</p>`,true);
@@ -452,6 +565,7 @@ const networkAdmin=(()=>{
      body+=pairs([[t('Владелец','Owner'),E($('#admin-owner').selectedOptions[0].textContent)],[t('Код регистрации','Registration ID'),'hskey-authreq-…'+E(request.authId.length>20?request.authId.slice(-4):'')]]);
     }else{
      request.name=$('#admin-name').value.trim();
+     if(user&&!validUserName(request.name)){error.textContent=userNameHint();return}
      if(!request.name||/\s/.test(request.name)||(!user&&(!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(request.name)||request.name===node.name))){
       error.textContent=t('Проверьте новое имя.','Check the new name.');return;
      }
@@ -475,7 +589,7 @@ const networkAdmin=(()=>{
      if(!connected()||dialog!==curr)return;
      if(result?.ok!==true)throw Error(t('Результат операции неизвестен. Обновите список.','Operation result unknown. Refresh the list.'));
      curr.close();
-     section=action==='createUser'?'users':'devices';query='';
+     section=['createUser','updateUser','deleteUser'].includes(action)?'users':'devices';query='';
      await refreshList(true);
     }catch(error){
      if(!connected()||dialog!==curr)return;

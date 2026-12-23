@@ -15,26 +15,42 @@ import (
 	"time"
 )
 
-// Even with an authenticated cookie, never accept an administrator's API token
-// over cleartext LAN HTTP. Do not infer transport security from forwarded headers.
-// SSH local forwarding to 127.0.0.1 must loop back at both ends.
-func adminSecureRequest(r *http.Request) bool {
+var adminTailnetIPv4 = netip.MustParsePrefix("100.64.0.0/10")
+
+// HTTP to a local address is a deliberate convenience on trusted networks.
+// Treat socket metadata as authoritative, never trust forwarded headers here.
+// Browser origin and panel session/CSRF checks apply to every operation.
+func adminLocalIP(ip netip.Addr) bool {
+	return ip.IsPrivate() || adminTailnetIPv4.Contains(ip)
+}
+
+func adminAllowedRequest(r *http.Request) bool {
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	if r.Header.Get("Origin") != scheme+"://"+r.Host {
+	if r.Host == "" || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != scheme+"://"+r.Host {
 		return false
 	}
 	if r.TLS != nil {
 		return true
 	}
+	remote, err := netip.ParseAddr(clientIP(r))
+	if err != nil {
+		return false
+	}
+	remote = remote.Unmap()
 	h := r.Host
 	if name, _, err := net.SplitHostPort(h); err == nil {
 		h = name
+	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
 	}
-	remote, err := netip.ParseAddr(clientIP(r))
-	return (h == "127.0.0.1" || h == "::1" || h == "[::1]") && err == nil && remote.Unmap().IsLoopback()
+	if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		return remote.IsLoopback()
+	}
+	host, err := netip.ParseAddr(h)
+	return err == nil && host.Zone() == "" && adminLocalIP(host) && (adminLocalIP(remote) || remote.IsLoopback())
 }
 
 var adminLabel = regexp.MustCompile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -136,8 +152,8 @@ func adminClient(ctx context.Context, origin string, lookup adminLookup) (*http.
 }
 
 func (a *App) adminCall(r *http.Request, data M) (any, error) {
-	if !adminSecureRequest(r) {
-		return nil, E("Откройте панель по HTTPS или через локальный SSH-туннель.", 403)
+	if !adminAllowedRequest(r) {
+		return nil, E("Откройте панель по локальному IP-адресу роутера или по HTTPS.", 403)
 	}
 	if r.ContentLength > 512<<10 {
 		return nil, E("Недопустимый размер запроса", 413)

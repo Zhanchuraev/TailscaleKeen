@@ -52,7 +52,7 @@ async function fixture(t,{width=1280,origin='http://127.0.0.1:18092',lang='en',s
 async function connect(app,cloud=false){
  const {page}=app;
  if(cloud)await page.selectOption('#admin-provider','tailscale');
- else await page.check('#admin-trusted');
+ else if(await page.isVisible('#admin-trusted'))await page.check('#admin-trusted');
  await page.fill('#admin-token',secret);
  await page.click('#admin-connect');
  await page.locator('#admin-refresh').waitFor();
@@ -70,19 +70,33 @@ async function clean(page){
   ...[...document.querySelectorAll('input')].map(e=>e.value)].some(v=>v.includes(key)),secret));
 }
 
-test('plain HTTP has only the SSH guide, validated editable ports and a loopback link',async t=>{
- const app=await fixture(t,{origin:'http://192.0.2.1:9000',width:320,lang:'ru'});
+test('private LAN HTTP connects with a single pasted token, with no SSH or confirmation step',async t=>{
+ const app=await fixture(t,{origin:'http://192.168.9.1:8092',width:320,lang:'ru'});
  const {page}=app;
- assert.equal(await page.locator('#admin-token').count(),0);
- assert.match(await page.innerText('#admin-ssh'),/-L 127\.0\.0\.1:18092:127\.0\.0\.1:9000 -p 222 root@192\.0\.2\.1$/);
+ assert.equal(await page.locator('#admin-ssh').count(),0);
+ assert.ok(await page.isVisible('#admin-http-note'));
+ assert.ok(!await page.isVisible('#admin-trusted'));
+ assert.equal(await page.inputValue('#admin-server'),'https://hs.example.org');
+ assert.ok(await page.isEnabled('#admin-token'));
  await fits(page);
- await page.fill('#admin-port','65536');
- assert.ok(await page.isDisabled('#admin-copy'));
- assert.equal(await page.getAttribute('#admin-local','href'),null);
- await page.fill('#admin-port','18093');await page.fill('#admin-ssh-port','5222');
- assert.equal(await page.getAttribute('#admin-local','href'),'http://127.0.0.1:18093/#admin');
- assert.match(await page.innerText('#admin-ssh'),/:18093:127\.0\.0\.1:9000 -p 5222 /);
- assert.deepEqual(app.calls,[]);
+ await page.fill('#admin-token',secret);
+ await page.press('#admin-token','Enter');
+ await page.locator('#admin-refresh').waitFor();
+ assert.deepEqual(app.calls.map(c=>c.action),['list']);
+ assert.equal(app.calls[0].server,'https://hs.example.org');
+ await clean(page);await fits(page);
+});
+test('public HTTP never collects credentials',async t=>{
+ const {page,calls}=await fixture(t,{origin:'http://192.0.2.1:8092',lang:'ru'});
+ assert.equal(await page.locator('#admin-token').count(),0);
+ assert.match(await page.innerText('#admin-shell'),/HTTPS/);
+ assert.deepEqual(calls,[]);
+});
+test('tailnet and private IPv6 addresses offer the same direct form',async t=>{
+ for(const origin of ['http://100.64.0.8:8092','http://[fd01::1]:8092','http://10.23.7.1:8092','http://172.31.1.1:8092']){
+  const {page}=await fixture(t,{origin});
+  assert.ok(await page.isEnabled('#admin-token'),origin);
+ }
 });
 test('trust is tied to a validated origin, separate cloud credentials, refresh does not persist keys',async t=>{
  const app=await fixture(t,{origin:'https://router.example.org',server:'https://bad.example.org/path?key=omit',width:320});
@@ -212,7 +226,7 @@ test('expiry and pagehide discard a connected session',async t=>{
 test('rejects credentials for a different service locally, handles expired token and read-only access',async t=>{
  const app=await fixture(t);
  const {page}=app;
- await page.check('#admin-trusted');
+ if(await page.isVisible('#admin-trusted'))await page.check('#admin-trusted');
  for(const key of ['tskey-api-wrong-provider','hskey-auth-fixture','hskey-authreq-do-not-send']){
   await page.fill('#admin-token',key);
   await page.click('#admin-connect');
@@ -253,4 +267,115 @@ test('search finds administration and modal never drops hidden selections in a l
  await page.locator('#admin-change [type=submit]').click();
  await page.click('#admin-apply');await page.locator('#admin-status').waitFor();
  assert.equal(app.calls[1].approved.length,256);
+});
+test('configured HTTPS target is ready immediately, changing it resets the token and trust',async t=>{
+ const app=await fixture(t,{origin:'https://router.example.org',server:'https://hs.example.org/'});
+ const {page}=app;
+ assert.ok(await page.isHidden('#admin-trust'));
+ assert.ok(await page.isEnabled('#admin-token'));
+ await page.fill('#admin-token',secret);
+ await page.fill('#admin-server','https://other.example.org');
+ assert.ok(await page.isVisible('#admin-trust'));
+ assert.ok(await page.isDisabled('#admin-token'));
+ await clean(page);
+ await page.fill('#admin-server','https://hs.example.org:443/');
+ assert.ok(await page.isEnabled('#admin-token'));
+ assert.ok(await page.isHidden('#admin-trust'));
+ assert.deepEqual(app.calls,[]);
+});
+test('local user details link to devices, protect their owner and review all edited fields on mobile',async t=>{
+ const app=await fixture(t,{width:320,lang:'ru'});
+ const {page,data}=app;
+ Object.assign(data.users[0],{provider:'local',deviceCount:1,displayName:'<b>Owner</b>'});
+ data.users.push({id:'8',name:'other',deviceCount:0,provider:'oidc'});
+ data.devices[0].userId='7';
+ await connect(app);
+ await page.click('#admin-users');await fits(page);
+ const first=page.locator('[data-admin-user]').first();
+ await first.click();await fits(page);
+ assert.ok(await page.isDisabled('#admin-user-delete'));
+ assert.equal(await page.locator('#admin-editor b').count(),0);
+ await page.click('[data-owner-node]');
+ assert.equal(await page.innerText('#admin-title'),sample.name);
+ await page.keyboard.press('Escape');
+ await first.click();await page.click('#admin-user-edit');
+ await fits(page);
+ await page.fill('#admin-user-name','owner-2');
+ await page.fill('#admin-user-displayName','');
+ await page.fill('#admin-user-email','new@example.org');
+ await page.click('#admin-edit-user [type=submit]');
+ assert.match(await page.innerText('#admin-editor'),/owner-2/);
+ assert.equal(app.calls.length,1);
+ await page.click('#admin-apply');await page.locator('#admin-shell:not([aria-busy]) #admin-status').waitFor();
+ assert.deepEqual(app.calls.map(c=>c.action),['list','updateUser','list']);
+ const edit=app.calls[1];
+ assert.equal(edit.userId,'7');
+ assert.equal(edit.name,'owner-2');assert.equal(edit.previousName,'user-7');
+ assert.equal(edit.displayName,'');assert.equal(edit.previousDisplayName,'<b>Owner</b>');
+ assert.equal(edit.email,'new@example.org');assert.equal(edit.previousEmail,'owner@example.org');
+ await page.locator('[data-admin-user]').last().click();
+ assert.equal(await page.locator('#admin-user-delete,#admin-user-edit').count(),0);
+ await clean(page);
+});
+test('delete requires a fresh dependency check, no linked keys and the exact local username',async t=>{
+ const app=await fixture(t,{width:360});
+ const {page,data}=app;
+ Object.assign(data.users[0],{provider:'local',deviceCount:0});
+ data.users.push({id:'8',name:'other',provider:'local',deviceCount:1});
+ const preview={expect:'',deviceCount:0,authKeyCount:1,apiKeyCount:0};
+ app.guard=async(body,r,send)=>{
+  if(body.action!=='reviewUserDelete')return false;
+  assert.equal(body.userId,'7');assert.equal(body.previousName,'user-7');
+  await send(preview);return true;
+ };
+ await connect(app);await page.click('#admin-users');
+ const first=page.locator('[data-admin-user]').first();
+ await first.click();await page.click('#admin-user-delete');await page.locator('#admin-cancel').waitFor();
+ assert.equal(await page.locator('#admin-apply').count(),0);
+ await page.click('#admin-cancel');
+ preview.authKeyCount=0;
+ await first.click();await page.click('#admin-user-delete');
+ await page.locator('#admin-user-edit:enabled').waitFor();
+ assert.equal(await page.locator('#admin-apply').count(),0);
+ preview.expect='0123456789abcdef';
+ await page.click('#admin-user-delete');
+ await page.fill('#admin-confirm-user','other');await fits(page);
+ assert.ok(await page.isDisabled('#admin-apply'));
+ await page.fill('#admin-confirm-user','user-7');
+ await page.click('#admin-apply');await page.locator('#admin-shell:not([aria-busy]) #admin-status').waitFor();
+ assert.deepEqual(app.calls.map(c=>c.action),['list','reviewUserDelete','reviewUserDelete','reviewUserDelete','deleteUser','list']);
+ assert.equal(app.calls[4].expect,preview.expect);
+ assert.equal(app.calls[4].userId,'7');
+});
+test('last user protected, cloud accounts read-only, tags restricted and expiry confirmed separately',async t=>{
+ const app=await fixture(t,{width:360});const {page,data}=app;
+ Object.assign(data.users[0],{provider:'local',deviceCount:0});
+ await connect(app);await page.click('#admin-users');
+ await page.click('[data-admin-user]');
+ assert.ok(await page.isDisabled('#admin-user-delete'));
+ await page.keyboard.press('Escape');await page.click('#admin-devices');await inspect(page);
+ assert.equal(await page.locator('#admin-tags').count(),0);
+ await page.click('#admin-expire');await page.click('#admin-cancel');
+ assert.equal(app.calls.length,1);
+ await page.click('#admin-disconnect');
+ Object.assign(data.users[0],{provider:'tailscale',role:'owner'});
+ data.devices[0].tags=['tag:office'];
+ await connect(app,true);await page.click('#admin-users');await page.click('[data-admin-user]');
+ assert.match(await page.innerText('#admin-editor'),/owner/);
+ assert.equal(await page.locator('#admin-user-delete,#admin-user-edit').count(),0);
+ await page.keyboard.press('Escape');await page.click('#admin-devices');await inspect(page);await page.click('#admin-tags');
+ for(const tags of ['  ','tag:x,tag:x','broken','tag:office']){
+  await page.fill('#admin-tags-input',tags);await page.click('#admin-tags-form [type=submit]');
+  assert.ok(await page.innerText('#admin-editor-error'));
+ }
+ await page.fill('#admin-tags-input','tag:new, tag:router');await page.click('#admin-tags-form [type=submit]');await fits(page);
+ await page.click('#admin-apply');await page.locator('#admin-shell:not([aria-busy]) #admin-status').waitFor();
+ assert.deepEqual(app.calls[2].tags,['tag:new','tag:router']);
+ assert.deepEqual(app.calls[2].previousTags,['tag:office']);
+ await inspect(page);await page.click('#admin-expire');
+ assert.match(await page.innerText('#admin-editor'),/sign in again/);
+ await page.click('#admin-apply');await page.locator('#admin-shell:not([aria-busy]) #admin-status').waitFor();
+ assert.deepEqual(app.calls.map(c=>c.action),['list','list','tags','list','expire','list']);
+ assert.equal(app.calls[4].previousName,sample.name);assert.equal(app.calls[4].id,sample.id);
+ await clean(page);
 });

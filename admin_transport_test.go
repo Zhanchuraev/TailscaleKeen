@@ -19,6 +19,18 @@ func TestAdminLocalTransport(t *testing.T) {
 		{"http://127.0.0.1:18092", "127.0.0.1:1234", "http://attacker.example", false},
 		{"http://127.0.0.1:18092", "127.0.0.1:1234", "", false},
 		{"http://router.example:8092", "127.0.0.1:1234", "http://router.example:8092", false},
+		{"http://192.168.9.1:8092", "192.168.9.10:4321", "http://192.168.9.1:8092", true},
+		{"http://192.168.9.1:8092", "100.72.0.3:4321", "http://192.168.9.1:8092", true},
+		{"http://192.168.9.1:8092", "198.51.100.4:4321", "http://192.168.9.1:8092", false},
+		{"http://192.168.9.1:8092", "10.1.1.2:9999", "http://192.168.9.2:8092", false},
+		{"http://100.64.0.10:8092", "172.20.2.3:4242", "http://100.64.0.10:8092", true},
+		{"http://[fd12::1]:8092", "[fd13::2]:4321", "http://[fd12::1]:8092", true},
+		{"http://10.1.2.3", "[::ffff:192.168.9.11]:2222", "http://10.1.2.3", true},
+		{"http://192.168.9.1", "192.168.9.5:8080", "", false},
+		{"http://100.128.0.1", "10.1.2.3:1234", "http://100.128.0.1", false},
+		{"http://172.32.0.1", "10.1.2.3:1234", "http://172.32.0.1", false},
+		{"http://router.example", "10.1.2.3:7654", "http://router.example", false},
+		{"http://localhost:8092", "[::1]:7654", "http://localhost:8092", true},
 		{"https://router.example", "192.168.2.1:8431", "https://router.example", true},
 		{"https://router.example", "192.168.2.1:8431", "http://router.example", false},
 	} {
@@ -27,7 +39,7 @@ func TestAdminLocalTransport(t *testing.T) {
 		r.Header.Set("Origin", c.origin)
 		r.Header.Set("X-Forwarded-Proto", "https")
 		r.Header.Set("X-Forwarded-For", "127.0.0.1")
-		if adminSecureRequest(r) != c.ok {
+		if adminAllowedRequest(r) != c.ok {
 			t.Errorf("wrong transport decision %v", c)
 		}
 	}

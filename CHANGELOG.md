@@ -1,5 +1,19 @@
 # Изменения
 
+## 1.27.0
+
+**Русский**
+
+- **Управление сетью** открывается прямо в локальной панели. Проверьте выбранный сервер, вставьте API-токен и нажмите Enter. SSH не требуется. По HTTP токен передаётся до роутера без шифрования, используйте доверенную сеть.
+- В Headscale можно изменить профиль локального пользователя или удалить его после проверки. При наличии устройств или ключей удаление блокируется. Последнего пользователя удалить нельзя.
+- В карточке устройства можно завершить сеанс и изменить уже назначенные теги. [Инструкция](README.ru.md#управление-сетью)
+
+**English**
+
+- **Network administration** now accepts tokens directly over local IPs. Check the preselected server, paste a token and press Enter. No SSH required. HTTP sends the token to the router in cleartext, so use a trusted network.
+- Edit local Headscale profiles or delete a user after a preview. Deletion is blocked for the last user and for users with devices or key records.
+- Expire device keys and update existing device tags. [Guide](README.md#network-administration)
+
 ## 1.26.0
 
 **Русский**

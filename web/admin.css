@@ -7,16 +7,6 @@
 #admin-shell .admin-header{margin-bottom:24px}
 #admin-status{margin:0 0 16px}
 #admin-shell .serve-tabs button{min-width:0;gap:6px}
-#admin-shell .admin-guide{max-width:780px}
-.admin-guide ol{padding-inline-start:24px}
-.admin-guide li{padding-left:6px;margin-block:20px}
-.admin-guide li::marker{font-weight:500;color:var(--link)}
-.admin-command,.admin-open,.admin-forward{display:flex;align-items:center;flex-wrap:wrap;gap:12px 16px}
-.admin-open,.admin-command{margin-top:12px}
-.admin-command{background:var(--sidebar);padding:12px 16px;border-radius:4px}
-.admin-command code{flex:1 1 270px;user-select:all;white-space:pre-wrap}
-.admin-open code{color:var(--muted)}
-.admin-forward .outlined-field{width:178px;max-width:100%;margin-bottom:0}
 #admin-shell .admin-connect{max-width:570px}
 #admin-login .outlined-field{max-width:420px}
 #admin-trust{margin-block:-14px;padding-block:4px}
@@ -50,9 +40,7 @@
  #admin-results .admin-table td::before{content:attr(data-label);position:absolute;left:0;top:4px;width:35%;font-size:12px;color:var(--muted)}
  #admin-results .admin-table td:first-child{padding-left:0;font-weight:500}
  #admin-results .admin-table td:first-child::before{display:none}
- .admin-forward{gap:0 12px}
- .admin-forward .outlined-field{width:100%;margin-top:18px}
- #admin-shell .admin-tools button,.admin-guide .button,.admin-command button{flex:1 1 auto;min-height:40px}
+ #admin-shell .admin-tools button{flex:1 1 auto;min-height:40px}
 }
 @media (max-width:480px){
  #admin-editor{padding:20px 16px}
@@ -61,3 +49,7 @@
  #admin-editor .definition{font-size:13px;grid-template-columns: minmax(0,40%) minmax(0,1fr)}
  #admin-editor .definition dt{padding-inline-end:8px}
 }
+#admin-editor .admin-linked{padding:0;list-style:none;overflow:auto;max-height:30dvh}
+#admin-editor .admin-linked li{display:flex;justify-content:space-between;align-items:center;gap:4px 12px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-block:5px}
+#admin-editor .admin-linked button{min-height:32px;text-align:left;overflow-wrap:anywhere;white-space:normal;max-width:100%}
+#admin-editor #admin-tags-input{min-height:142px}

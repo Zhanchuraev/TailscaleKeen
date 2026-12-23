@@ -13,25 +13,31 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 // Neither the browser nor an API response can supply an endpoint or HTTP verb.
 // The authenticated handler validates the configured origin and pins its dialer.
 type adminRequest struct {
-	Provider     string   `json:"provider"`
-	Server       string   `json:"server"`
-	Token        string   `json:"token"`
-	Action       string   `json:"action"`
-	ID           string   `json:"id"`
-	Revision     string   `json:"revision"`
-	Name         string   `json:"name"`
-	PreviousName string   `json:"previousName"`
-	Approved     []string `json:"approved"`
-	Previous     []string `json:"previous"`
-	Authorized   *bool    `json:"authorized"`
-	AuthID       string   `json:"authId"`
-	UserID       string   `json:"userId"`
+	Provider            string   `json:"provider"`
+	Server              string   `json:"server"`
+	Token               string   `json:"token"`
+	Action              string   `json:"action"`
+	ID                  string   `json:"id"`
+	Revision            string   `json:"revision"`
+	Name                string   `json:"name"`
+	PreviousName        string   `json:"previousName"`
+	Approved            []string `json:"approved"`
+	Previous            []string `json:"previous"`
+	Authorized          *bool    `json:"authorized"`
+	AuthID              string   `json:"authId"`
+	UserID              string   `json:"userId"`
+	Email               *string  `json:"email"`
+	DisplayName         *string  `json:"displayName"`
+	PreviousEmail       *string  `json:"previousEmail"`
+	PreviousDisplayName *string  `json:"previousDisplayName"`
+	Expect              string   `json:"expect"`
+	Tags                []string `json:"tags"`
+	PreviousTags        []string `json:"previousTags"`
 }
 
 // Only these fields may be returned to the browser. Do not proxy raw device
@@ -41,6 +47,7 @@ type adminDevice struct {
 	Name              string   `json:"name"`
 	Hostname          string   `json:"hostname"`
 	User              string   `json:"user"`
+	UserID            string   `json:"userId,omitempty"`
 	IPs               []string `json:"ips"`
 	Online            bool     `json:"online"`
 	LastSeen          string   `json:"lastSeen"`
@@ -63,6 +70,9 @@ type adminUser struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
 	Email       string `json:"email"`
+	Provider    string `json:"provider"`
+	DeviceCount int    `json:"deviceCount"`
+	Role        string `json:"role,omitempty"`
 }
 
 type adminOverview struct {
@@ -73,14 +83,21 @@ type adminOverview struct {
 
 type adminDirectoryUser struct {
 	adminUser
-	Login string `json:"loginName"`
+	Login     string                `json:"loginName"`
+	NodeCount *int                  `json:"nodeCount"`
+	Nodes     []struct{ ID string } `json:"nodes"`
 }
 
-func (u adminDirectoryUser) public() adminUser {
+func (u adminDirectoryUser) public(cloud bool) adminUser {
+	if cloud {
+		u.Provider = "tailscale"
+	} else if u.NodeCount != nil {
+		u.DeviceCount = *u.NodeCount
+	}
 	if u.Name == "" {
 		u.Name = u.Login
 	}
-	if u.Email == "" && strings.Contains(u.Login, "@") {
+	if cloud && u.Email == "" && strings.Contains(u.Login, "@") {
 		u.Email = u.Login
 	}
 	return u.adminUser
@@ -126,7 +143,8 @@ func (n adminNode) public(cloud bool) adminDevice {
 		}
 		d.Tags = append([]string{}, n.Tags...)
 	} else {
-		d.User, d.Authorized, d.Expiry, d.Revision = n.Owner.User.public().Name, n.Approved, n.Expiry, n.Revision
+		d.User, d.UserID = n.Owner.User.public(false).Name, n.Owner.User.ID
+		d.Authorized, d.Expiry, d.Revision = n.Approved, n.Expiry, n.Revision
 		d.Tags = append([]string{}, n.Owner.Tags...)
 	}
 	return d
@@ -194,16 +212,18 @@ func adminProvider(ctx context.Context, client *http.Client, req adminRequest) (
 		}
 		return a.cloudRoutes(req.ID)
 	case "createUser":
-		if a.cloud || len(req.Name) > 254 || req.Name == "" || strings.IndexFunc(req.Name, func(x rune) bool { return unicode.IsControl(x) || unicode.IsSpace(x) }) >= 0 {
+		if a.cloud || !adminValidUsername(req.Name) {
 			return nil, errAdminRequest
 		}
 		err = a.call(http.MethodPost, "/users", map[string]string{"name": req.Name}, "", nil)
+	case "updateUser", "reviewUserDelete", "deleteUser":
+		return a.userChange(req)
 	case "register":
 		if a.cloud || !adminNumericID(req.UserID) || !adminAuthID.MatchString(req.AuthID) {
 			return nil, errAdminRequest
 		}
 		err = a.call(http.MethodPost, "/auth-requests/"+req.AuthID+"/register", map[string]string{"userId": req.UserID}, "", nil)
-	case "routes", "rename", "delete", "authorize":
+	case "routes", "rename", "delete", "authorize", "expire", "tags":
 		err = a.update(req)
 	default:
 		return nil, errAdminRequest
@@ -339,7 +359,7 @@ func (a *adminAPI) overview() (adminOverview, error) {
 			if !a.validID(u.ID) {
 				return errAdminInvalid
 			}
-			o.Users = append(o.Users, u.public())
+			o.Users = append(o.Users, u.public(a.cloud))
 		}
 		return nil
 	})
@@ -427,6 +447,32 @@ func (a *adminAPI) update(req adminRequest) error {
 		return errAdminConflict
 	}
 	switch req.Action {
+	case "expire":
+		if d.Name == "" {
+			return errAdminRequest
+		}
+		return a.call(http.MethodPost, path+"/expire", nil, d.Revision, nil)
+	case "tags":
+		// Moving a user-owned machine to a tagged identity cannot be
+		// reversed via this API. Only edit existing tagged identities.
+		if d.Name == "" || len(d.Tags) == 0 || d.UserID != "" || len(req.Tags) == 0 || len(req.Tags) > 256 {
+			return errAdminRequest
+		}
+		if !slices.Equal(sortedAdminRoutes(d.Tags), sortedAdminRoutes(req.PreviousTags)) {
+			return errAdminConflict
+		}
+		seen := map[string]bool{}
+		for _, tag := range req.Tags {
+			if seen[tag] || !adminTagName.MatchString(tag) {
+				return errAdminRequest
+			}
+			seen[tag] = true
+		}
+		method := http.MethodPut
+		if a.cloud {
+			method = http.MethodPost
+		}
+		return a.call(method, path+"/tags", map[string][]string{"tags": req.Tags}, d.Revision, nil)
 	case "delete":
 		if d.Name == "" {
 			return errAdminRequest
