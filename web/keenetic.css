@@ -626,6 +626,17 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 .serve-hint{max-width:880px;margin:0 0 20px}
 #serve-content .actions{display:flex;gap:12px;flex-wrap:wrap}
 #serve-content .actions button{min-height:32px}
+#serve-content .serve-fields:has([data-catalog=source]){max-width:540px;margin-block:24px 16px}
+#serve-content .serve-table .check-row:has([data-domain=toggle]){display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+#serve-content .serve-host+.small{margin:12px 0 18px}
+#service-backups .serve-table th:last-child{width:272px}
+#service-backups .serve-table th:nth-child(2){width:28%}
+#service-backups .serve-table button{white-space:nowrap}
+#service-backups .actions+.serve-hint{margin-top:14px}
+#service-backups #serve-edit:not(:empty){margin-bottom:24px;overflow-wrap:anywhere}
+#service-backups #serve-edit td:first-child{min-width:124px}
+#service-backups #serve-edit td:last-child{white-space:normal;overflow-wrap:anywhere}
+#service-backups #serve-edit small{display:block;color:var(--muted)}
 #serve-content .primary span{font-size:18px;margin-right:4px}
 #serve-content .note{margin:12px 0 20px}
 .serve-table{min-width:0;table-layout:fixed}

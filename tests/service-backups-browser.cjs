@@ -48,6 +48,7 @@ test('local copy review keeps the VIP and PROXY version and opens a single Serve
  for(const width of [320,390,800,1440]){
   await page.setViewportSize({width,height:910});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'overflow '+width);
+  assert.equal(await page.locator('[data-copy=review]').evaluate(b=>b.scrollWidth<=b.clientWidth+1&&b.clientHeight<48),true,'wrapped action '+width);
   if(width===390)await capture(page,'service-backups-mobile');
  }
  await capture(page,'service-backups');
