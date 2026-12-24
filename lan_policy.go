@@ -81,8 +81,8 @@ func lanNormalize(p M) (M, error) {
 	}
 	devices, ok := netStrings(p["devices"])
 	subnets, ok2 := netStrings(p["subnets"])
-	if !ok || !ok2 || len(devices) > 16 || len(subnets) > 64 {
-		return nil, E("Допустимо до 16 устройств и от 1 до 64 подсетей")
+	if !ok || !ok2 || len(devices) > 16 {
+		return nil, E(lanSelectionRequired)
 	}
 	entries := []string{}
 	seen := map[netip.Addr]bool{}
@@ -150,10 +150,11 @@ func lanNormalize(p M) (M, error) {
 				return nil, E("Для индивидуальных правил укажите непересекающиеся подсети")
 			}
 		}
+		allowed := routeSet(nets)
 		saved := M{}
 		for _, row := range entries {
 			v, ok := netStrings(g[row])
-			if !ok || len(v) > 64 {
+			if !ok {
 				return nil, E("Укажите список разрешённых подсетей для каждого устройства")
 			}
 			// The editor submits checked values as entered. Normalize host
@@ -161,7 +162,7 @@ func lanNormalize(p M) (M, error) {
 			selected := make([]string, len(v))
 			for i, item := range v {
 				prefix, err := netPrefix(item)
-				if err != nil || !slices.Contains(nets, prefix.String()) {
+				if err != nil || !allowed[prefix.String()] {
 					return nil, E("Разрешения должны ссылаться на подсети из списка выше")
 				}
 				selected[i] = prefix.String()
@@ -196,7 +197,7 @@ func lanNormalize(p M) (M, error) {
 		}
 	}
 	if len(nets) == 0 && !lanDynamic(m) && !lanDenyOnly(m) {
-		return nil, E("Допустимо до 16 устройств и от 1 до 64 подсетей")
+		return nil, E(lanSelectionRequired)
 	}
 	return m, nil
 }
@@ -495,6 +496,9 @@ func (n *networkRuntime) lanWanted(params, snap, prior M) (M, error) {
 		c["device_bridges"] = sources
 	} else {
 		c["lan_sources"] = networks[bridges[0]]
+	}
+	if err := lanCheckCapacity(c); err != nil {
+		return nil, err
 	}
 	return c, nil
 }

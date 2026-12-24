@@ -181,7 +181,7 @@ Open **Network rules → Route publishing**. A home router and an office router 
 
 #### Named lists and split DNS
 
-Grant trusted nodes **List access** on the publisher. This exposes all active IPv4 lists and DNS for their suffixes over TCP 42587 inside Tailscale. No WAN port forwarding is required. In [ZHeadscale 0.22.0](https://github.com/Zhanchuraev/ZHeadscale/releases/tag/v0.22.0) use the source's list selector. In a receiving panel, pick LAN clients and sources. Turn off **All routes from this device**, select lists per source, review and apply. Named filters support up to eight sources, and the router retains its 64-network LAN access budget. Failed lookups do not switch a filter to all routes.
+Grant trusted nodes **List access** on the publisher. This exposes all active IPv4 lists and DNS for their suffixes over TCP 42587 inside Tailscale. No WAN port forwarding is required. In [ZHeadscale 0.22.0](https://github.com/Zhanchuraev/ZHeadscale/releases/tag/v0.22.0) use the source's list selector. In a receiving panel, pick LAN clients and sources. Turn off **All routes from this device**, select lists per source, review and apply. Named filters support up to eight sources. Selections persist across pages and searches. Failed lookups do not switch a filter to all routes.
 
 The optional LAN DNS listener accepts only selected IP/MAC pairs on their bridge. Configure conditional forwarding for those suffixes on the client to the router LAN address on port 42588 (UDP or TCP). Port 53 and DHCP are unchanged. ZHeadscale handles system DNS directly without this step. Newly seen subdomains expire after ten idle minutes (128 temporary names) and may need another refresh and Headscale approval. Until then, ordinary routing can apply. Apps using their own DNS may bypass split DNS. Use tailnet policy for network access enforcement.
 
@@ -232,9 +232,15 @@ The upgrade preserves existing permissions. A card with both fixed and automatic
 
 The panel checks primary routes about every 20 seconds. When a phone changes Wi-Fi, its newly advertised and approved networks follow it. Automatic grants disappear when the source goes offline or withdraws a route. Manual grants stay in place. Sources are bound to stable node IDs in the current Tailscale network. Select the device again if it registers under a new ID.
 
-Choose trusted sources only. Future subnets are included and per-device rules restrict other clients' access to managed destinations. Use manual subnets for a fixed list. Up to 64 IPv4 prefixes in total are supported, including /32 hosts. Default routes, reserved ranges, local networks and conflicting routes are excluded. Exit node selection is independent. Configure subnet advertising, route approval and tailnet permissions separately.
+Choose trusted sources only. Future subnets are included and per-device rules restrict other clients' access to managed destinations. Use manual subnets for a fixed list. You can receive more than 64 IPv4 prefixes, including /32 hosts. Search by name or address. Selecting matches includes all result pages and preserves other selections. Default routes, reserved ranges, local networks and conflicting routes are excluded. Exit node selection is independent. Configure subnet advertising, route approval and tailnet permissions separately.
 
-For root automation, `tailscalekeen lan-access-plan` and `tailscalekeen lan-access-apply` read up to 64 KiB of JSON from stdin. Send the complete policy in `params`. To apply, include the top-level `revision` returned by the plan. If another operator has edited the rules, review a fresh plan.
+**Policy size.** Starting with 1.30.0, capacity depends on clients, segments, ports and schedules. The panel allows 512 KiB for subscription CIDRs including repeats across lists, an estimated 1 MiB of LAN routing rules and an estimated 4 MiB of firewall rules. The separate automatic integration allows 512 KiB of destination commands per address family. Performance depends on the router.
+
+Oversized edits fail as a whole before any changes. An oversized automatic update displays a warning and keeps only previous grants still confirmed by their source. If the full feed cannot be verified, the panel suspends dynamic grants. Manual rules stay in place. Automatic access resumes on the next successful refresh.
+
+**Before upgrading**, check all-subnet subscriptions. If a source already advertises more than 64 networks, a subscribed device may gain access to networks beyond the old cutoff. Use manual selections for fixed permissions.
+
+For root automation, `tailscalekeen lan-access-plan` and `tailscalekeen lan-access-apply` read up to 1 MiB of JSON from stdin. Send the complete policy in `params`. To apply, include the top-level `revision` returned by the plan. If another operator has edited the rules, review a fresh plan.
 
 In `selected` mode send `bridges`, and use each exact `"IPv4 MAC"` row from `devices` as a key in `device_modes`, `grants` and `peer_grants`. Values for `device_modes` are `all`, `peers`, `manual`, `deny` or `mixed` (manual and selected sources). Both grant arrays must be empty for `all` and `deny`. Use stable peer IDs for `peer_grants` and prefixes from `subnets` for `grants`. The router calculates `peer_routes`, including the shared `*` entry for automatic access. Do not send this derived field.
 

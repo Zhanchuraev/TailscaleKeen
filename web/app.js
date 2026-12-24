@@ -744,7 +744,7 @@ const publicRoutes=(()=>{
    <div class="publish-side">
     <section class="surface" id="egress-section"><p class="muted">${uiText("Получение политик подключений…")}</p></section>
     <section class="surface" id="route-receive"><h2>${uiText("Через другие устройства")}</h2>
-     <div id="receiver-editor"></div>
+     ${lanCapacityNotice()}<div id="receiver-editor"></div>
      <a href="#lan-access">${uiText("Настроить доступ устройств")}</a>
     </section>
    </div></div>
@@ -809,7 +809,7 @@ const publicRoutes=(()=>{
    ${check('external',uiText("Принимать внешние маршруты"),uiText("Для выбранного устройства. Доступ к локальным сетям и публикация своих маршрутов сохраняются."),on)}
    ${follow?`<p class="muted small">${uiText("Как в режиме доступа")}</p>`:''}
    ${on?`<label class="external-pick">${uiText("Добавить источник")}<select data-route-peer><option value="">${uiText("Выберите устройство Tailscale")}</option>${options.filter(id=>!ids.includes(id)).map(id=>`<option value="${E(id)}">${E(name(id))} · ${E(address(peers.get(id)))}</option>`).join('')}</select></label>`:''}
-   ${ids.map(id=>`<div class="route-line"><span>${E(name(id))}<small>${E(!peers.get(id)?.Online?uiText("Не в сети"):(data.lan_access?.peer_routes?.['@'+id]||[]).join(', ')||uiText("Нет активных подсетей"))}</small></span><button type="button" class="text-link" data-drop-peer="${E(id)}">${uiText("Убрать источник")}</button></div>`).join('')}
+   ${ids.map(id=>`<div class="route-line"><div>${E(name(id))}<div class="muted small">${!peers.get(id)?.Online?uiText("Не в сети"):lanRouteSummary(data.lan_access?.peer_routes?.['@'+id])}</div></div><button type="button" class="text-link" data-drop-peer="${E(id)}">${uiText("Убрать источник")}</button></div>`).join('')}
    ${auto?`<p class="muted small">${uiText("Выбор источника ограничит приём внешних адресов отмеченными узлами.")}</p>`:''}
    <p class="small" role="status" data-source-note></p>
    ${!follow?`<button type="button" class="text-link" data-follow-access>${uiText("Как в режиме доступа")}</button>`:''}
@@ -1440,11 +1440,18 @@ function systemView(){
  <section class="surface"><h2>${uiText("Управление панелью")}</h2>${pairs([[uiText("Вход"),E(uiText(data.config.auth_source))],[uiText("Порт"),E(data.config.port)],[uiText("Среда"),E(data.system.architecture)+' / Entware']])}<div class="keyline"></div><h3>${uiText("Полное удаление")}</h3><p class="muted small">${uiText("Удаление панели, клиента, его ключей и интеграции выполняется одной SSH-командой.")}</p><pre class="console">tailscalekeen uninstall --purge</pre><button id="purge-plan">${uiText("Посмотреть список удаления")}</button><pre id="purge-output" hidden></pre></section></div>
  <div class="stack"><section class="surface"><h2>${uiText("Подключение к сети")}</h2><p><a href="#profiles">${uiText("Профили подключения")}</a></p><form id="connect-form"><label>${uiText("Сервер управления")}<input type="url" name="server" value="${E(p.ControlURL||'https://controlplane.tailscale.com')}" required></label><label>${uiText("Имя устройства")}<input name="hostname" value="${E(p.Hostname||data.tailscale.self.HostName||'keenetic')}" required maxlength="63"></label><label>${uiText("Ключ регистрации")} <span class="small">${uiText("необязательно")}</span><input name="auth_key" type="password" autocomplete="off" placeholder="${uiText("Оставьте пустым для входа в браузере")}"></label><p class="muted small">${uiText("Для Headscale укажите URL своего сервера. Ключ передаётся клиенту через защищённый файл и сразу удаляется.")}</p><button type="submit" class="primary">${uiText("Подключить")}</button></form>${authLink()}<div class="keyline"></div><button class="danger" data-action="logout">${uiText("Выйти из сети Tailscale")}</button></section></div></div>`
 }
+function lanCapacityNotice(){
+ return `<div class="note warn" role="alert" data-lan-capacity ${data.lan_access?.capacity_warning?'':'hidden'}>${uiText("Обновление не помещается в правила LAN. Новые маршруты не добавлены. Проверьте источники и списки.")}</div>`;
+}
+function lanRouteSummary(routes){
+ if(!routes?.length)return uiText("Нет активных подсетей");
+ return routes.length>12?routeDetails(uiText("Активные подсети"),routes):E(routes.join(' · '));
+}
 function lanAccessView(){
  const c=data.lan_access||{mode:'off',bridge:'br0',subnets:[]};
  const modes={off:uiText("Выключено"),selected:uiText("По устройствам"),all:uiText("Все устройства выбранных сегментов")};
  return intro(uiText("Доступ устройств"),uiText("Выберите локальные сегменты и настройте доступ к удалённым подсетям."))+
-  '<section class="surface lan-access"><form id="lan-access-form">'+
+  lanCapacityNotice()+'<section class="surface lan-access"><form id="lan-access-form">'+
   `<fieldset class="lan-segments" data-lan-scope><legend>${uiText("Сегменты Keenetic")}</legend>`+
   '<div class="lan-segment-grid" data-lan-segments></div><p class="muted small" data-lan-segment-status role="status"></p></fieldset>'+
   '<div class="lan-device-area" data-lan-selected><div class="lan-device-list">'+
@@ -1462,7 +1469,7 @@ function lanAccessView(){
   '</select></label></div>'+
   `<label>${uiText("Список удалённых подсетей")} <span data-lan-count></span><textarea name="subnets" spellcheck="false" placeholder="192.168.10.0/24">`+
   E((c.subnets||[]).join('\n'))+'</textarea></label>'+
-  `<div class="lan-inline"><p class="muted small">${uiText("По одному IPv4-адресу или подсети в строке. Адрес без маски означает одно устройство (/32). Удаление из списка снимает ограничение для этой подсети.")}</p>`+
+  `<div class="lan-inline"><p class="muted small">${uiText("По одному IPv4-адресу или подсети в строке. Адрес без маски означает одно устройство (/32). Удаление из списка снимает ограничение для этой подсети.")} ${uiText("Вместимость зависит от числа устройств и объёма правил.")}</p>`+
   `<button type="button" class="quiet" data-lan-import>${uiText("Добавить сети из Tailscale")}</button></div></details>`+
   `<div class="form-actions lan-footer"><button type="submit" class="primary">${uiText("Проверить и сохранить")}</button></div>`+
   '<dialog class="lan-picker" aria-labelledby="lan-picker-title"><div class="dialog-head">'+
@@ -1611,9 +1618,8 @@ function bindLanAccess(){
  function peerDetails(id){
   const saved=state.peer_grants?.[active]?.includes(id);
   const routes=saved?(data.lan_access?.peer_routes?.[id]||[]):[];
-  const detail=!saved?uiText("Подсети будут проверены перед применением."):
-   routes.length?routes.join(' · '):uiText("Нет активных подсетей");
-  return `<strong>${E(peerName(id))}</strong> <span class="muted small">${goodBadge(peers.get(id)?.Online)}</span><small>${E(detail)}</small>`;
+  const detail=!saved?uiText("Подсети будут проверены перед применением."):lanRouteSummary(routes);
+  return `<strong>${E(peerName(id))}</strong> <span class="muted small">${goodBadge(peers.get(id)?.Online)}</span><div class="lan-peer-routes">${detail}</div>`;
  }
 
  function peerOptions(){
@@ -1692,7 +1698,7 @@ function bindLanAccess(){
  function automaticDetail(){
   if(state.device_modes?.[active]!=='all')return uiText("Подсети будут проверены перед применением.");
   const live=data.lan_access?.peer_routes?.['*']||[];
-  return live.length?live.join(' · '):uiText("Нет активных подсетей");
+  return lanRouteSummary(live);
  }
 
  function bindLimits(device){
@@ -1756,9 +1762,6 @@ function bindLanAccess(){
   }
   const available=routes(), current=grants.get(active), access=deviceModes.get(active);
   const selectedMode=access==='mixed'?'peers':access;
-  const markup=available.map(route=>'<label class="lan-route-option"><input type="checkbox" data-lan-fixed value="'+E(route)+'" '+
-   (current.has(route)?'checked':'')+'><span class="lan-route-name">'+
-   (sources.has(route)?'<strong>'+E(sources.get(route))+'</strong>':'')+'<code>'+E(route)+'</code></span></label>').join('');
   editor.innerHTML=`<div class="lan-editor-head"><div><h2>${uiText("Куда разрешить доступ?")}</h2><p class="muted small">${uiText("Устройство")} <strong data-lan-editor-name>`+E(name(active))+'</strong></p></div>'+
    `<button type="button" class="quiet" data-lan-remove>${uiText("Удалить правило")}</button></div>`+
    `<label class="lan-access-mode">${uiText("Доступ этого устройства")}<select data-lan-mode>`+
@@ -1767,14 +1770,14 @@ function bindLanAccess(){
    (access!=='deny'&&externalSupported?externalField():'')+
    (access==='deny'?'':lanLimitView(limits.get(active),expandedLimits.has(active)))+
    (access==='all'?`<section class="lan-mode-info"><p>${externalSources.has(active)?uiText("Ниже показаны все подсети источников до фильтрации внешних адресов. Доступ уточняется при проверке изменений."):uiText("Все подходящие IPv4-подсети этой сети Tailscale, включая новые. Локальные сети и маршрут выхода в интернет исключены.")}</p>`+
-    `<strong>${uiText("Активные подсети")}</strong><p class="muted small" data-lan-automatic>${E(automaticDetail())}</p></section>`:'')+
+    `<div class="muted small" data-lan-automatic>${automaticDetail()}</div></section>`:'')+
    (access==='deny'?`<p class="lan-mode-info">${uiText("Роутер заблокирует IPv4-трафик этого устройства через Tailscale, включая Exit Node. Обычный выход через WAN сохранится.")}</p>`:'')+
    (hasPeers(active)?peerRows()+
     `<label class="lan-combine"><input type="checkbox" data-lan-combine ${access==='mixed'?'checked':''}>${uiText("Дополнительно разрешить подсети вручную")}</label>`:'')+
    (hasManual(active)?
-   `<div class="lan-inline lan-fixed-head"><h3>${uiText("Подсети вручную")} <small class="muted" data-lan-chosen role="status"></small></h3><div class="actions" ${markup?'':'hidden'}>`+
+   `<div class="lan-inline lan-fixed-head"><h3>${uiText("Подсети вручную")} <small class="muted" data-lan-chosen role="status"></small></h3><div class="actions" ${available.length?'':'hidden'}>`+
    `<button type="button" data-lan-select>${uiText("Разрешить все")}</button><button type="button" data-lan-clear>${uiText("Снять все отметки")}</button></div></div>`+
-   (markup?'<div class="lan-route-grid">'+markup+'</div>':`<button type="button" class="quiet" data-lan-setup-fixed>${uiText("Добавить подсети вручную")}</button>`):'');
+   (available.length?'<div data-lan-routes></div>':`<button type="button" class="quiet" data-lan-setup-fixed>${uiText("Добавить подсети вручную")}</button>`):'');
   $('[data-lan-remove]',editor).onclick=removeDevice;
   const choose=$('[data-lan-mode]',editor);
   choose.onchange=()=>{
@@ -1808,13 +1811,32 @@ function bindLanAccess(){
    counter.textContent=available.length?available.filter(route=>current.has(route)).length+` ${uiText("из")} `+available.length:'';
   }
   updateCount();
-  $('[data-lan-select]',editor).onclick=()=>{grants.set(active,new Set(available));render();$('[data-lan-select]',editor).focus();};
-  $('[data-lan-clear]',editor).onclick=()=>{grants.set(active,new Set());render();$('[data-lan-clear]',editor).focus();};
-  $$('[data-lan-fixed]',editor).forEach(box=>box.onchange=()=>{
-   if(box.checked)current.add(box.value);else current.delete(box.value);
-   updateCount();
-   renderDevices();
-  });
+  if(!available.length)return;
+  const select=$('[data-lan-select]',editor),clear=$('[data-lan-clear]',editor);
+  publicationPanel.routePages($('[data-lan-routes]',editor),available,(results,rows,matches)=>{
+   const filtered=matches!==available;
+   select.disabled=clear.disabled=!matches.length;
+   select.textContent=filtered?uiText("Разрешить найденные")+' · '+matches.length:uiText("Разрешить все");
+   clear.textContent=filtered?uiText("Снять отметки с найденных"):uiText("Снять все отметки");
+   results.innerHTML=rows.length?'<div class="lan-route-grid">'+rows.map(route=>'<label class="lan-route-option"><input type="checkbox" data-lan-fixed value="'+E(route)+'" '+
+    (current.has(route)?'checked':'')+'><span class="lan-route-name">'+
+    (sources.has(route)?'<strong>'+E(sources.get(route))+'</strong>':'')+'<code>'+E(route)+'</code></span></label>').join('')+'</div>':
+    `<p class="muted">${uiText("Совпадений нет. Попробуйте другое имя или адрес.")}</p>`;
+   const boxes=$$('[data-lan-fixed]',results);
+   function mark(allowed){
+    for(const route of matches)if(allowed)current.add(route);else current.delete(route);
+    for(const box of boxes)box.checked=allowed;
+    updateCount();
+    renderDevices();
+   }
+   select.onclick=()=>mark(true);
+   clear.onclick=()=>mark(false);
+   boxes.forEach(box=>box.onchange=()=>{
+    if(box.checked)current.add(box.value);else current.delete(box.value);
+    updateCount();
+    renderDevices();
+   });
+  },sources);
  }
 
  function renderDevices(){
@@ -1969,6 +1991,7 @@ function bindLanAccess(){
  importButton.hidden=!advertised.length;
  importButton.onclick=()=>{subnets.value=[...new Set([...routes(),...advertised])].join('\n');render();};
  mode.onchange=()=>{render();if(mode.value==='selected')loadDevices();};
+ subnets.oninput=()=>{$('[data-lan-count]',form).textContent=String(routes().length)};
  subnets.onchange=render;
  function paramsForPlan(){
   const available=routes();
@@ -2000,16 +2023,30 @@ function bindLanAccess(){
  }
  const snapshot=()=>JSON.stringify(paramsForPlan());
  const initial=snapshot();
+ const liveSummaries=new WeakMap();
+ function refreshRoutes(root,markup){
+  if(liveSummaries.get(root)===markup)return;
+  liveSummaries.set(root,markup);
+  const previous=$('.pub-expanded',root);
+  const focused=previous?.contains(document.activeElement)?document.activeElement.tagName:null;
+  const scroll=previous?.querySelector('div')?.scrollTop;
+  root.innerHTML=markup;
+  const next=$('.pub-expanded',root);
+  if(!previous||!next)return;
+  next.open=previous.open;
+  if(next.open)$('div',next).scrollTop=scroll;
+  if(focused)$(focused==='SUMMARY'?'summary':'div',next).focus({preventScroll:true});
+ }
  function refreshPeers(){
   if(!form.isConnected||mode.value!=='selected'||!active||revision!==data.lan_access_revision)return;
   peers.clear();
   for(const peer of data.tailscale.peers)if(peer.ID)peers.set(String(peer.ID),peer);
   // Refresh live prefixes independently of unsaved grants and keyboard focus.
   const automatic=$('[data-lan-automatic]',editor);
-  if(automatic)automatic.textContent=automaticDetail();
+  if(automatic)refreshRoutes(automatic,automaticDetail());
   for(const info of $$('[data-lan-peer-info]',editor)){
    const id=info.dataset.lanPeerInfo;
-   info.innerHTML=peerDetails(id);
+   refreshRoutes(info,peerDetails(id));
    info.nextElementSibling.setAttribute('aria-label',uiText("Убрать источник")+' '+peerName(id));
   }
   const select=$('[data-lan-peer]',editor);
@@ -2240,6 +2277,8 @@ async function refresh(manual=false,completedJob=null){
   const changedNetwork=previous&&networkIdentity(previous)!==networkIdentity(dashboard);
   if(changedNetwork)clearNetworkView();
   data=dashboard;panelMonitor.observe(data);sampleTraffic(data);
+  const capacity=$('[data-lan-capacity]');
+  if(capacity)capacity.hidden=!data.lan_access?.capacity_warning;
   status();
   if(completedJob?.updatedClient||(previous&&(previous.panel_version!==data.panel_version||previous.tailscale.version!==data.tailscale.version||previous.client_channel!==data.client_channel||previous.client_release!==data.client_release))){
    resetUpdateNotices();
@@ -2283,7 +2322,7 @@ function routeDetails(label,values){
 }
 function previewChange(c,action,params){
  const title=`<strong>${E(labels[c.name]||panelMessage(c.name))}</strong>`;
- if((action==='public_routes'||action==='settings'&&c.name==='Объявляемые подсети')&&
+ if((action==='lan_access'||action==='public_routes'||action==='settings'&&c.name==='Объявляемые подсети')&&
     Array.isArray(c.before)&&Array.isArray(c.after)&&(c.before.length>12||c.after.length>12)){
   return `<div class="change-row">${title}${routeDetails(uiText("До изменения"),c.before)}${routeDetails(uiText("После изменения"),c.after)}</div>`;
  }

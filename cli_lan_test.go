@@ -15,7 +15,7 @@ func TestLANCLIRequestValidation(t *testing.T) {
 		`{"params":null}`, `{"params":[]}`, `{"params":{}}{}`,
 		`{"params":{},"revision":"x","extra":true}`,
 		`{"params":{},"revision":42}`, `{"params":{},"revision":""}`,
-		`{"params":{},"revision":"x"}` + strings.Repeat(" ", 64<<10),
+		`{"params":{},"revision":"x"}` + strings.Repeat(" ", 1<<20),
 	} {
 		if _, err := s.lanCLI(strings.NewReader(raw), false); err == nil {
 			t.Fatal("accepted an invalid LAN request")

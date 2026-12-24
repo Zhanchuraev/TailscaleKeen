@@ -63,10 +63,21 @@ func clientTable(c, snap M, row string, lists map[string][]peerfeed.List) *sited
 			if !slices.Contains(keys, l.Key) {
 				continue
 			}
+			advertised := make(map[netip.Prefix]bool, len(l.Routes))
+			for _, raw := range l.Routes {
+				if p, e := netip.ParsePrefix(raw); e == nil && listPrefix(p) {
+					advertised[p] = true
+				}
+			}
 			var grants []netip.Prefix
 			for _, route := range strList(gm(c, "peer_routes")[listRouteKey(id, l.Key)]) {
-				if prefix, e := netip.ParsePrefix(route); e == nil && listPrefix(prefix) && l.Contains(prefix) {
-					grants = append(grants, prefix)
+				if prefix, e := netip.ParsePrefix(route); e == nil && listPrefix(prefix) {
+					for bits := prefix.Bits(); bits >= 14; bits-- {
+						if advertised[netip.PrefixFrom(prefix.Addr(), bits).Masked()] {
+							grants = append(grants, prefix)
+							break
+						}
+					}
 				}
 			}
 			table.Add(sitedns.Binding{Peer: id, IP: ip, List: l, Allowed: grants})

@@ -20,10 +20,10 @@ const panelState = "/opt/etc/tailscale-panel"
 // web editor, maintenance or network hooks. Keep the same plan and transaction
 // checks as an edit submitted from the web UI.
 func (s *Service) lanCLI(input io.Reader, apply bool) (any, error) {
-	const limit = 64 << 10
+	const limit = 1 << 20
 	raw, err := io.ReadAll(io.LimitReader(input, limit+1))
 	if err != nil || len(raw) > limit {
-		return nil, E("Не удалось прочитать правила LAN или превышен размер 64 КиБ")
+		return nil, E("Не удалось прочитать правила LAN или превышен размер 1 МиБ")
 	}
 	var req M
 	if json.Unmarshal(raw, &req) != nil || gm(req, "params") == nil {

@@ -215,7 +215,7 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 .lan-peer, .lan-peer-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .lan-peer { background: var(--raised); border-left: 3px solid var(--blue); border-radius: 4px; padding: 8px 10px; }
 .lan-peer > div, .lan-peer-picker select { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
-.lan-peer small { display: block; margin-top: 4px; color: var(--muted); line-height: 1.5; }
+.lan-peer-routes { margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .lan-peer .small { white-space: nowrap; }
 .lan-peer .state-dot { margin-left: 6px; }
 .lan-peer-picker select { max-width: 100%; text-overflow: ellipsis; }
@@ -797,7 +797,7 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 #public-owned ul{padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:6px 16px}
 #public-owned li{font-size:13px;font-variant-numeric:tabular-nums}
 #accept-lan a,.page-publish a{color:var(--link)}
-.publish-side,.page-publish .surface,.external-sources,.route-line>span{min-width:0}
+.publish-side,.page-publish .surface,.external-sources,.route-line>span,.route-line>div{min-width:0}
 .page-publish #route-directions{align-items:start}
 .page-publish #public-routes-form textarea{min-height:120px;line-height:21px;font-variant-numeric:tabular-nums}
 .page-publish #egress-section h3{margin-top:0;font-size:20px;line-height:26px}
@@ -805,8 +805,9 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 .page-publish #route-receive{border-top:1px solid var(--line);margin-top:24px;padding-top:24px}
 #route-list{max-height:255px;overflow:auto;overscroll-behavior:contain}
 .route-line{display:flex;align-items:center;gap:12px;min-height:46px;padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
-.route-line>span{flex:1;overflow-wrap:anywhere}
+.route-line>span,.route-line>div{flex:1;overflow-wrap:anywhere}
 .route-line small{display:block;color:var(--muted);font-size:12px;margin-top:3px}
+.route-line .small{margin-top:3px}
 .route-line .text-link{padding:0;min-height:32px;font-size:13px}
 .external-sources{margin:12px 0 16px;overflow-wrap:anywhere}
 .external-sources .external-pick{display:grid;min-width:0;gap:5px;font-size:12px;color:var(--muted);margin:12px 0}
@@ -816,7 +817,7 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 @media(max-width:520px){
  .page-publish .form-actions button{width:100%;min-height:40px}
  .page-publish .route-line{flex-wrap:wrap;gap:6px 18px}
- .page-publish .route-line>span{flex-basis:100%}
+ .page-publish .route-line>span,.page-publish .route-line>div{flex-basis:100%}
 }
 #exit-provider-note{margin-top:8px}
 .page-exit .page-intro>.actions{gap:12px;max-width:100%}
@@ -900,9 +901,10 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 .publication .pub-live-heading {display:flex;gap:14px;justify-content:space-between;align-items:center;margin-top:30px}
 #route-directions .pub-live-heading h2{margin-bottom:0}
 #pub-live {margin-top:12px}
-#pub-live .pub-pager{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin-bottom:12px}
-#pub-live .pub-pager input{flex:1 1 260px;max-width:320px;min-width:0}
-#pub-live [role=status]{font-variant-numeric:tabular-nums}
+.pub-tools.pub-pager{gap:8px 12px;margin-bottom:12px}
+.pub-pager input.search{flex:1 1 260px;max-width:320px;min-width:0}
+.pub-pager [role=status]{font-variant-numeric:tabular-nums}
+[data-lan-routes] .pub-pager{margin-top:12px}
 .pub-expanded{margin:6px 0 0;font-size:inherit;color:inherit}
 .pub-expanded summary{color:var(--link)}
 .pub-expanded div{margin-top:4px;max-height:12em;overflow:auto;overflow-wrap:anywhere;white-space:pre-line}

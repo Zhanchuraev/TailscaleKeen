@@ -1,5 +1,21 @@
 # Изменения
 
+## 1.30.0
+
+**Русский**
+
+- В «Доступе устройств» и «Приёме маршрутов» снят общий предел в 64 сети. Это касается ручного выбора, автоматических подписок и приёма отдельных списков. У собственной интеграции панели снята граница в 256 префиксов на семейство адресов.
+- В длинных списках появились поиск по имени и адресу, страницы по 50 строк и выбор всех совпадений. Выбор на остальных страницах сохраняется.
+- Панель проверяет размер итоговых правил с учётом получателей, портов и расписаний. При переполнении автоматической подписки появится предупреждение. Новые разрешения подождут, а отозванные будут сняты. Подробности в разделе «Доступ устройств» руководства.
+- Перед обновлением проверьте подписки на все сети. Устройства с такими разрешениями могут получить доступ к сетям, которые раньше не попадали в первые 64.
+
+**English**
+
+- Removed the shared 64-network cutoff for manual LAN access, subscriptions and named lists, and the separate 256-prefix cutoff for managed router integration.
+- Long lists now offer search by name or address, 50-row pages and selection across all matches. Selections outside the search are preserved.
+- Capacity checks account for clients, ports and schedules. On oversized automatic updates, the panel warns, defers new grants and removes withdrawals. See the device access guide for details.
+- Review all-subnet subscriptions before upgrading. Subscribed clients may gain access to networks beyond the previous cutoff.
+
 ## 1.29.0
 
 **Русский**

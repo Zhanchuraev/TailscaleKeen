@@ -30,7 +30,6 @@ func lanLimits(c M, raw any) error {
 		return E(lanBadLimit)
 	}
 	result := M{}
-	extra := 0
 	for _, row := range netSorted(input) {
 		if !slices.Contains(strList(c["devices"]), row) || lanDeviceMode(c, row) == "deny" {
 			return E(lanBadLimit)
@@ -42,16 +41,8 @@ func lanLimits(c M, raw any) error {
 		if l.Empty() {
 			continue
 		}
-		// Reserve space for automatic sources to grow to the policy maximum.
-		// Never discover during a refresh that a new subnet won't fit.
-		n := len(strList(gm(c, "grants")[row]))
-		if lanDeviceMode(c, row) != "manual" || len(strList(gm(c, "public_sources")[row])) > 0 {
-			n = 64
-		}
-		extra += n * (len(l.Matches()) - 1)
-		if extra > 2048 {
-			return E("Слишком много правил доступа. Сократите число портов или сетей")
-		}
+		// Charge expanded predicates once the actual destinations and
+		// interfaces are known, both in the editor and on peer refresh.
 		saved := M{"protocol": l.Protocol, "ports": l.Ports}
 		if s := l.Schedule; s != nil {
 			saved["schedule"] = M{"days": s.Days, "start": s.Start, "end": s.End, "offset": s.Offset}

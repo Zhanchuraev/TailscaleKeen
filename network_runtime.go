@@ -174,9 +174,17 @@ func netPrefix(raw string) (netip.Prefix, error) {
 }
 func netPrefixSort(list []string) []string {
 	v := netUnique(list)
+	// Parsing in the comparator used to dominate each policy refresh.
+	keys := make(map[string]netip.Prefix, len(v))
+	for _, raw := range v {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			p, _ = netPrefix(raw)
+		}
+		keys[raw] = p
+	}
 	sort.Slice(v, func(i, j int) bool {
-		a, _ := netPrefix(v[i])
-		b, _ := netPrefix(v[j])
+		a, b := keys[v[i]], keys[v[j]]
 		if a.Addr() != b.Addr() {
 			return a.Addr().Less(b.Addr())
 		}

@@ -29,7 +29,13 @@ async function fixture(t,lan,lang='ru'){
   case '/api/dashboard':return json({panel_version:'1.0',system:{},config:{},devices:{},jobs:[],lan_access:lan,lan_access_revision:'test',tailscale:{online:true,backend_state:'Running',version:'1',health:[],prefs:{},self:{},peers:[peer,extra]}});
   case '/api/lan-segments':return json([{id:'br0',name:'Home',networks:['192.0.2.0/24']}]);
   case '/api/lan-devices':return json([a,b].map((d,i)=>({ip:d.split(' ')[0],mac:d.split(' ')[1],bridge:'br0',name:'Laptop '+i})));
-  case '/api/actions/plan':plans.push(route.request().postDataJSON());return json({id:'test',changes:[{name:'Источники подсетей · '+a,before:[],after:['Phone']}],message:'Проверьте выбранные сегменты и разрешённые подсети.',commands:[]});
+  case '/api/actions/plan':{
+   const body=route.request().postDataJSON();
+   plans.push(body);
+   const changes=[{name:'Источники подсетей · '+a,before:[],after:['Phone']}];
+   if(body.params.subnets.length>64)changes.push({name:a,before:lan.grants[a],after:body.params.grants[a]});
+   return json({id:'test',changes,message:'Проверьте выбранные сегменты и разрешённые подсети.',commands:[]});
+  }
   default:return json({});
   }
  });
@@ -84,6 +90,55 @@ test('legacy policy remains manual until a source is explicitly chosen',async t=
  const params=await plan();
  assert.equal(params.peer_grants,undefined);
  assert.deepEqual(params.grants,{[a]:['203.0.113.0/24']});
+});
+test('paging and filtering 300 manual LAN subnets preserve the complete draft and review',async t=>{
+ const subnets=Array.from({length:300},(_,i)=>`10.${Math.floor(i/256)}.${i%256}.0/24`);
+ const {page,plan}=await fixture(t,{...saved,peer_grants:{},subnets,grants:{[a]:[subnets[0]]}},'en');
+ await page.setViewportSize({width:320,height:820});
+ const pager=page.locator('[data-lan-routes]'),search=pager.locator('input.search');
+ assert.equal(await pager.locator('[data-lan-fixed]').count(),50);
+ await pager.locator('[data-next]').click();
+ await pager.locator('[data-lan-fixed]').last().check();
+ await search.fill('10.1.');
+ await search.press('Enter');
+ assert.equal(await page.locator('#confirm[open]').count(),0);
+ assert.equal(await pager.locator('[data-lan-fixed]').count(),44);
+ await page.locator('[data-lan-select]').click();
+ await search.fill('10.1.2.0/24');
+ await page.locator('[data-lan-clear]').click();
+ await search.fill('10.0.');
+ await page.locator('[data-lan-select]').click();
+ await search.fill('');
+ await pager.locator('[data-lan-fixed]').first().uncheck();
+ assert.equal(await page.locator('[data-lan-chosen]').innerText(),'298 of 300');
+ assert.ok(await pager.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+ const params=await plan();
+ assert.deepEqual(params.subnets,subnets);
+ const expected=subnets.filter((_,i)=>i!==0&&i!==258);
+ assert.deepEqual(params.grants[a],expected);
+ const after=page.locator('#confirm-changes .pub-expanded').last();
+ await after.locator('summary').click();
+ assert.deepEqual((await after.locator('div').textContent()).split('\n'),expected);
+});
+test('automatic LAN warnings clear on refresh and large lists stay expanded without changing grants',async t=>{
+ const routes=Array.from({length:150},(_,i)=>`10.9.${i}.0/24`);
+ const lan={...saved,capacity_warning:true,peer_routes:{[peer.ID]:routes}};
+ const {page,plan}=await fixture(t,lan,'en');
+ const warning=page.locator('[data-lan-capacity]'),list=page.locator('[data-lan-peer-info] details');
+ assert.match(await warning.innerText(),/No new routes were added/);
+ await list.locator('summary').click();
+ await list.locator('div').focus();
+ await list.locator('div').evaluate(el=>el.scrollTop=100);
+ routes.push('10.9.150.0/24');
+ delete lan.capacity_warning;
+ await page.evaluate(()=>refresh(false));
+ assert.ok(await warning.isHidden());
+ assert.ok(await list.locator('div').isVisible());
+ assert.ok(await list.locator('div').evaluate(el=>el===document.activeElement&&el.scrollTop===100));
+ assert.deepEqual((await list.locator('div').textContent()).split('\n'),routes);
+ const params=await plan();
+ assert.equal(params.capacity_warning,undefined);
+ assert.deepEqual(params.peer_grants,lan.peer_grants);
 });
 test('responsive rules in both languages',async t=>{
  for(const lang of ['ru','en']){

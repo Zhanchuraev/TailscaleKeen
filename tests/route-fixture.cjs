@@ -49,7 +49,7 @@ async function fixture(t,{width=1280,lang='en',version='1.17.0',overrides={},sta
   }else assert.equal(req.method(),'GET');
   switch(url.pathname){
    case '/api/session':return send({configured:true,authenticated:true,user:'fixture',csrf:'fixture',version});
-   case '/api/dashboard':return send({...extra,panel_version:version,config:{auth_source:'Local',tun:'opkgtun8',port:8092},system:{},devices:{},jobs:[],
+   case '/api/dashboard':return send({...extra,...(publish&&state.capacityWarning?{lan_access:{...extra.lan_access,capacity_warning:true}}:{}),panel_version:version,config:{auth_source:'Local',tun:'opkgtun8',port:8092},system:{},devices:{},jobs:[],
     tailscale:{backend_state:'Running',online:true,version:'1.106.6',health:[],self:{ID:state.network},prefs,peers:publish?['home','office'].map((ID,i)=>({ID,HostName:ID,TailscaleIPs:['100.64.0.'+(i+2)],Online:true})):[]}});
    case '/api/update-notices':return send({client:{status:'ok'},panel:{status:'ok'}});
    case '/api/egress':

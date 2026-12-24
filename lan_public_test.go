@@ -215,7 +215,7 @@ func TestLANExternalRejectInvalidSource(t *testing.T) {
 	}
 }
 
-func TestLANExternalExplicitSourceBeforeWildcard(t *testing.T) {
+func TestLANExternalExplicitSourceWithLargeWildcard(t *testing.T) {
 	n := testNet(t)
 	var routes []string
 	for i := range 75 {
@@ -224,8 +224,8 @@ func TestLANExternalExplicitSourceBeforeWildcard(t *testing.T) {
 	snap := peerLANSnapshot("a-wildcard", routes...)
 	snap["peers"] = append(peersOf(snap), peersOf(peerLANSnapshot("z-sites", "8.8.8.8/32"))...)
 	c, err := n.lanWanted(externalLANParams("all", "z-sites"), snap, lanOff())
-	if err != nil || len(lanActiveSubnets(c)) != 64 || !slices.Contains(lanPeerDestinations(c, testHostA), "8.8.8.8/32") {
-		t.Fatal("wildcard consumed the explicitly selected source's route budget", c, err)
+	if err != nil || len(lanActiveSubnets(c)) != len(routes)+1 || !slices.Contains(lanPeerDestinations(c, testHostA), "8.8.8.8/32") {
+		t.Fatal("wildcard or explicit public source was truncated", c, err)
 	}
 	// Hidden public routes from an unrelated node must not crowd out LANs.
 	for i := range routes {
@@ -251,8 +251,17 @@ func TestLANExternalReserveLimitExpansion(t *testing.T) {
 		gm(p, "limits")[row] = M{"protocol": "tcpudp", "ports": "1,3,5,7,9,11,13,15"}
 		gm(p, "public_sources")[row] = []string{"sites"}
 	}
-	if _, err := lanNormalize(p); err == nil {
-		t.Fatal("manual cards with a dynamic source did not reserve space for future routes")
+	c, err := lanNormalize(p)
+	if err != nil || lanCheckCapacity(c) != nil {
+		t.Fatal("empty subscriptions must not consume a fixed number of future grants", err)
+	}
+	var routes []string
+	for i := range 800 {
+		routes = append(routes, fmt.Sprintf("8.8.%d.%d/32", i/256, i%256))
+	}
+	c["peer_routes"] = M{"@sites": routes}
+	if lanCheckCapacity(c) == nil {
+		t.Fatal("expanded per-device port predicates must count against the firewall budget")
 	}
 	delete(gm(p, "public_sources"), rows[2])
 	if _, err := lanNormalize(p); err != nil {

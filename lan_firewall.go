@@ -183,6 +183,7 @@ func (t lanTable) body(c M, tun string) []string {
 		return v
 	}
 	managed := lanManagedSubnets(c)
+	managedSet := routeSet(managed)
 	for _, b := range bridges {
 		for _, d := range managed {
 			v = append(v, "-A "+t.head+" -i "+b+" -d "+d+" -j "+t.guard)
@@ -201,7 +202,7 @@ func (t lanTable) body(c M, tun string) []string {
 		row := s.address + " " + s.mac
 		if s.mac != "" && (lanDeviceMode(c, row) == "all" || len(strList(gm(c, "public_sources")[row])) > 0) {
 			for _, d := range s.routes {
-				if !slices.Contains(managed, d) {
+				if !managedSet[d] {
 					v = append(v, "-A "+t.head+" -i "+s.bridge+via+" -s "+s.address+" -d "+d+" -j "+t.guard)
 				}
 			}
@@ -355,19 +356,16 @@ func (n *networkRuntime) syncLAN(c, prior M, test bool) error {
 	if e = n.restoreLAN(body, false); e != nil {
 		return e
 	}
+	var batch ipRuleBatch
 	for _, ch := range changes {
 		for _, r := range ch.del {
-			if e = n.writeRule("del", ch.priority, r); e != nil {
-				return e
-			}
+			batch.queue("del", ch.priority, r)
 		}
 		for _, r := range ch.add {
-			if e = n.writeRule("add", ch.priority, r); e != nil {
-				return e
-			}
+			batch.queue("add", ch.priority, r)
 		}
 	}
-	return nil
+	return batch.apply(n.exec, "-4")
 }
 func (n *networkRuntime) setLANAccept(enabled bool) error {
 	v := "false"
@@ -547,9 +545,6 @@ func (n *networkRuntime) reconcileLAN(recoverOnly bool) error {
 		render = current
 		if warning != nil {
 			render = lanWithoutTimedPermits(current)
-		}
-		if err != nil && warning == nil {
-			return err
 		}
 		warning = errors.Join(warning, err)
 	}

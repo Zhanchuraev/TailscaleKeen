@@ -130,15 +130,16 @@ func (r *keenRouter) prefixes(snap M, family string) ([]string, error) {
 		}
 		set[p.String()] = true
 	}
-	if len(set) > 256 {
-		return nil, E("Слишком много маршрутов для автоматической интеграции", 409)
+	// Keep the integration record and the kernel rule set bounded per
+	// family without rejecting a valid LAN policy at 256 destinations.
+	size := 0
+	for dst := range set {
+		size += len("rule add pref 70 to  lookup 52\n") + len(dst)
+		if size > lanRuleBytes/2 {
+			return nil, E("Слишком много маршрутов для автоматической интеграции", 409)
+		}
 	}
-	var result []string
-	for n := range set {
-		result = append(result, n)
-	}
-	sort.Strings(result)
-	return result, nil
+	return netSorted(set), nil
 }
 func assertOwnedRule(a []string) error {
 	if len(a) != 10 || a[0] != "ip" || (a[1] != "-4" && a[1] != "-6") || !slices.Equal(a[2:5], []string{"rule", "add", "pref"}) {
@@ -424,20 +425,20 @@ func (r *keenRouter) integration(snap M) (M, error) {
 			return nil, e
 		}
 	}
+	batches := map[string]*ipRuleBatch{"-4": {}, "-6": {}}
 	for k, a := range live {
 		if !want[k] {
-			del := slices.Clone(a)
-			del[3] = "del"
-			if _, e = r.command(true, del...); e != nil {
-				return nil, e
-			}
+			batches[a[1]].queue("del", a[5], strings.Join(a[6:], " "))
 		}
 	}
 	for _, a := range desired {
 		if live[strings.Join(a, " ")] == nil {
-			if _, e = r.command(true, a...); e != nil {
-				return nil, e
-			}
+			batches[a[1]].queue("add", a[5], strings.Join(a[6:], " "))
+		}
+	}
+	for _, family := range all {
+		if e = batches[family].apply(r.exec, family); e != nil {
+			return nil, e
 		}
 	}
 	final := keenOwned{desired, r.s.tun}

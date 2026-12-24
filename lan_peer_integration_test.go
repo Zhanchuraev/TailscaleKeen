@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLANPeerConflictsAndRevisions(t *testing.T) {
@@ -105,6 +107,23 @@ func TestLANPeerPacketNamespace(t *testing.T) {
 		}
 	}
 	check(0)
+	// Exercise both directions of an actual batch, with unrelated rules
+	// still in place in this disposable Linux namespace.
+	many := []string{host}
+	for i := range 300 {
+		many = append(many, fmt.Sprintf("10.77.%d.%d/32", i/256, i%256))
+	}
+	set(many...)
+	check(len(many))
+	check(len(many))
+	for _, ns := range []string{"home", "guest"} {
+		// The real host sorts after all 300 synthetic prefixes. Its route
+		// must remain usable from the selected MAC only.
+		res, err := run([]string{"ip", "netns", "exec", ns, "ping", "-n", "-c", "1", "-W", "2", "198.51.100.38"}, 6*time.Second, false, "")
+		if err != nil || (ns == "home" && res.Code != 0) || (ns == "guest" && res.Code != 1) {
+			t.Fatalf("large policy packet check failed in %s: %v %v", ns, res, err)
+		}
+	}
 	set(host)
 	check(1)
 	set()

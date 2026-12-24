@@ -41,6 +41,20 @@ for(const [width,lang] of [[320,'ru'],[390,'en'],[1280,'ru'],[1440,'en']]){
   assert.equal(state.applies.length,0);
  });
 }
+test('receive reports LAN capacity and clears the warning after a successful refresh',async t=>{
+ const {page,state}=await fixture(t,{publish:true,catalog:true,version:'1.30.0'});
+ await page.click('#pub-receive');
+ const warning=page.locator('#panel-receive [data-lan-capacity]');
+ assert.ok(await warning.isHidden());
+ state.capacityWarning=true;
+ await page.evaluate(()=>refresh(false));
+ assert.ok(await warning.isVisible());
+ assert.match(await warning.innerText(),/No new routes were added/);
+ state.capacityWarning=false;
+ await page.evaluate(()=>refresh(false));
+ assert.ok(await warning.isHidden());
+ assert.equal(state.plans.length,0);
+});
 test('egress changes need review before a separate public list is published',async t=>{
  const {page,state}=await fixture(t,{publish:true,version:'1.22.0'});
  await page.selectOption('#egress-form select','policy:wan');

@@ -30,7 +30,7 @@ const publicationPanel=(()=>{
    </div>
    <div role="tabpanel" aria-labelledby="pub-receive" id="panel-receive" hidden>
     <section id="route-receive"><h2>${tr('Через другие устройства')}</h2>
-     <div id="receiver-editor"></div>
+     ${lanCapacityNotice()}<div id="receiver-editor"></div>
      <a href="#lan-access">${tr('Настроить доступ устройств')}</a>
     </section>
    </div>
@@ -319,37 +319,52 @@ const publicationPanel=(()=>{
   }
   $$('[data-named]',form).forEach(activate);
  }
- function showLive(state){
-  const live=new Set(state.live),routes=state.owned.filter(v=>live.has(v));
-  const root=$('#pub-live'),pageSize=50,paged=routes.length>pageSize;
+ // Only window the visible rows. The LAN editor keeps grants in its own
+ // sets, including selections on other pages and outside the current search.
+ function routePages(root,routes,drawRows,sources){
+  const pageSize=50,paged=routes.length>pageSize;
+  const label=sources?tr('Поиск по имени или адресу'):tr('Поиск по адресу или сети');
   root.innerHTML=`${paged?`<div class="pub-tools pub-pager">
-   <input type="search" class="search" aria-label="${tr('Поиск по адресу или сети')}" placeholder="${tr('Поиск по адресу или сети')}">
+   <input type="search" class="search" aria-label="${label}" placeholder="${label}">
    <button type="button" class="quiet" data-prev>${tr('Назад')}</button>
    <span class="muted small" role="status"></span>
    <button type="button" class="quiet" data-next>${tr('Далее')}</button>
    </div>`:''}
-   <div data-results></div>
-   <p class="muted small">${tr('Показаны объявления этой панели. Одобрение и доступ проверяйте в Headscale или Tailscale.')}</p>`;
+   <div data-results></div>`;
+  const results=$('[data-results]',root);
   let matches=routes,offset=0;
   function display(){
    const end=Math.min(offset+pageSize,matches.length);
-   $('[data-results]',root).innerHTML=table(['Сеть назначения','Интерфейс'],matches.slice(offset,end).map(v=>
-    `<tr><td>${E(v)}</td><td>Tailscale</td></tr>`).join(''),routes.length?'Совпадений нет. Попробуйте другое имя или адрес.':'Нет действующих маршрутов');
+   drawRows(results,matches.slice(offset,end),matches);
    if(!paged)return;
    $('[data-prev]',root).disabled=offset===0;
    $('[data-next]',root).disabled=end===matches.length;
    $('[role=status]',root).textContent=(end?`${offset+1}–${end}`:'0')+' / '+matches.length;
   }
   if(paged){
-   $('input',root).oninput=e=>{
-    const filter=e.target.value.trim();
-    matches=filter?routes.filter(v=>v.includes(filter)):routes;
+   const search=$('input',root);
+   search.onkeydown=e=>{if(e.key==='Enter')e.preventDefault()};
+   search.oninput=e=>{
+    const filter=e.target.value.trim().toLowerCase();
+    matches=filter?routes.filter(v=>v.includes(filter)||sources?.get(v)?.toLowerCase().includes(filter)):routes;
     offset=0;display();
    };
    $('[data-prev]',root).onclick=()=>{offset-=pageSize;display()};
    $('[data-next]',root).onclick=()=>{offset+=pageSize;display()};
   }
   display();
+ }
+ function showLive(state){
+  const live=new Set(state.live),routes=state.owned.filter(v=>live.has(v));
+  const root=$('#pub-live');
+  routePages(root,routes,(results,rows)=>{
+   results.innerHTML=table(['Сеть назначения','Интерфейс'],rows.map(v=>
+    `<tr><td>${E(v)}</td><td>Tailscale</td></tr>`).join(''),routes.length?'Совпадений нет. Попробуйте другое имя или адрес.':'Нет действующих маршрутов');
+  });
+  const note=document.createElement('p');
+  note.className='muted small';
+  note.textContent=tr('Показаны объявления этой панели. Одобрение и доступ проверяйте в Headscale или Tailscale.');
+  root.append(note);
  }
  function draw(root,state,warnings,parse){
   let list=migrate(state);
@@ -621,5 +636,5 @@ const publicationPanel=(()=>{
   };
   paint();
  }
- return {view,bind,draw,receive,matches,focus};
+ return {view,bind,draw,receive,matches,focus,routePages};
 })();

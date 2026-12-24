@@ -91,7 +91,7 @@ func TestLANModesAllCurrentFutureAndRealm(t *testing.T) {
 	}
 }
 
-func TestLANModesRouteBudgetPrioritizesSources(t *testing.T) {
+func TestLANModesAutomaticAndExplicitRoutesAbove64(t *testing.T) {
 	n := testNet(t)
 	routes := []string{}
 	for i := 0; i < 75; i++ {
@@ -104,7 +104,7 @@ func TestLANModesRouteBudgetPrioritizesSources(t *testing.T) {
 	p["peer_grants"] = M{testHostB: []string{"z"}}
 	p["device_modes"] = M{testHostA: "all", testHostB: "peers"}
 	c, e := n.lanWanted(p, snap, lanOff())
-	if e != nil || len(lanActiveSubnets(c)) != 64 || len(lanPeerDestinations(c, testHostA)) != 62 || !slices.Equal(lanPeerDestinations(c, testHostB), []string{"10.20.0.0/24"}) {
+	if e != nil || len(lanActiveSubnets(c)) != len(routes)+3 || len(lanPeerDestinations(c, testHostA)) != len(routes)+1 || !slices.Equal(lanPeerDestinations(c, testHostB), []string{"10.20.0.0/24"}) {
 		t.Fatal(c, e)
 	}
 }

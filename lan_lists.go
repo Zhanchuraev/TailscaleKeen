@@ -107,35 +107,23 @@ func lanListRoutes(c, out M, owners map[netip.Prefix]string, excluded []netip.Pr
 		return
 	}
 	catalogs := querySelections(context.Background(), wanted, lookup)
-	used := map[string]bool{}
-	for _, v := range manual {
-		used[v] = true
-	}
-	for row := range gm(c, "grants") {
-		view := M{}
-		for k, v := range c {
-			view[k] = v
-		}
-		view["peer_routes"] = out
-		for _, v := range lanPeerDestinations(view, row) {
-			used[v] = true
+	var budget lanPeerBudget
+	for _, existing := range out {
+		for _, raw := range strList(existing) {
+			if !budget.charge(raw) {
+				clear(out)
+				out["!overflow"] = true
+				return
+			}
 		}
 	}
+	byPeer := lanOwnedRoutes(owners, excluded)
+	manualConflict := lanManualConflict(manual)
 	for _, id := range netSorted(wanted) {
 		owned := []string{}
-		for p, owner := range owners {
-			if owner != id || !listPrefix(p) || slices.ContainsFunc(excluded, p.Overlaps) {
-				continue
-			}
-			conflict := false
-			for q, other := range owners {
-				if other != owner && q.Overlaps(p) {
-					conflict = true
-					break
-				}
-			}
-			if !conflict {
-				owned = append(owned, p.String())
+		for _, candidate := range byPeer[id] {
+			if !candidate.foreignParent && listPrefix(candidate.prefix) {
+				owned = append(owned, candidate.prefix.String())
 			}
 		}
 		for _, key := range wanted[id] {
@@ -143,14 +131,15 @@ func lanListRoutes(c, out M, owners map[netip.Prefix]string, excluded []netip.Pr
 			approved := peerfeed.Intersect(catalogs[id], []string{key}, owned, listPrefix)
 			grant := []string{}
 			for _, raw := range netPrefixSort(approved) {
-				if len(used) >= 64 && !used[raw] {
-					continue
-				}
 				p, _ := netip.ParsePrefix(raw)
-				if slices.ContainsFunc(manual, func(v string) bool { q, _ := netPrefix(v); return p != q && p.Overlaps(q) }) {
+				if manualConflict(p) {
 					continue
 				}
-				used[raw] = true
+				if !budget.charge(raw) {
+					clear(out)
+					out["!overflow"] = true
+					return
+				}
 				grant = append(grant, raw)
 			}
 			out[dst] = grant
@@ -178,9 +167,9 @@ func coveringListRoute(dst string, live map[string]bool) bool {
 	if err != nil || !listPrefix(p) {
 		return false
 	}
-	for raw := range live {
-		q, e := netip.ParsePrefix(raw)
-		if e == nil && listPrefix(q) && q.Bits() <= p.Bits() && q.Contains(p.Addr()) {
+	for bits := p.Bits(); bits >= 14; bits-- {
+		q := netip.PrefixFrom(p.Addr(), bits).Masked()
+		if live[q.String()] && listPrefix(q) {
 			return true
 		}
 	}

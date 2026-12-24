@@ -20,6 +20,7 @@ var lanPeerID = regexp.MustCompile("^[A-Za-z0-9_-]{1,128}$")
 func lanRevision(c M) string {
 	settings := maps.Clone(c)
 	delete(settings, "peer_routes")
+	delete(settings, "capacity_warning")
 	return policyRevision(settings)
 }
 
@@ -108,7 +109,6 @@ func lanResolvePeers(c, snap M, local []netip.Prefix, tun ...string) M {
 			out[id] = []string{}
 		}
 	}
-	ids := netSorted(out)
 	sources := map[string]bool{}
 	for _, raw := range gm(c, "public_sources") {
 		for _, id := range strList(raw) {
@@ -146,16 +146,6 @@ func lanResolvePeers(c, snap M, local []netip.Prefix, tun ...string) M {
 			}
 		}
 	}
-	// Never broaden a fixed grant or claim another source's more-specific route.
-	// Recompute in a deterministic order so unchanged policies need no writes.
-	available := 64 - len(manual)
-	// An automatic subscription must not displace explicit subscriptions
-	// at the route limit. Never accept "*" as an editable node ID.
-	for _, id := range netSorted(sources) {
-		if !slices.Contains(ids, id) {
-			ids = append(ids, id)
-		}
-	}
 	unfiltered := map[string]bool{}
 	for row, raw := range gm(c, "peer_grants") {
 		if _, chosen := gm(c, "public_sources")[row]; !chosen {
@@ -170,60 +160,52 @@ func lanResolvePeers(c, snap M, local []netip.Prefix, tun ...string) M {
 				unfiltered["*"] = true
 			}
 		}
-		more := map[string]bool{}
-		for _, owner := range owners {
-			if owner != "" && out[owner] == nil && !sources[owner] {
-				more[owner] = true
-			}
-		}
-		ids = append(ids, netSorted(more)...)
 	}
+	// A fixed grant cannot be broadened by a subscription. Public sources
+	// must additionally be unambiguous in both directions of containment.
+	manualConflict := lanManualConflict(manual)
+	var budget lanPeerBudget
 	var allRoutes []string
-	for _, id := range ids {
-		routes := []string{}
-		for p, owner := range owners {
-			if owner != id || (!all && out[id] == nil && !publicPrefix(p)) || slices.ContainsFunc(excluded, p.Overlaps) {
-				continue
-			}
-			if !unfiltered["*"] && !unfiltered[id] && !lanPrivateRoute(p.String()) && !(sources[id] && publicPrefix(p)) {
-				continue
-			}
-			blocked := false
-			for _, s := range manual {
-				q, _ := netPrefix(s)
-				if q != p && q.Overlaps(p) {
-					blocked = true
-					break
-				}
-			}
-			for q, other := range owners {
-				if other != owner && (q.Bits() > p.Bits() || (sources[id] && publicPrefix(p))) && p.Overlaps(q) {
-					blocked = true
-					break
-				}
-			}
-			if !blocked {
-				routes = append(routes, p.String())
-			}
+	for id, candidates := range lanOwnedRoutes(owners, excluded) {
+		_, explicit := out[id]
+		if !all && !explicit && !sources[id] {
+			continue
 		}
-		chosen := []string{}
-		for _, route := range netPrefixSort(routes) {
-			if !slices.Contains(manual, route) {
-				if available <= 0 {
-					continue
-				}
-				available--
+		selected, external := []string{}, []string{}
+		for _, candidate := range candidates {
+			p := candidate.prefix
+			public := sources[id] && publicPrefix(p)
+			if (!all && !explicit && !public) || (public && candidate.foreignParent) || manualConflict(p) {
+				continue
 			}
-			chosen = append(chosen, route)
+			raw := p.String()
+			if !unfiltered["*"] && !unfiltered[id] && !public && !lanPrivateRoute(raw) {
+				continue
+			}
+			if public {
+				if !budget.charge(raw) {
+					return M{"!overflow": true}
+				}
+				external = append(external, raw)
+			}
+			if explicit {
+				if !budget.charge(raw) {
+					return M{"!overflow": true}
+				}
+				selected = append(selected, raw)
+			}
+			if all {
+				if !budget.charge(raw) {
+					return M{"!overflow": true}
+				}
+				allRoutes = append(allRoutes, raw)
+			}
 		}
 		if sources[id] {
-			out["@"+id] = slices.DeleteFunc(slices.Clone(chosen), func(r string) bool { return !lanPublicRoute(r) })
+			out["@"+id] = external
 		}
-		if _, explicit := out[id]; explicit {
-			out[id] = chosen
-		}
-		if all {
-			allRoutes = append(allRoutes, chosen...)
+		if explicit {
+			out[id] = selected
 		}
 	}
 	if all {
@@ -302,11 +284,14 @@ func (n *networkRuntime) refreshLANPeers(old M, blockTimed bool) (M, error) {
 		snap = nil
 	}
 	routes := lanResolvePeers(old, snap, local, n.tun)
-	if netEqual(routes, old["peer_routes"]) {
+	c, capacityErr := lanRefreshedPolicy(old, routes)
+	err = errors.Join(err, capacityErr)
+	if c == nil {
+		return nil, err
+	}
+	if netEqual(c["peer_routes"], old["peer_routes"]) && gb(c, "capacity_warning") == gb(old, "capacity_warning") {
 		return old, err
 	}
-	c := maps.Clone(old)
-	c["peer_routes"] = routes
 	// Reuse the exact journal and rollback path used by the editor. Changes
 	// to route ownership must never toggle accept-routes or replace hooks.
 	render := c
