@@ -28,6 +28,15 @@ func (st *serveState) change(p M) (serveChange, error) {
 		return c, err
 	}
 	c.op = gs(p, "operation")
+	if r.Service == "" && c.op != "remove" && r.Port >= 42587 && r.Port <= 42589 {
+		return c, E(lanServiceBusy, 409)
+	}
+	if r.ProxyProtocol != 0 && !st.proxyProtocol {
+		return c, E(serveNoProxy, 409)
+	}
+	if (r.Protocol == "https" && !st.https) || (r.Protocol == "tls-terminated-tcp" && !st.tlsTCP) {
+		return c, E(serveUnavailable, 409)
+	}
 	vip := st.vips[r.Service]
 	if r.Service != "" {
 		if !st.services || (!st.tagged && c.op != "drain" && c.op != "remove") {
@@ -98,8 +107,12 @@ func (st *serveState) change(p M) (serveChange, error) {
 		return c, E(serveDrainFirst, 409)
 	}
 	if match != nil {
-		c.before = match.Target
-		if c.before == r.Target {
+		// Omission by an older editor must not silently strip a PROXY header.
+		if _, explicit := p["proxy_protocol"]; !explicit && c.op == "update" {
+			r.ProxyProtocol = match.ProxyProtocol
+		}
+		c.before = match.targetLabel()
+		if c.before == r.targetLabel() {
 			return c, E("Назначение правила не изменилось.")
 		}
 	}
@@ -107,7 +120,7 @@ func (st *serveState) change(p M) (serveChange, error) {
 	c.rule = r
 	c.args = r.args(c.op == "remove")
 	c.name = r.Address
-	c.after = r.Target
+	c.after = r.targetLabel()
 	c.message = "Проверьте права доступа в своей сети Tailscale. Правило сохранится после перезапуска клиента."
 	if r.Service != "" {
 		c.name = r.Service + " · " + r.Address
@@ -124,23 +137,29 @@ func (s *Service) planServe(p, snap, record, preview M) error {
 	if err != nil {
 		return err
 	}
-	c, err := st.change(p)
+	changes, err := s.serveChanges(st, snap, p)
 	if err != nil {
 		return err
 	}
 	record["serve_revision"] = st.revision
-	if err = s.checkServeAgainstLAN(snap, c); err != nil {
-		return err
+	var commands [][]string
+	var rows []M
+	for _, c := range changes {
+		commands = append(commands, append([]string{"tailscale"}, c.args...))
+		rows = append(rows, M{"name": c.name, "before": c.before, "after": c.after})
 	}
-	preview["commands"] = [][]string{append([]string{"tailscale"}, c.args...)}
-	preview["message"] = c.message
-	preview["changes"] = []M{{"name": c.name, "before": c.before, "after": c.after}}
+	preview["commands"] = commands
+	preview["message"] = changes[0].message
+	preview["changes"] = rows
 	return nil
 }
 
 // Check the actual daemon state after a write. In particular --service may
 // update AdvertiseServices separately, so a zero exit code alone is not enough.
 func (c serveChange) confirmed(st *serveState) bool {
+	if !st.enabled {
+		return false
+	}
 	r := c.rule
 	if r.Service != "" {
 		vip := st.vips[r.Service]
@@ -157,31 +176,53 @@ func (c serveChange) confirmed(st *serveState) bool {
 	}
 	for _, row := range st.rules {
 		if row.Port == r.Port && row.Service == r.Service && row.Path == r.Path {
-			return c.op != "remove" && row.Protocol == r.Protocol && row.Target == r.Target && !row.Public && row.Editable
+			return c.op != "remove" && row.Protocol == r.Protocol && row.Target == r.Target && row.ProxyProtocol == r.ProxyProtocol && !row.Public && row.Editable
 		}
 	}
 	return c.op == "remove" && st.enabled
 }
 
-func (s *Service) applyServe(record M, log func(string)) (any, error) {
+func (s *Service) readServe() (M, *serveState, error) {
 	snap, err := s.ts.snapshot(true)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	st, err := s.serveState(snap)
+	return snap, st, err
+}
+
+func (s *Service) applyServe(record M, log func(string)) (any, error) {
+	snap, st, err := s.readServe()
 	if err != nil {
 		return nil, err
 	}
 	if st.revision != gs(record, "serve_revision") {
 		return nil, E(serveChanged, 409)
 	}
-	c, err := st.change(gm(record, "params"))
+	changes, err := s.serveChanges(st, snap, gm(record, "params"))
 	if err != nil {
 		return nil, err
 	}
-	if err = s.checkServeAgainstLAN(snap, c); err != nil {
+	if err = s.backupNativeServe(snap, st); err != nil {
 		return nil, err
 	}
+	var after *serveState
+	if len(changes) > 1 {
+		after, err = s.applyServeRange(st, changes, log)
+	} else {
+		after, err = s.writeServe(changes[0], log)
+	}
+	if err != nil {
+		return nil, err
+	}
+	c := changes[0]
+	if c.rule.Service != "" && c.op != "drain" && c.op != "remove" && !gb(after.vips[c.rule.Service], "approved") {
+		log("Сервис настроен локально. Проверьте одобрение в консоли Tailscale.")
+	}
+	return M{"ok": true}, nil
+}
+
+func (s *Service) writeServe(c serveChange, log func(string)) (*serveState, error) {
 	log("Применяем правило Serve")
 	result, err := s.ts.run(15*time.Second, false, c.args...)
 	s.ts.invalidate()
@@ -195,19 +236,12 @@ func (s *Service) applyServe(record M, log func(string)) (any, error) {
 		return nil, E("Tailscale не подтвердил изменение. Обновите список и проверьте параметры Serve.", 502)
 	}
 	log("Проверяем конфигурацию Serve")
-	snap, err = s.ts.snapshot(true)
-	if err != nil {
-		return nil, err
-	}
-	after, err := s.serveState(snap)
+	_, after, err := s.readServe()
 	if err != nil {
 		return nil, err
 	}
 	if !c.confirmed(after) {
 		return nil, E("Не удалось подтвердить результат Serve. Обновите список перед повтором.", 409)
 	}
-	if c.rule.Service != "" && c.op != "drain" && c.op != "remove" && !gb(after.vips[c.rule.Service], "approved") {
-		log("Сервис настроен локально. Проверьте одобрение в консоли Tailscale.")
-	}
-	return M{"ok": true}, nil
+	return after, nil
 }

@@ -1,5 +1,23 @@
 # Изменения
 
+## 1.32.0
+
+**Русский**
+
+- В «Портах и сервисах» можно добавить до восьми последовательных портов за раз. Панель проверяет пересечения до применения и сверяет изменения после каждого шага. Для TCP и TLS → TCP доступны PROXY v1 и v2, если клиент их поддерживает.
+- «Домены и nginx» направляют HTTP по имени сайта к локальному приложению. Можно использовать встроенный прокси или отдельный процесс nginx из Entware. DNS и публикация через Serve настраиваются отдельно. Штатный веб-конфигуратор не меняется.
+- «Каталог сети» показывает доступные для просмотра записи с выбранного роутера TailscaleKeen. Владелец указывает читателей по устройствам. Правила LAN видны только своим получателям.
+- «Копии правил» хранят до пяти предыдущих непустых конфигураций каждого раздела. Поддерживаются выгрузка и проверка JSON. Включение доступа требует подтверждения.
+- После обновления каталог и прокси по умолчанию выключены. Действующие публикации и клиент Tailscale сохраняются.
+
+**English**
+
+- Add up to eight consecutive ports per operation. The panel checks conflicts before applying and verifies each step. TCP and TLS → TCP support PROXY v1 and v2 on compatible clients.
+- Route HTTP by host name to local applications using the built-in proxy or an isolated Entware nginx process. Configure DNS and Serve separately. Firmware nginx stays unchanged.
+- Browse a selected router's opt-in service catalog. LAN entries also require explicit access to the individual rule.
+- Keep the five latest non-empty service backups per section, export JSON and review imports. Enabling access requires confirmation.
+- Catalog sharing and the proxy default to off. Existing publications and the Tailscale client are preserved.
+
 ## 1.31.0
 
 **Русский**

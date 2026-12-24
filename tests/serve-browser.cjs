@@ -70,6 +70,12 @@ async function fixture(t,lang='en',options={}){
 async function capture(page,file){
  if(process.env.TSK_REPORT)await page.screenshot({path:path.join(process.env.TSK_REPORT,file+'.png'),fullPage:true,animations:'disabled'});
 }
+// Other Serve suites can share the browser hooks and isolated API responses
+// without registering the tests in this file a second time.
+if(require.main!==module){
+ module.exports={fixture,capture};
+ return;
+}
 test('router HTTP rule requires review, applies once and reloads the daemon revision',async t=>{
  const {page,plans,applied}=await fixture(t,'ru');
  await page.click('[data-serve=new]');
@@ -297,4 +303,78 @@ test('LAN tab retries its own endpoint, limits recipients and reviews enabling b
  assert.equal(await page.isChecked('[data-serve=toggle]'),false);
  assert.deepEqual(plans,[{action:'lan-service',params:{operation:'toggle',id:'r1',revision:'lan1',enabled:true}}]);
  assert.deepEqual(applied,[]);
+});
+test('native ranges validate both ends and preview the first and last local ports',async t=>{
+ const {page,plans,applied}=await fixture(t,'en',{range_limit:8,proxy_protocol_supported:true});
+ await page.click('[data-serve=new]');
+ assert.equal(await page.isVisible('[name=proxy_protocol]'),false);
+ await page.fill('[name=port]','8080');
+ await page.fill('[name=port_end]','8087');
+ await page.fill('[name=target]','https://[::1]:8800/files/');
+ assert.equal(await page.textContent('#serve-form output'),'http://router.example.test:8080–8087/ → https://[::1]:8800–8807/files/');
+ const valid=()=>page.locator('#serve-form').evaluate(f=>f.checkValidity());
+ assert.equal(await valid(),true);
+ for(const end of ['8079','8080','8088','65536']){
+  await page.fill('[name=port_end]',end);
+  assert.equal(await valid(),false,end);
+ }
+ await page.fill('[name=port]','42586');
+ await page.fill('[name=port_end]','42590');
+ assert.equal(await valid(),false);
+ await page.fill('[name=port]','8080');
+ await page.fill('[name=port_end]','8087');
+ await page.fill('[name=target]','65529');
+ assert.equal(await valid(),false);
+ await page.fill('[name=target]','65528');
+ assert.equal(await valid(),true);
+ await page.click('#serve-form [type=submit]');
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans[0].params,{operation:'add',revision:'v1',service:'',protocol:'http',port:8080,port_end:8087,path:'/',target:'65528'});
+ assert.deepEqual(applied,[]);
+});
+test('named TLS TCP range reviews PROXY v2 and keeps the VIP port namespace separate',async t=>{
+ const {page,plans}=await fixture(t,'ru',{range_limit:8,proxy_protocol_supported:true});
+ await page.click('[data-serve-tab=services]');
+ await page.click('[data-serve=new]');
+ await page.fill('[name=service]','app');
+ await page.selectOption('[name=protocol]','tls-terminated-tcp');
+ await page.fill('[name=port]','42587');
+ await page.fill('[name=port_end]','42589');
+ await page.fill('[name=target]','8000');
+ await page.selectOption('[name=proxy_protocol]','2');
+ assert.equal(await page.textContent('#serve-form output'),'app.example.test:42587–42589 → 127.0.0.1:8000–8002 · PROXY v2');
+ for(const width of [320,390,800,1024,1440]){
+  await page.setViewportSize({width,height:900});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'overflow '+width);
+  if(width===390)await capture(page,'serve-range-mobile');
+ }
+ await capture(page,'serve-range');
+ await page.click('#serve-form [type=submit]');
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans[0].params,{operation:'add',revision:'v1',service:'svc:app',protocol:'tls-terminated-tcp',proxy_protocol:2,port:42587,port_end:42589,path:'',target:'8000'});
+});
+test('PROXY is visible in existing TCP rows, explicit off is reviewed, missing capabilities hide controls',async t=>{
+ const {page,plans,state}=await fixture(t,'en',{range_limit:8,proxy_protocol_supported:true,rules:[
+  {service:'',protocol:'tcp',proxy_protocol:1,port:8081,path:'',address:'router.example.test:8081',target:'tcp://localhost:8000',editable:true}
+ ]});
+ await page.waitForSelector('.serve-table small:text("PROXY v1")');
+ await page.click('[data-serve=edit]');
+ assert.equal(await page.inputValue('[name=proxy_protocol]'),'1');
+ assert.equal(await page.locator('[name=port_end]').count(),0);
+ await page.selectOption('[name=proxy_protocol]','0');
+ await page.click('#serve-form [type=submit]');
+ await page.waitForSelector('#confirm[open]');
+ assert.equal(plans[0].params.proxy_protocol,0);
+ await page.keyboard.press('Escape');
+ await page.click('[data-serve=cancel]');
+ state.proxy_protocol_supported=false;
+ state.tls_tcp_supported=false;
+ state.rules=[];
+ await page.click('[data-serve=reload]');
+ await page.waitForSelector('.serve-empty');
+ await page.click('[data-serve=new]');
+ assert.equal(await page.isDisabled('[value=tls-terminated-tcp]'),true);
+ await page.selectOption('[name=protocol]','tcp');
+ assert.equal(await page.locator('[name=proxy_protocol]').count(),0);
+ assert.equal(await page.isVisible('#serve-proxy-help'),true);
 });

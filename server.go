@@ -34,27 +34,30 @@ type asset struct {
 }
 
 var staticFiles = map[string]string{
-	"admin.js":         "text/javascript; charset=utf-8",
-	"admin.css":        "text/css; charset=utf-8",
-	"search.js":        "text/javascript; charset=utf-8",
-	"wake.js":          "text/javascript; charset=utf-8",
-	"serve.js":         "text/javascript; charset=utf-8",
-	"client_extra.js":  "text/javascript; charset=utf-8",
-	"i18n.js":          "text/javascript; charset=utf-8",
-	"app.js":           "text/javascript; charset=utf-8",
-	"app.css":          "text/css; charset=utf-8",
-	"publication.js":   "text/javascript; charset=utf-8",
-	"routing.js":       "text/javascript; charset=utf-8",
-	"routing.css":      "text/css; charset=utf-8",
-	"profiles.js":      "text/javascript; charset=utf-8",
-	"monitor.js":       "text/javascript; charset=utf-8",
-	"monitor.css":      "text/css; charset=utf-8",
-	"traffic.css":      "text/css; charset=utf-8",
-	"traffic.js":       "text/javascript; charset=utf-8",
-	"keenetic.css":     "text/css; charset=utf-8",
-	"favicon.svg":      "image/svg+xml",
-	"fonts/Roboto.ttf": "font/ttf",
-	"fonts/OFL.txt":    "text/plain; charset=utf-8",
+	"admin.js":           "text/javascript; charset=utf-8",
+	"admin.css":          "text/css; charset=utf-8",
+	"search.js":          "text/javascript; charset=utf-8",
+	"wake.js":            "text/javascript; charset=utf-8",
+	"serve.js":           "text/javascript; charset=utf-8",
+	"service-domains.js": "text/javascript; charset=utf-8",
+	"service-catalog.js": "text/javascript; charset=utf-8",
+	"service-backups.js": "text/javascript; charset=utf-8",
+	"client_extra.js":    "text/javascript; charset=utf-8",
+	"i18n.js":            "text/javascript; charset=utf-8",
+	"app.js":             "text/javascript; charset=utf-8",
+	"app.css":            "text/css; charset=utf-8",
+	"publication.js":     "text/javascript; charset=utf-8",
+	"routing.js":         "text/javascript; charset=utf-8",
+	"routing.css":        "text/css; charset=utf-8",
+	"profiles.js":        "text/javascript; charset=utf-8",
+	"monitor.js":         "text/javascript; charset=utf-8",
+	"monitor.css":        "text/css; charset=utf-8",
+	"traffic.css":        "text/css; charset=utf-8",
+	"traffic.js":         "text/javascript; charset=utf-8",
+	"keenetic.css":       "text/css; charset=utf-8",
+	"favicon.svg":        "image/svg+xml",
+	"fonts/Roboto.ttf":   "font/ttf",
+	"fonts/OFL.txt":      "text/plain; charset=utf-8",
 }
 
 type Session struct {
@@ -519,6 +522,12 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.readOperation("serve", nil)
 	case path == "/api/lan-services":
 		data, err = svc.lanServiceView()
+	case path == "/api/service-catalog":
+		data, err = svc.serviceCatalogView()
+	case path == "/api/service-domains":
+		data, err = svc.serviceDomainView()
+	case path == "/api/service-backups":
+		data, err = svc.serviceBackupView()
 	case path == "/api/update-notices":
 		data = svc.updateNotices(query.Get("fresh") == "1")
 	case path == "/api/monitor":
@@ -657,6 +666,10 @@ func (a *App) doPost(r *http.Request) reply {
 		result, err = svc.fetchListView(r.Context(), data)
 	case path == "/api/lan-service-check":
 		result, err = svc.checkLANService(r.Context(), data)
+	case path == "/api/service-catalog-read":
+		result, err = svc.readServiceCatalog(r.Context(), data)
+	case path == "/api/service-archive":
+		result, err = svc.serviceArchive(data)
 	case path == "/api/logout":
 		a.dropSession(token)
 		rp := jsonReply(200, M{"ok": true})

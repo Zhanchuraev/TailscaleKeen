@@ -102,7 +102,9 @@ Tabs share the route and counter snapshot for 20 seconds while settings are unch
 
 For a NAS, camera or Home Assistant, go to **Network rules → Ports and services → LAN devices → Add rule**. Select the local device, app preset and permitted Tailscale peers. Save the rule disabled, use **Check**, then switch it on and confirm. [NAS and DNS example](docs/client-coverage.md#access-a-lan-device).
 
-Under **Network rules → Ports and services**, forward incoming HTTP, HTTPS or TCP to an application on the router. For example, choose **Router → Add rule**, select HTTP, listening port `18080`, path `/` and local target `8080`. Review the address before applying. For two applications with distinct names, use **Services** if your control server supports Tailscale Services. The panel reads existing SSH rules from the client. It leaves nginx and public internet access unchanged.
+Under **Network rules → Ports and services**, forward incoming HTTP, HTTPS or TCP to an application on the router. For example, choose **Router → Add rule**, select HTTP, listening port `18080`, path `/` and local target `8080`. Review the address before applying. For two applications with distinct names, use **Services** if your control server supports Tailscale Services. The panel reads existing SSH rules from the client. Public internet access stays unchanged.
+
+Use **Domains and nginx** for multiple HTTP apps behind one port. Choose the built-in proxy or an isolated Entware nginx process. The firmware web server stays unchanged. Use **Network catalog** to request entries from another authorized router and **Rule backups** to export, import and restore rules by section. All new sharing features default to off.
 
 [Walkthrough, nginx examples, diagnostics and client feature map](docs/client-coverage.md)
 

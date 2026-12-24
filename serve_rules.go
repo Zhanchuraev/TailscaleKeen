@@ -12,15 +12,16 @@ import (
 // handler data (file paths, response bodies, redirect URLs, query strings, etc.)
 // into the web API or job log.
 type serveRule struct {
-	Service  string `json:"service"`
-	Protocol string `json:"protocol"`
-	Port     int    `json:"port"`
-	Path     string `json:"path"`
-	Target   string `json:"target"`
-	Address  string `json:"address"`
-	Editable bool   `json:"editable"`
-	Public   bool   `json:"public"`
-	Reason   string `json:"reason"`
+	Service       string `json:"service"`
+	Protocol      string `json:"protocol"`
+	ProxyProtocol int    `json:"proxy_protocol,omitempty"`
+	Port          int    `json:"port"`
+	Path          string `json:"path"`
+	Target        string `json:"target"`
+	Address       string `json:"address"`
+	Editable      bool   `json:"editable"`
+	Public        bool   `json:"public"`
+	Reason        string `json:"reason"`
 }
 
 var (
@@ -45,7 +46,23 @@ const (
 	servePublic         = "Порт используется Funnel. Управление доступно только через Tailscale."
 	serveForeground     = "Временное правило действует до завершения команды в терминале."
 	serveDrainFirst     = "Перед удалением последнего правила приостановите объявление сервиса."
+	serveNoProxy        = "Установленный клиент Tailscale не поддерживает PROXY protocol."
+	serveBadProxy       = "Для TCP и TLS → TCP доступны только версии PROXY v1 и v2."
 )
+
+// Accept decoded JSON numbers and internal ints, never numeric strings or
+// fractional versions. Other handler versions must remain read-only.
+func serveProxyVersion(v any) (int, bool) {
+	switch v {
+	case 0, float64(0):
+		return 0, true
+	case 1, float64(1):
+		return 1, true
+	case 2, float64(2):
+		return 2, true
+	}
+	return 0, false
+}
 
 func servePort(raw string) int {
 	p, err := strconv.Atoi(raw)
@@ -125,7 +142,17 @@ func (r serveRule) args(remove bool) []string {
 	if remove {
 		return append(a, "off")
 	}
+	if r.ProxyProtocol != 0 {
+		a = append(a, "--proxy-protocol="+strconv.Itoa(r.ProxyProtocol))
+	}
 	return append(a, r.Target)
+}
+
+func (r serveRule) targetLabel() string {
+	if r.ProxyProtocol != 0 {
+		return r.Target + " · PROXY v" + strconv.Itoa(r.ProxyProtocol)
+	}
+	return r.Target
 }
 
 func parseServeRule(p M) (serveRule, error) {
@@ -143,6 +170,13 @@ func parseServeRule(p M) (serveRule, error) {
 			default:
 				return r, E(serveBadRequest)
 			}
+		case "proxy_protocol":
+			version, ok := serveProxyVersion(v)
+			tcp := gs(p, "protocol") == "tcp" || gs(p, "protocol") == "tls-terminated-tcp"
+			if !ok || !tcp || (op != "add" && op != "update") {
+				return r, E(serveBadProxy)
+			}
+			r.ProxyProtocol = version
 		default:
 			return r, E(serveBadRequest)
 		}

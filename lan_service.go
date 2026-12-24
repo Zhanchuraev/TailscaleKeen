@@ -56,7 +56,7 @@ func (s *Service) lanServicePort() int {
 }
 func lanServiceManagementPort(port, panel int) bool {
 	switch port {
-	case 22, 53, 222, 5252, 8092, 42587:
+	case 22, 53, 222, 5252, 8092, 42587, 42588, 42589:
 		return true
 	}
 	return port == panel
@@ -208,6 +208,9 @@ func (s *Service) applyLANService(record M) (any, error) {
 		return nil, e
 	}
 	path := s.lanServicePath(next.Realm)
+	if e = s.backupLANServices(old); e != nil {
+		return nil, e
+	}
 	if e = writeJSON(path, next); e != nil {
 		return nil, E("Не удалось сохранить правила устройств LAN.", 500)
 	}

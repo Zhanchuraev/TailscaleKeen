@@ -12,7 +12,7 @@ import (
 func TestServeCLIReadPlanApplyAndRecheck(t *testing.T) {
 	dir := t.TempDir()
 	client := filepath.Join(dir, "tailscale")
-	s := &Service{ts: &Tailscale{bin: client}}
+	s := &Service{ts: &Tailscale{bin: client}, state: dir}
 	script := `#!/bin/sh
 set -eu
 cd "$(dirname "$0")"

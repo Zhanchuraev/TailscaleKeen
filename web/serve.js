@@ -11,6 +11,9 @@ function serveView(){
  `<div class="serve-tabs" role="group" aria-label="${uiText('Порты и сервисы')}">
  <button data-serve-tab="router">${t('Роутер','Router')}</button><button data-serve-tab="services">${t('Сервисы','Services')}</button>
  <button data-serve-tab="lan">${t('Устройства LAN','LAN devices')}</button>
+ <button data-serve-tab="domains">${t('Домены и nginx','Domains and nginx')}</button>
+ <button data-serve-tab="catalog">${t('Каталог сети','Network catalog')}</button>
+ <button data-serve-tab="backups">${t('Копии правил','Rule backups')}</button>
  </div><section id="serve-content" aria-live="polite"></section>`;
 }
 function serveControl(action,id,label,shape,disabled=false){
@@ -33,17 +36,18 @@ function serveList(s){
   const svc=s.services.find(v=>v.service===r.service);
   const readonly=!r.editable||!s.supported;
   const paused=svc&&!svc.advertised;
-  const tls=['https','tls-terminated-tcp'].includes(r.protocol);
+  const unavailable=serveProtocolUnavailable(s,r.protocol);
+  const reserved=!named&&r.port>=42587&&r.port<=42589;
   const drainFirst=svc?.advertised&&items.filter(v=>v.service===r.service).length===1;
   const reason=r.reason?panelMessage(r.reason):drainFirst?t('Для удаления последнего правила приостановите сервис.','Pause the service before removing its last rule.'):
-   tls&&!s.https_supported?t('Сертификаты недоступны.','Certificates unavailable.'):'';
+   unavailable?t('Сертификаты недоступны.','Certificates unavailable.'):reserved?t('Порт зарезервирован панелью.','The panel reserves this port.'):'';
   const address=r.address||[r.service,r.port,r.path].filter(Boolean).join(' ');
   return `<tr><td><div class="serve-endpoint"><span>${E(address)}</span>${r.address?serveControl('copy',r.i,t('Копировать адрес','Copy address')+' '+address):''}</div>
    ${r.public?'<span class="status-badge warn">Funnel</span>':''}
    ${reason?`<small>${E(reason)}</small>`:''}</td>
-   <td>${E(serveProtocols[r.protocol]||r.protocol)} · ${E(r.port)}</td><td>${E(r.target||'—')}</td>
+   <td>${E(serveProtocols[r.protocol]||r.protocol)} · ${E(r.port)}${r.proxy_protocol?`<small>PROXY v${E(r.proxy_protocol)}</small>`:''}</td><td>${E(r.target||'—')}</td>
    <td><div class="serve-tools">${readonly?`<small>${t('Только чтение','Read only')}</small>`:
-    serveControl('edit',r.i,t('Изменить','Edit')+' '+address,'edit',paused||(named&&!s.tagged)||(tls&&!s.https_supported))+
+    serveControl('edit',r.i,t('Изменить','Edit')+' '+address,'edit',paused||(named&&!s.tagged)||unavailable||reserved)+
     serveControl('remove',r.i,t('Удалить','Delete')+' '+address,'remove',drainFirst)}</div></td></tr>`;
  }).join('');
  const hosts=named?s.services.map((v,i)=>`<div class="serve-host"><strong>${E(v.service)}</strong>
@@ -59,6 +63,9 @@ function serveList(s){
  <tbody>${rows||`<tr><td class="serve-empty" colspan="4">${named?t('Нет настроенных сервисов','No services configured'):t('Нет правил переадресации','No port forwarding rules')}</td></tr>`}</tbody></table></div>`;
 }
 
+function serveProtocolUnavailable(s,protocol){
+ return protocol==='https'&&!s.https_supported||protocol==='tls-terminated-tcp'&&!(s.tls_tcp_supported??s.https_supported);
+}
 function servePreset(presets){
  const t=serveText;
  return `<label>${t('Шаблон','Preset')}<select name="preset"><option value="">${t('Вручную','Custom')}</option>
@@ -84,6 +91,7 @@ function serveDraft(form,params,action='serve',canSubmit=()=>true){
 }
 function serveEditor(s,rule,close){
  const t=serveText, named=serveTab==='services', locked=rule?'disabled':'';
+ const limit=!rule&&Number.isInteger(s.range_limit)&&s.range_limit>1?s.range_limit:0;
  const presets=[['HTTP','http',80],['Home Assistant','http',8123],['Plex','http',32400],['MQTT','tcp',1883]];
  if(s.https_supported)presets.splice(1,0,['HTTPS','https',443]);
  const box=$('#serve-edit');
@@ -93,12 +101,17 @@ function serveEditor(s,rule,close){
  ${!named&&!rule?servePreset(presets):''}
  ${named?`<label>${t('Имя сервиса','Service name')}<input name="service" ${locked} required maxlength="67" placeholder="svc:web" autocapitalize="off" spellcheck="false" value="${E(rule?.service||'')}" list="serve-names"></label>
  <datalist id="serve-names">${s.services.filter(v=>v.advertised&&v.editable).map(v=>`<option value="${E(v.service)}"></option>`).join('')}</datalist>`:''}
- <label>${t('Протокол','Protocol')}<select name="protocol" ${locked}>${Object.entries(serveProtocols).map(([v,label])=>`<option value="${v}" ${rule?.protocol===v?'selected':''} ${(v==='https'||v==='tls-terminated-tcp')&&!s.https_supported?'disabled':''}>${label}</option>`).join('')}</select></label>
+ <label>${t('Протокол','Protocol')}<select name="protocol" ${locked}>${Object.entries(serveProtocols).map(([v,label])=>`<option value="${v}" ${rule?.protocol===v?'selected':''} ${serveProtocolUnavailable(s,v)?'disabled':''}>${label}</option>`).join('')}</select></label>
  <label>${t('Входной порт','Listening port')}<input name="port" type="number" inputmode="numeric" min="1" max="65535" required ${locked} value="${E(rule?.port||80)}"></label>
+ ${limit?`<label>${t('Конец диапазона','Last port')}<input name="port_end" type="number" inputmode="numeric" min="2" max="65535" placeholder="${t('Необязательно','Optional')}" aria-describedby="serve-range-help"></label>`:''}
  <label>${t('Путь','Path')}<input name="path" maxlength="256" spellcheck="false" ${locked} value="${E(rule?.path||'/')}"></label>
+ ${s.proxy_protocol_supported?`<label hidden>PROXY protocol<select name="proxy_protocol" aria-describedby="serve-proxy-help">
+ <option value="0">${t('Выключен','Off')}</option><option value="1" ${rule?.proxy_protocol===1?'selected':''}>v1</option><option value="2" ${rule?.proxy_protocol===2?'selected':''}>v2</option></select></label>`:''}
  <label class="serve-target">${t('Локальный адрес','Local target')}<input name="target" required maxlength="320" spellcheck="false" autocapitalize="off" placeholder="8080" value="${E(rule?.target||'')}"></label>
  </div>
  <p class="muted small">${t('Введите порт приложения или локальный адрес, например 127.0.0.1:8080. Доступ получают устройства, которым это разрешено политикой сети.','Enter an application port or loopback address, such as 127.0.0.1:8080. Access is subject to tailnet policy.')}</p>
+ ${limit?`<p class="muted small" id="serve-range-help">${t(`Для диапазона укажите последний входной порт. Панель создаст до ${limit} правил подряд, начиная с указанного локального порта.`,`For a range, enter the last listening port. The panel creates up to ${limit} rules using consecutive local ports starting at the target port.`)}</p>`:''}
+ <p class="muted small" id="serve-proxy-help" hidden>${s.proxy_protocol_supported?t('PROXY передаёт приложению исходный IP и порт клиента. Включайте только при поддержке выбранной версии приложением.','PROXY sends the original client IP and port to the application. Enable it only if the application supports the selected version.'):t('Установленный клиент Tailscale не поддерживает PROXY protocol.','The installed Tailscale client does not support the PROXY protocol.')}</p>
  ${!s.https_supported?`<p class="muted small">${t('Для HTTPS и TLS → TCP нужны сертификаты Tailscale.','HTTPS and TLS → TCP require Tailscale certificates.')}</p>`:''}
  <div class="serve-preview"><output></output></div>
  <div class="actions"><button type="submit" class="primary">${t('Проверить','Review')}</button><button type="button" data-serve="cancel">${t('Отмена','Cancel')}</button></div>
@@ -107,17 +120,35 @@ function serveEditor(s,rule,close){
  decorateFields(form);
  function params(){
   const raw=f.service?.value.trim()||'',protocol=f.protocol.value;
-  return {operation:rule?'update':'add',revision:s.revision,service:raw&&!raw.startsWith('svc:')?'svc:'+raw:raw,protocol,
+  const p={operation:rule?'update':'add',revision:s.revision,service:raw&&!raw.startsWith('svc:')?'svc:'+raw:raw,protocol,
    port:Number(f.port.value),path:protocol.startsWith('http')?f.path.value.trim()||'/':'',target:f.target.value.trim()};
+  if(f.port_end?.value)p.port_end=Number(f.port_end.value);
+  if(!protocol.startsWith('http')&&f.proxy_protocol&&(f.proxy_protocol.value!=='0'||rule?.proxy_protocol))p.proxy_protocol=Number(f.proxy_protocol.value);
+  return p;
  }
  serveDraft(form,params);
  function preview(){
   const p=params(),web=p.protocol.startsWith('http');
   f.path.closest('label').hidden=!web;
+  if(f.proxy_protocol)f.proxy_protocol.closest('label').hidden=web;
+  $('#serve-proxy-help',form).hidden=web;
   const host=named?(p.service||'svc:web').slice(4)+'.'+s.magic_dns_suffix:s.dns_name;
-  const port=(p.protocol==='http'&&p.port===80)||(p.protocol==='https'&&p.port===443)?'':':'+(p.port||'…');
-  const target=/^\d+$/.test(p.target)?'127.0.0.1:'+p.target:p.target;
-  $('output',form).textContent=(web?p.protocol+'://':'')+host+port+p.path+' → '+(target||'…');
+  const end=p.port_end??p.port,span=end-p.port;
+  const reserved=!named&&p.port<=42589&&end>=42587;
+  const invalid=p.port_end!==undefined&&(!Number.isInteger(span)||span<1||span>=limit||end>65535);
+  const port=span===0&&((p.protocol==='http'&&p.port===80)||(p.protocol==='https'&&p.port===443))?'':':'+(p.port||'…')+(span?'–'+end:'');
+  let target=/^\d+$/.test(p.target)?'127.0.0.1:'+p.target:p.target;
+  const parts=target.match(/^((?:(?:http|https|tcp):\/\/)?(?:127\.0\.0\.1|localhost|\[::1\]):)([1-9]\d{0,4})(\/.*)?$/);
+  const badTarget=span>0&&p.target&&(!parts||Number(parts[2])+span>65535);
+  const rangeError=invalid?t(`Укажите от 2 до ${limit} последовательных портов.`,`Enter 2 to ${limit} consecutive ports.`):'';
+  const portError=reserved?t('Порты 42587–42589 зарезервированы панелью.','The panel reserves ports 42587–42589.'):'';
+  const targetError=badTarget?t('Проверьте локальный адрес и диапазон портов от 1 до 65535.','Check the local address and port range from 1 to 65535.'):'';
+  f.port_end?.setCustomValidity(rangeError);
+  f.port.setCustomValidity(portError);
+  f.target.setCustomValidity(targetError);
+  if(span>0&&parts)target=parts[1]+parts[2]+'–'+(Number(parts[2])+span)+(parts[3]||'');
+  const proxy=p.proxy_protocol?' · PROXY v'+p.proxy_protocol:'';
+  $('output',form).textContent=rangeError||portError||targetError||((web?p.protocol+'://':'')+host+port+p.path+' → '+(target||'…')+proxy);
  }
  form.oninput=e=>{
   if(f.preset&&e.target!==f.preset)f.preset.value='';
@@ -128,11 +159,14 @@ function serveEditor(s,rule,close){
   if(!preset)return;
   const [,protocol,port]=preset;
   f.protocol.value=protocol;
+  if(f.port_end)f.port_end.value='';
+  if(f.proxy_protocol)f.proxy_protocol.value='0';
   f.port.value=port;
   f.target.value=protocol==='https'?'https://127.0.0.1:443':port;
   preview();
  };
  f.protocol.onchange=()=>{
+  if(f.proxy_protocol&&f.protocol.value.startsWith('http'))f.proxy_protocol.value='0';
   if(f.port.value==='80'&&f.protocol.value==='https')f.port.value='443';
   else if(f.port.value==='443'&&f.protocol.value==='http')f.port.value='80';
   preview();
@@ -254,7 +288,7 @@ function lanServiceEditor(s,rule,close){
   const host=p.domain||s.dns_name||s.ip||'…';
   $('output',form).textContent=(web?p.protocol+'://':'')+host+':'+(p.port||'…')+' → '+(p.ip||'…')+':'+(p.target_port||'…');
   $('[data-tls]',form).hidden=p.protocol!=='https';
-  const reserved=[22,53,222,8092,42587,5252,Number(data.config?.port)].includes(p.port);
+  const reserved=[22,53,222,8092,42587,42588,42589,5252,Number(data.config?.port)].includes(p.port);
   f.port.setCustomValidity(reserved?t('Этот порт зарезервирован. Выберите другой.','This port is reserved. Choose another port.'):'');
   f.name.setCustomValidity(!p.name?t('Введите название правила.','Enter a rule name.'):'');
   const valid=!f.domain.value.trim()||(/\.[a-z0-9-]*[a-z][a-z0-9-]*$/.test(p.domain)&&p.domain.split('.').every(part=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)));
@@ -293,6 +327,7 @@ async function bindServe(){
  if(!root)return;
  const tabs=$$('[data-serve-tab]');
  let state,request=0;
+ const modules={catalog:()=>serviceCatalog,domains:()=>serviceDomains,backups:()=>serviceBackups};
  function close(){
   settingsEditors.delete('serve');
   $('#serve-edit',root)?.replaceChildren();
@@ -304,15 +339,20 @@ async function bindServe(){
  }
  function select(){
   tabs.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.serveTab===serveTab)));
-  if(state)root.innerHTML=serveTab==='lan'?lanServiceList(state):serveList(state);
+  if(!state)return;
+  const extra=modules[serveTab]?.();
+  if(extra){
+   root.innerHTML=extra.render(state);
+   extra.bind(root,state,load,close);
+  }else root.innerHTML=serveTab==='lan'?lanServiceList(state):serveList(state);
  }
  async function load(){
   const id=++request,lan=serveTab==='lan';
   state=null;
   select();
-  root.textContent=lan?t('Чтение устройств LAN…','Reading LAN devices…'):t('Чтение правил Tailscale…','Reading Tailscale rules…');
+  root.textContent=lan?t('Чтение устройств LAN…','Reading LAN devices…'):t('Загрузка…','Loading…');
   try{
-   const next=await api(lan?'/api/lan-services':'/api/serve');
+   const next=await api(modules[serveTab]?'/api/service-'+serveTab:lan?'/api/lan-services':'/api/serve');
    if(!root.isConnected||id!==request)return;
    if(lan){
     next.clients=(next.clients||[]).filter(c=>c.mac&&c.ip);
@@ -330,7 +370,7 @@ async function bindServe(){
   if(serveTab===b.dataset.serveTab||!discard())return;
   const previous=serveTab;
   serveTab=b.dataset.serveTab;
-  if(serveTab==='lan'||previous==='lan')void load();
+  if(serveTab==='lan'||previous==='lan'||modules[serveTab]||modules[previous]||!state)void load();
   else select();
  });
  root.onclick=e=>{

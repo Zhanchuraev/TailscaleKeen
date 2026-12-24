@@ -68,9 +68,32 @@ Serve accepts a port number or a target on `127.0.0.1`, `localhost` or `[::1]` w
 3. In the admin console open **Services**, select each Service and choose **Service hosts → Approve** for the router unless automatic approval is already configured. Check all ports in the Service definition. Saving the router rule alone does not confirm approval.
 4. Open both full names from a second device. Linux clients before Tailscale 1.94 may need route acceptance enabled to discover Services. Clients on 1.94 and later can use Services independently of that setting.
 
-**If nginx already serves both names on one port**, both rules can point to the same address, such as `http://127.0.0.1:8080`. Set each site's `server_name` in nginx to the corresponding full Tailscale DNS name. [nginx selects a site using the Host header](https://nginx.org/en/docs/http/request_processing.html). Reject unexpected names in the default virtual server. The panel leaves nginx configuration and external domain registration to you. If the applications already listen on separate ports, the example in the table works without nginx.
+**If nginx already serves both names on one port**, both rules can point to the same address, such as `http://127.0.0.1:8080`. Set each site's `server_name` in nginx to the corresponding full Tailscale DNS name. [nginx selects a site using the Host header](https://nginx.org/en/docs/http/request_processing.html). Reject unexpected names in the default virtual server. The panel preserves existing nginx configurations. Register your own domain separately. If the applications already listen on separate ports, the example in the table works without nginx.
 
 **For Headscale**, check the [features of your installed version](https://headscale.net/stable/about/features/). The presence of a client command alone does not establish support for Service virtual IPs or certificate issuance by the controller. Start with a router HTTP rule if supported by your client. For custom names you can also use [Headscale DNS records](https://headscale.net/stable/ref/dns/) pointing to the router's Tailscale address and forward TCP to local nginx. Configure DNS, virtual hosts and certificates separately for that setup.
+
+## Custom names in Domains and nginx
+
+1. Point internal DNS names such as `wiki.example.org` and `photos.example.org` at the router's Tailscale IP. Use a domain you control.
+2. Choose the built-in engine or an installed Entware nginx in **Domains and nginx**. Add exact names and loopback HTTP application ports, for example 8080 and 8081. Enable the entries and confirm.
+3. In **Router**, add a **TCP** rule from port 80 to `tcp://127.0.0.1:18081` if 18081 is your local proxy port. Leave PROXY off. Check port availability and network permissions first. If using another listening port, include it in the browser URL.
+4. From another device, test `http://wiki.example.org/` and `http://photos.example.org/`. The proxy matches the exact Host header. It does not provision DNS, certificates or WebSocket support. Enforce access at the Tailscale port and in each app. A host name alone is not an access control.
+
+The nginx engine validates and starts a separate Entware process with a private Unix socket. It leaves the firmware web server and existing nginx files intact.
+
+## Port ranges and PROXY
+
+Enter a start and end port for a new router or service rule. For example, 9000–9003 with local base 8000 maps to 8000–8003. Add two to eight ports at once and edit individually afterwards. If configuration changes externally mid-operation, check actual rules before retrying. Enable PROXY v1 or v2 only for TCP or TLS → TCP when the backend expects the header.
+
+## Network catalog
+
+Allow a specific second router to view the first router's catalog. On the second router, open **Network catalog**, pick the source and request entries. Both routers need compatible panels and TCP 42589 over Tailscale. Headscale also works when peer identity is available. There is no network scan. Entries include root web and TCP Serve rules, approved advertised services and active LAN shares granted to the requesting device. Listing grants no connection rights. A browser follows links from the user's device, which needs its own access.
+
+## Rule backups
+
+Use **Rule backups** to download JSON or save a router copy. The panel automatically retains the last five non-empty states per section and profile before edits. Consecutive duplicates are merged. Files can contain private addresses, names and IDs. Keep them private.
+
+Load a saved copy or upload JSON up to 768 KiB. Review and apply Serve and Services rules individually. Define services and obtain any required approvals separately. New and changed LAN and domain entries are restored disabled. Existing domain rules retain their engine and port on merge. LAN restoration requires the original profile and known peers. Unrelated entries stay in place. Funnel, catalog permissions and unsupported handlers are excluded.
 
 ## Editing and troubleshooting
 

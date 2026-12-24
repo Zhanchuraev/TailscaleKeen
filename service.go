@@ -35,21 +35,24 @@ type Service struct {
 	plansMu     sync.Mutex
 	plans       map[string]*Plan
 
-	auditMu        sync.Mutex
-	audit          string
-	panelReleases  releaseCache
-	clientReleases releaseCache
-	publicDNS      publicationDNS
-	sharing        listSharing
-	lanRelay       lanServiceRelay
-	lanInventory   lanServiceInventory
-	lanServiceMu   sync.Mutex
-	lanChecks      chan struct{}
-	monitor        networkMonitor
-	exit           exitMonitor
-	healthMu       sync.Mutex
-	health         M
-	healthAt       time.Time
+	auditMu         sync.Mutex
+	audit           string
+	panelReleases   releaseCache
+	clientReleases  releaseCache
+	publicDNS       publicationDNS
+	sharing         listSharing
+	lanRelay        lanServiceRelay
+	domains         serviceDomains
+	catalog         serviceCatalog
+	serviceBackupMu sync.Mutex
+	lanInventory    lanServiceInventory
+	lanServiceMu    sync.Mutex
+	lanChecks       chan struct{}
+	monitor         networkMonitor
+	exit            exitMonitor
+	healthMu        sync.Mutex
+	health          M
+	healthAt        time.Time
 }
 
 func NewService(state string) *Service {

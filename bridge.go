@@ -18,10 +18,13 @@ var actionLabels = map[string]string{
 	"wake":          "Пробуждение по сети",
 	"routing":       "Маршруты площадки",
 	"login_profile": "Вход в профиль", "switch_profile": "Смена профиля", "add_profile": "Добавление профиля", "remember_profile": "Сохранение настроек профиля",
-	"serve":            "Порты и сервисы",
-	"lan-service":      "Сервис устройства LAN",
-	"restore_official": "Возврат официального клиента",
-	"settings":         "Настройки клиента", "restore": "Восстановление копии", "egress": "Выход для клиентов Exit node",
+	"serve":              "Порты и сервисы",
+	"lan-service":        "Сервис устройства LAN",
+	"service-domains":    "Домены и nginx",
+	"service-catalog":    "Каталог сети",
+	"service-lan-import": "Импорт сервисов LAN",
+	"restore_official":   "Возврат официального клиента",
+	"settings":           "Настройки клиента", "restore": "Восстановление копии", "egress": "Выход для клиентов Exit node",
 	"lan_access": "Доступ локальных устройств", "native_create": "Подключение Keenetic", "connect": "Подключение к сети",
 	"disconnect": "Отключение клиента", "resume": "Возобновление", "restart": "Перезапуск", "logout": "Выход из сети",
 	"update_client": "Обновление клиента", "update_panel": "Обновление TailscaleKeen",
@@ -198,6 +201,18 @@ func (s *Service) plan(fields M) (M, error) {
 			}
 		case "lan-service":
 			if err = s.planLANService(params, snap, record, preview); err != nil {
+				return nil, err
+			}
+		case "service-domains":
+			if err = s.planServiceDomains(params, snap, record, preview); err != nil {
+				return nil, err
+			}
+		case "service-catalog":
+			if err = s.planServiceCatalog(params, snap, record, preview); err != nil {
+				return nil, err
+			}
+		case "service-lan-import":
+			if err = s.planServiceImport(params, snap, preview); err != nil {
 				return nil, err
 			}
 		case "update_awg":
@@ -452,6 +467,8 @@ func (s *Service) executePlan(r M, log func(string)) (any, error) {
 	switch action {
 	case "connect", "switch_profile", "add_profile", "login_profile", "disconnect", "logout", "restart":
 		defer s.pauseLANServices()()
+		defer s.pauseServiceDomains()()
+		defer s.pauseServiceCatalog()()
 	}
 	switch action {
 	case hookFix, hookRestore:
@@ -474,6 +491,12 @@ func (s *Service) executePlan(r M, log func(string)) (any, error) {
 		return s.applyServe(r, log)
 	case "lan-service":
 		return s.applyLANService(r)
+	case "service-domains":
+		return s.applyServiceDomains(r)
+	case "service-catalog":
+		return s.applyServiceCatalog(r)
+	case "service-lan-import":
+		return s.applyServiceImport(r)
 	case "restore_official":
 		return installClientPair(s, false, false, r)
 	case "update_awg", "install_awg":

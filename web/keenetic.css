@@ -617,7 +617,7 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 .page-overview .surface h2{margin-bottom:16px}
 .page-overview .section-heading h2{margin:0}
 .page-serve .page-intro{margin-bottom:20px}
-.serve-tabs{display:flex;align-items:end;border-bottom:1px solid var(--line);margin:0 0 24px}
+.serve-tabs{display:flex;align-items:end;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:0 0 24px}
 .serve-tabs button{font-weight:400;font-size:16px;min-height:42px;border:0;border-bottom:2px solid transparent;border-radius:0;margin-bottom:-1px;padding:8px 14px;background:none;color:var(--muted)}
 .serve-tabs button[aria-pressed=true]{border-bottom-color:var(--blue);color:var(--text)}
 .serve-tabs button:hover{color:var(--link)}

@@ -115,6 +115,9 @@ func main() {
 	go svc.watchLists(exitCtx)
 	lanDone := make(chan struct{})
 	go func() { defer close(lanDone); svc.watchLANServices(exitCtx) }()
+	domainsDone, catalogDone := make(chan struct{}), make(chan struct{})
+	go func() { defer close(domainsDone); svc.watchServiceDomains(exitCtx) }()
+	go func() { defer close(catalogDone); svc.watchServiceCatalog(exitCtx) }()
 	go svc.watchListDNS(exitCtx)
 	exitDone := make(chan struct{})
 	go func() { defer close(exitDone); svc.watchExit(exitCtx) }()
@@ -143,4 +146,6 @@ func main() {
 	<-exitDone
 	<-publicDone
 	<-lanDone
+	<-domainsDone
+	<-catalogDone
 }

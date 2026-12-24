@@ -17,10 +17,16 @@ type servePortID struct {
 type serveState struct {
 	revision, dns, suffix          string
 	enabled, services, tagged, tls bool
-	rules                          []serveRule
-	vips                           map[string]M
-	locked                         map[servePortID]string
-	warnings                       []string
+	proxyProtocol, tlsTCP, https   bool
+	// These stay in memory only. Range operations compare the entire native
+	// configuration and service advertisements after each individual write.
+	config     M
+	identity   string
+	advertised []string
+	rules      []serveRule
+	vips       map[string]M
+	locked     map[servePortID]string
+	warnings   []string
 }
 
 func (st *serveState) host(svc string) string {
@@ -143,6 +149,18 @@ func (st *serveState) scanScope(c M, service string, foreground bool) {
 					rule.Reason = serveReadOnly
 				}
 			}
+			if raw, exists := t["ProxyProtocol"]; exists {
+				fields++
+				version, ok := serveProxyVersion(raw)
+				if !ok || version == 0 {
+					rule.Reason = serveReadOnly
+				} else {
+					rule.ProxyProtocol = version
+					if !st.proxyProtocol {
+						rule.Reason = serveNoProxy
+					}
+				}
+			}
 			rule.Target = serveTarget(gs(t, "TCPForward"), false)
 			if rule.Target == "" || len(t) != fields || len(webs[port]) != 0 {
 				rule.Reason = serveReadOnly
@@ -157,12 +175,17 @@ func parseServeState(config, snap M, help string) *serveState {
 	self, prefs := gm(snap, "self"), gm(snap, "prefs")
 	dns := serveName(gs(self, "DNSName"))
 	suffix := serveName(gs(gm(snap, "tailnet"), "MagicDNSSuffix"))
-	supported := strings.Contains(help, "--bg") && strings.Contains(help, "--set-path") && strings.Contains(help, "--http ") && strings.Contains(help, "--tcp")
+	// Boolean flags in tailscale help use the form "--bg, --bg=false".
+	flags := strings.Fields(strings.ReplaceAll(help, ",", " "))
+	supported := contains(flags, "--bg") && contains(flags, "--set-path") && contains(flags, "--http") && contains(flags, "--tcp")
 	st := &serveState{
 		dns: dns, suffix: suffix,
-		rules: []serveRule{}, warnings: []string{},
+		proxyProtocol: contains(flags, "--proxy-protocol"),
+		tlsTCP:        contains(flags, "--tls-terminated-tcp"),
+		https:         contains(flags, "--https"),
+		rules:         []serveRule{}, warnings: []string{},
 		enabled:  supported && dns != "" && gs(snap, "backend_state") == "Running" && idOf(self) != "",
-		services: strings.Contains(help, "--service") && strings.Contains(help, "advertise") && strings.Contains(help, "drain") && suffix != "",
+		services: contains(flags, "--service") && contains(flags, "advertise") && contains(flags, "drain") && suffix != "",
 		tagged:   len(strList(self["Tags"])) > 0,
 		tls:      len(strList(snap["cert_domains"])) > 0,
 		locked:   map[servePortID]string{}, vips: map[string]M{},
@@ -174,11 +197,14 @@ func parseServeState(config, snap M, help string) *serveState {
 		st.warn("Входящие подключения заблокированы настройкой Shields Up.")
 	}
 	advertised := strList(prefs["AdvertiseServices"])
-	st.revision = policyRevision(M{
-		"config": config, "id": idOf(self), "dns": dns, "suffix": suffix,
-		"tags": self["Tags"], "tls": st.tls, "services": advertised,
+	st.identity = policyRevision(M{
+		"id": idOf(self), "dns": dns, "suffix": suffix,
+		"tags": self["Tags"], "tls": st.tls, "services": st.services, "proxy": st.proxyProtocol,
+		"https": st.https, "tls_tcp": st.tlsTCP, "enabled": st.enabled,
 		"version": snap["version"], "control": prefs["ControlURL"],
 	})
+	st.config, st.advertised = config, advertised
+	st.revision = st.configRevision(config, advertised)
 	serviceMap := gm(config, "Services")
 	for _, name := range sortedKeys(serviceMap) {
 		if !serveServiceRE.MatchString(name) {
@@ -222,6 +248,9 @@ func parseServeState(config, snap M, help string) *serveState {
 	}
 	for i := range st.rules {
 		rule := &st.rules[i]
+		if (rule.Protocol == "https" && !st.https) || (rule.Protocol == "tls-terminated-tcp" && !st.tlsTCP) {
+			rule.Reason = serveReadOnly
+		}
 		lock := st.locked[servePortID{rule.Service, rule.Port}]
 		if lock != "" {
 			rule.Reason = lock
@@ -252,7 +281,8 @@ func (st *serveState) view() M {
 	}
 	sort.Slice(services, func(i, j int) bool { return gs(services[i], "service") < gs(services[j], "service") })
 	return M{"revision": st.revision, "dns_name": st.dns, "magic_dns_suffix": st.suffix,
-		"supported": st.enabled, "services_supported": st.services, "tagged": st.tagged, "https_supported": st.tls,
+		"supported": st.enabled, "services_supported": st.services, "tagged": st.tagged, "https_supported": st.tls && st.https,
+		"tls_tcp_supported": st.tls && st.tlsTCP, "proxy_protocol_supported": st.proxyProtocol, "range_limit": serveRangeLimit,
 		"rules": st.rules, "services": services, "warnings": st.warnings}
 }
 
