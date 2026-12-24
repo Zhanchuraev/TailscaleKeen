@@ -19,6 +19,7 @@ var actionLabels = map[string]string{
 	"routing":       "Маршруты площадки",
 	"login_profile": "Вход в профиль", "switch_profile": "Смена профиля", "add_profile": "Добавление профиля", "remember_profile": "Сохранение настроек профиля",
 	"serve":            "Порты и сервисы",
+	"lan-service":      "Сервис устройства LAN",
 	"restore_official": "Возврат официального клиента",
 	"settings":         "Настройки клиента", "restore": "Восстановление копии", "egress": "Выход для клиентов Exit node",
 	"lan_access": "Доступ локальных устройств", "native_create": "Подключение Keenetic", "connect": "Подключение к сети",
@@ -193,6 +194,10 @@ func (s *Service) plan(fields M) (M, error) {
 			}
 		case "serve":
 			if err = s.planServe(params, snap, record, preview); err != nil {
+				return nil, err
+			}
+		case "lan-service":
+			if err = s.planLANService(params, snap, record, preview); err != nil {
 				return nil, err
 			}
 		case "update_awg":
@@ -442,6 +447,12 @@ func (s *Service) executePlan(r M, log func(string)) (any, error) {
 	p := gm(r, "params")
 	action := gs(r, "action")
 	log(actionLabels[action])
+	// A replacement network can reuse the same address. Retire the old
+	// listeners and existing streams before changing the local identity.
+	switch action {
+	case "connect", "switch_profile", "add_profile", "login_profile", "disconnect", "logout", "restart":
+		defer s.pauseLANServices()()
+	}
 	switch action {
 	case hookFix, hookRestore:
 		return s.hooks.apply(action, p)
@@ -461,6 +472,8 @@ func (s *Service) executePlan(r M, log func(string)) (any, error) {
 		return s.wake().apply(p)
 	case "serve":
 		return s.applyServe(r, log)
+	case "lan-service":
+		return s.applyLANService(r)
 	case "restore_official":
 		return installClientPair(s, false, false, r)
 	case "update_awg", "install_awg":

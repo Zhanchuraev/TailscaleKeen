@@ -129,6 +129,9 @@ func (s *Service) planServe(p, snap, record, preview M) error {
 		return err
 	}
 	record["serve_revision"] = st.revision
+	if err = s.checkServeAgainstLAN(snap, c); err != nil {
+		return err
+	}
 	preview["commands"] = [][]string{append([]string{"tailscale"}, c.args...)}
 	preview["message"] = c.message
 	preview["changes"] = []M{{"name": c.name, "before": c.before, "after": c.after}}
@@ -174,6 +177,9 @@ func (s *Service) applyServe(record M, log func(string)) (any, error) {
 	}
 	c, err := st.change(gm(record, "params"))
 	if err != nil {
+		return nil, err
+	}
+	if err = s.checkServeAgainstLAN(snap, c); err != nil {
 		return nil, err
 	}
 	log("Применяем правило Serve")

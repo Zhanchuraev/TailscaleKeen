@@ -517,6 +517,8 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.readOperation("awg", nil)
 	case path == "/api/serve":
 		data, err = svc.readOperation("serve", nil)
+	case path == "/api/lan-services":
+		data, err = svc.lanServiceView()
 	case path == "/api/update-notices":
 		data = svc.updateNotices(query.Get("fresh") == "1")
 	case path == "/api/monitor":
@@ -653,6 +655,8 @@ func (a *App) doPost(r *http.Request) reply {
 		result, err = svc.setListReaders(data)
 	case path == "/api/peer-lists":
 		result, err = svc.fetchListView(r.Context(), data)
+	case path == "/api/lan-service-check":
+		result, err = svc.checkLANService(r.Context(), data)
 	case path == "/api/logout":
 		a.dropSession(token)
 		rp := jsonReply(200, M{"ok": true})

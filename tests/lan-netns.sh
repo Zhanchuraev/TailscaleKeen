@@ -154,4 +154,31 @@ device_mode all
 probe home 198.51.100.38
 foreign_state > /run/tailscalekeen-test/neighbours.actual
 cmp /run/tailscalekeen-test/neighbours.expected /run/tailscalekeen-test/neighbours.actual
+
+# Independent service test. Keep the fixture's old ARP bindings intact by
+# giving the home namespace a separate LAN adapter with a private address.
+ip link add br2 type bridge
+ip addr add 192.168.10.1/26 dev br2
+ip link set br2 up
+ip link add port-service type veth peer name eth1 netns home
+ip link set port-service master br2
+ip link set port-service up
+ip -n home link set eth1 address 02:11:22:33:44:55
+ip -n home addr add 192.168.10.8/26 dev eth1
+ip -n home link set eth1 up
+ip addr add 100.64.0.1/24 dev opkgtun0
+ip -n remote addr add 100.64.0.9/24 dev eth0
+ip -n remote addr add 100.64.0.10/24 dev eth0
+ip route add throw 192.168.10.0/26 table 52
+ip route add throw 100.64.0.0/24 table 52
+ip netns exec home env TSK_PACKET_NAMESPACE=1 TSK_RELAY_ROLE=device "$TSK_PACKET_TEST" -test.run '^TestLANRelayPacketNamespace$' &
+device=$!
+ready=/run/tailscalekeen-test/relay.ready
+for i in $(seq 1 50); do
+    if [ -e "$ready" ]; then break; fi
+    sleep 0.1
+done
+test -e "$ready"
+TSK_PACKET_NAMESPACE=1 TSK_RELAY_ROLE=router "$TSK_PACKET_TEST" -test.run '^TestLANRelayPacketNamespace$'
+wait "$device"
 ROUTER

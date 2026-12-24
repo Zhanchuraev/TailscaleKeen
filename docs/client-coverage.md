@@ -6,6 +6,7 @@ To share an application on the router with people in your Tailscale network, ope
 
 | Goal | Where to configure it | Example address for a client |
 | --- | --- | --- |
+| Access a LAN device from selected peers | **LAN devices** · one port per rule | `https://nas.example.org:9443/` |
 | Reach an app by router name and port | **Router** · Tailscale Serve | `http://router:18080/` |
 | Reach several apps on one port | **Router** · different paths | `http://router:18080/photos/`, `http://router:18080/music/` |
 | Give each app its own name and virtual IP | **Services** · Tailscale Services | `http://photos.<tailnet>.ts.net/`, `http://music.<tailnet>.ts.net/` |
@@ -14,6 +15,18 @@ To share an application on the router with people in your Tailscale network, ope
 Replace `router` and `<tailnet>` with names from your network. Use the address shown in the rule and test it from a **second** device connected to the same tailnet. The network policy must allow the recipient to connect. If an app trusts all requests from the router, check its own authentication settings before sharing it.
 
 Run `tailscalekeen serve-status` over SSH for a read-only JSON view of the same rules and client capabilities.
+
+## Access a LAN device
+
+1. Open **Ports and services → LAN devices → Add rule**. Only connected clients with an unambiguous IPv4, MAC and local segment are offered. Reserve the NAS address in Keenetic if it changes frequently.
+2. Select the NAS and **Synology DSM · HTTPS**. Keep device port `5001` and choose a free Tailscale port such as `9443`. Name the rule and select the permitted peers. A temporarily offline laptop can be included.
+3. Leave the domain empty or create an A record for `nas.example.org` pointing to the **router's Tailscale IPv4** in your network DNS. The NAS must accept this host name and present a matching certificate. The panel passes TLS through unchanged and does not issue certificates or rewrite HTTP headers.
+4. Save the rule disabled. **Check** connects to the device from the router without sending application data, reports listener status and checks the custom A record. Clients may see different DNS answers.
+5. Enable and confirm the rule, then open the copied address from an allowed peer. Verify app login and denial for a different peer. Network ACLs and router inbound settings must allow the port. The app sees the router as its source, so keep app authentication enabled.
+
+The panel must be running. Use a separate port for each service. The relay supports private IPv4 targets, 64 rules per profile, 64 peers per rule and 32 concurrent connections overall. Select TCP media transport for RTSP. WAN ports are unchanged. Existing LAN and subnet route access remains independent.
+
+If the IP or MAC changes, reselect the device. If a port conflicts with Serve, Funnel or another application, choose another listening port. Run `tailscalekeen lan-services-status` to count eligible devices, peers and saved rules without printing addresses. Check listener status in the panel.
 
 ## Share your first port with Serve
 
@@ -36,7 +49,7 @@ This sets the [Serve `--http` flag](https://tailscale.com/docs/reference/tailsca
 
 For HTTPS and TLS termination, check MagicDNS and [certificate provisioning](https://tailscale.com/docs/how-to/set-up-https-certificates). Use the fully qualified DNS name. It may appear in public certificate transparency logs. The network policy still controls access to the application.
 
-The panel accepts a port number or a target on `127.0.0.1`, `localhost` or `[::1]` with an explicit port. For an app running on another LAN device, configure a dedicated local proxy on the router first. Leave the path out for TCP. This editor does not forward UDP.
+Serve accepts a port number or a target on `127.0.0.1`, `localhost` or `[::1]` with an explicit port. For an app running on another LAN device, use the **LAN devices** tab. Leave the path out for TCP. This editor does not forward UDP.
 
 ## Two names, two applications and nginx
 

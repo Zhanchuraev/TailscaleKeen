@@ -1035,3 +1035,41 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
   select:not([multiple],[size]) option:disabled{color:var(--muted);opacity:.65;cursor:not-allowed}
  }
 }
+
+/* Access to applications on LAN devices */
+@media(max-width:480px){
+ .page-serve .serve-tabs button{font-size:14px;padding-inline:7px;min-width:0;white-space:normal}
+}
+.lan-service-table th:nth-child(4){width:160px}
+.lan-service-table th:last-child{width:190px}
+.lan-service-table td .check-row{padding:4px 0;gap:8px}
+.lan-service-table .check-row .status-badge{flex:0 1 auto}
+.lan-service-table details{margin:0;font:inherit;color:inherit}
+.lan-service-table summary{color:var(--link)}
+.lan-service-table [data-check-result]:not(:empty){margin-top:4px;color:var(--text)}
+.lan-service-table td .lan-peers-caption{display:none}
+.lan-check-hint{margin:12px 0 0}
+.lan-service-form .serve-fields{grid-template-columns:repeat(4,minmax(0,1fr));align-items:center}
+.lan-service-form fieldset{margin:20px 0 0;padding:0;min-width:0;border:0}
+.lan-service-form legend{padding:0;font-weight:500}
+.lan-service-form .outlined-field:has(input[type=search]){margin-bottom:8px}
+.lan-service-peers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));column-gap:20px;max-height:232px;overflow:auto;padding:4px}
+.lan-service-peers .check-row{gap:10px;padding:8px 0;overflow-wrap:anywhere}
+.lan-service-peers .check-row small{margin:0}
+.lan-service-peers input[type=checkbox]{appearance:auto;width:17px;height:17px;accent-color:var(--blue)}
+.lan-service-peers input[type=checkbox]::after{display:none}
+.lan-service-peers input[type=checkbox]:focus-visible{outline-offset:2px}
+@container serve (max-width:920px){
+ .lan-service-table,.lan-service-table tbody,.lan-service-table tr,.lan-service-table td{display:block;width:100%}
+ .lan-service-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .lan-service-table tr{border-bottom:1px solid var(--line);padding:10px 0}
+ .lan-service-table tbody tr td,.lan-service-table tr td:first-child,.lan-service-table tr td:last-child{padding:2px 0;border:none;text-align:left}
+ .lan-service-table td .lan-peers-caption{display:block}
+ .lan-service-table .serve-tools{justify-content:flex-start;gap:14px}
+}
+@container serve (max-width:720px){
+ .lan-service-form .serve-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container serve (max-width:405px){
+ .lan-service-form .serve-fields{grid-template-columns:minmax(0,1fr)}
+}

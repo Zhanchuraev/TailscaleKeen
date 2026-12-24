@@ -41,6 +41,10 @@ type Service struct {
 	clientReleases releaseCache
 	publicDNS      publicationDNS
 	sharing        listSharing
+	lanRelay       lanServiceRelay
+	lanInventory   lanServiceInventory
+	lanServiceMu   sync.Mutex
+	lanChecks      chan struct{}
 	monitor        networkMonitor
 	exit           exitMonitor
 	healthMu       sync.Mutex
@@ -59,12 +63,13 @@ func NewService(state string) *Service {
 	return &Service{
 		state: state, config: cfg, tun: tun, ts: ts,
 
-		devices: NewDevices(state, ts),
-		jobs:    NewJobs(state),
-		hooks:   newPolicyHookFiles("/opt", state),
-		exit:    exitMonitor{wake: make(chan struct{}, 1)},
-		plans:   map[string]*Plan{},
-		audit:   filepath.Join(state, "audit.jsonl"),
+		devices:   NewDevices(state, ts),
+		jobs:      NewJobs(state),
+		hooks:     newPolicyHookFiles("/opt", state),
+		exit:      exitMonitor{wake: make(chan struct{}, 1)},
+		lanChecks: make(chan struct{}, 2),
+		plans:     map[string]*Plan{},
+		audit:     filepath.Join(state, "audit.jsonl"),
 	}
 }
 

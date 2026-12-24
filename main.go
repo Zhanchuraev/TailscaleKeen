@@ -113,6 +113,8 @@ func main() {
 	publicDone := make(chan struct{})
 	go func() { defer close(publicDone); svc.watchPublic(exitCtx) }()
 	go svc.watchLists(exitCtx)
+	lanDone := make(chan struct{})
+	go func() { defer close(lanDone); svc.watchLANServices(exitCtx) }()
 	go svc.watchListDNS(exitCtx)
 	exitDone := make(chan struct{})
 	go func() { defer close(exitDone); svc.watchExit(exitCtx) }()
@@ -140,4 +142,5 @@ func main() {
 	<-finished
 	<-exitDone
 	<-publicDone
+	<-lanDone
 }

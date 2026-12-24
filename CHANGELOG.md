@@ -1,5 +1,19 @@
 # Изменения
 
+## 1.31.0
+
+**Русский**
+
+- В «Портах и сервисах» появилась вкладка «Устройства LAN». Выберите NAS, камеру или другое устройство Keenetic, задайте порты и отметьте узлы Tailscale, которым разрешён доступ. Вкладка «Роутер» также получила шаблоны приложений.
+- Сохраните правило выключенным, проверьте доступность TCP с роутера и свой DNS, затем включите его. Для HTTPS сертификат предоставляет само устройство. Записи DNS настраиваются отдельно.
+- Проверяются принадлежность узла, IP, MAC, сегмент LAN и конфликты портов. При отключении правила закрываются и его действующие соединения. Обновление не включает публикации и не меняет правила Serve, Funnel или WAN.
+
+**English**
+
+- Ports and services now includes LAN devices. Choose a NAS, camera or other Keenetic client, set the ports and select specific Tailscale peers. The Router tab also gains app presets.
+- Save a rule disabled, check TCP connectivity from the router and verify custom DNS, then enable it. HTTPS uses the device certificate. Configure DNS records separately.
+- The relay checks peer identity, IP, MAC, LAN segment and port conflicts. Disabling a rule closes its active streams. Upgrades leave all new listeners off and preserve Serve, Funnel and WAN rules.
+
 ## 1.30.0
 
 **Русский**

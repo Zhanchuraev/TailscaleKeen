@@ -11,6 +11,12 @@ async function fixture(t,lang='en',options={}){
  const page=await browser.newPage({viewport:{width:1440,height:910}});
  page.setDefaultTimeout(5000);
  const errors=[],plans=[],applied=[];
+ const lan={ip:'100.64.1.1',dns_name:'edge.test',revision:'lan1',warnings:[],
+  clients:[{name:'Synology',ip:'192.168.1.10',mac:'00:11:22:33:44:55',online:true,segment:'Home'},{name:'No MAC',ip:'192.168.1.14'}],
+  peers:[{id:'p1',name:'Phone',ip:'100.64.1.5',online:true},{id:'p2',name:'Laptop',ip:'100.64.1.6',online:false}],
+  rules:[{id:'r1',name:'Home assistant',ip:'192.168.1.10',mac:'00:11:22:33:44:55',port:8123,target_port:8123,protocol:'http',domain:'ha.home.test',
+   peers:['p1'],enabled:true,active:true,address:'http://ha.home.test:8123',issue:''}]};
+ const checks=[],reads=[];
  const router={service:'',protocol:'http',port:8081,path:'/files/',address:'http://router.example.test:8081/files/',target:'http://127.0.0.1:8000',editable:true};
  const named={...router,service:'svc:docs',port:80,address:'http://docs.example.test/files/'};
  const state={supported:true,services_supported:true,https_supported:true,tagged:true,dns_name:'router.example.test',magic_dns_suffix:'example.test',
@@ -29,8 +35,20 @@ async function fixture(t,lang='en',options={}){
   if(p==='/api/dashboard')return json({panel_version:'1.10.0',config:{port:8092,tun:'opkgtun0'},system:{architecture:'aarch64',uptime:3662},jobs:[],
    tailscale:{online:true,backend_state:'Running',version:'1.106.6',health:[],self:{HostName:'Router',TailscaleIPs:['100.64.1.1']},prefs:{ControlURL:'https://controlplane.tailscale.com'},peers:[]}});
   if(p==='/api/serve'){
+   reads.push(p);
    if(state.fail){state.fail=false;return route.fulfill({status:503,json:{error:'No response'}});}
    return json(state);
+  }
+  if(p==='/api/lan-services'){
+   reads.push(p);
+   assert.equal(r.method(),'GET');
+   return json(lan);
+  }
+  if(p==='/api/lan-service-check'){
+   assert.equal(r.method(),'POST');
+   assert.equal(r.headers()['x-csrf-token'],'test');
+   checks.push(r.postDataJSON());
+   return json({active:false,reachable:true,dns:'mismatch',latency_ms:4});
   }
   if(p==='/api/actions/plan'){
    assert.equal(r.headers()['x-csrf-token'],'test');
@@ -40,13 +58,14 @@ async function fixture(t,lang='en',options={}){
   if(p==='/api/actions/apply'){
    applied.push(r.postDataJSON());
    state.revision='v2';
+   lan.revision='lan2';
    return json({id:'result'});
   }
   if(p==='/api/jobs/result')return json({label:'Serve',state:'done',log:[],result:{}});
   return json({});
  });
  await page.goto(origin+'/?lang='+lang+'#serve');
- return {page,state,plans,applied};
+ return {page,state,plans,applied,lan,reads,checks};
 }
 async function capture(page,file){
  if(process.env.TSK_REPORT)await page.screenshot({path:path.join(process.env.TSK_REPORT,file+'.png'),fullPage:true,animations:'disabled'});
@@ -123,4 +142,159 @@ test('retry, untagged node, unavailable TLS, empty and read-only views',async t=
  await page.click('#nav [data-page=overview]');
  await page.waitForSelector('#overview-state');
  await capture(page,'monitor');
+});
+test('LAN rules are private by default, select the exact device, review and refetch after apply',async t=>{
+ const {page,plans,applied,reads}=await fixture(t,'ru',{supported:false});
+ await page.waitForSelector('[data-serve=new]');
+ assert.deepEqual(reads,['/api/serve']);
+ await page.click('[data-serve-tab=lan]');
+ await page.click('[data-serve=new]:enabled');
+ assert.equal(await page.locator('[name=client] option').count(),2);
+ assert.equal(await page.inputValue('[name=client]'),'');
+ assert.equal(await page.isChecked('[name=enabled]'),false);
+ assert.equal(await page.locator('[name=peers]:checked').count(),0);
+ assert.equal(await page.isDisabled('#serve-form [type=submit]'),true);
+ await page.selectOption('[name=client]','0');
+ await page.selectOption('[name=preset]',{label:'Synology DSM · HTTPS · 5001'});
+ await page.fill('[name=name]','Архив');
+ await page.fill('[name=port]','9443');
+ await page.fill('[name=domain]','NAS.home.test');
+ await page.check('[name=peers][value=p2]');
+ assert.equal(await page.textContent('#serve-form output'),'https://nas.home.test:9443 → 192.168.1.10:5001');
+ assert.equal(await page.isVisible('[data-tls]'),true);
+ await capture(page,'lan-serve');
+ for(const width of [320,390,800,1024,1440]){
+  await page.setViewportSize({width,height:900});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'overflow '+width);
+  if(width===390)await capture(page,'lan-serve-mobile');
+ }
+ await page.click('#serve-form [type=submit]');
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans,[{action:'lan-service',params:{operation:'save',revision:'lan1',id:'',name:'Архив',mac:'00:11:22:33:44:55',ip:'192.168.1.10',protocol:'https',port:9443,target_port:5001,domain:'nas.home.test',peers:['p2'],enabled:false}}]);
+ assert.deepEqual(applied,[]);
+ await page.click('#confirm-apply');
+ await page.waitForSelector('#serve-form',{state:'detached'});
+ await page.click('#job-close');
+ await page.click('[data-serve=edit]');
+ assert.equal(await page.inputValue('[name=client]'),'0');
+ assert.equal(await page.isChecked('[name=peers][value=p1]'),true);
+ await page.fill('[name=target_port]','9999');
+ await page.click('#serve-form [type=submit]');
+ await page.waitForSelector('#confirm[open]');
+ assert.equal(plans[1].params.id,'r1');
+ assert.equal(plans[1].params.revision,'lan2');
+ assert.deepEqual(reads,['/api/serve','/api/lan-services','/api/lan-services']);
+ assert.deepEqual(applied,[{plan_id:'review'}]);
+});
+test('LAN checks and copy preserve edits. Reserved ports, missing peers and invalid domains stop review',async t=>{
+ const {page,plans,checks,lan}=await fixture(t);
+ lan.peers.push(...Array.from({length:6},(_,i)=>({id:'extra'+i,name:'Spare '+i,ip:'100.64.2.'+(i+1),online:true})));
+ await page.click('[data-serve-tab=lan]');
+ await page.click('[data-serve=edit]');
+ await page.fill('[name=name]','Keep me');
+ await page.fill('[name=filter]','Laptop');
+ assert.equal(await page.locator('[name=peers]:visible').count(),1);
+ await page.check('[name=peers][value=p2]');
+ assert.equal(await page.locator('[name=peers]:checked').count(),2);
+ await page.click('[data-serve=check]');
+ await page.waitForSelector('text=TCP reachable (4 ms) · rule inactive · DNS mismatch');
+ assert.equal(await page.textContent('.lan-service-table .status-badge'),'Inactive');
+ assert.deepEqual(checks,[{revision:'lan1',id:'r1'}]);
+ await page.evaluate(()=>{document.execCommand=cmd=>{if(cmd==='copy')window.copied=window.getSelection().toString();return true;};});
+ await page.click('[data-serve=copy]');
+ assert.equal(await page.evaluate(()=>window.copied),lan.rules[0].address);
+ page.once('dialog',d=>d.dismiss());
+ await page.click('[data-serve-tab=services]');
+ assert.equal(await page.inputValue('[name=name]'),'Keep me');
+ for(const port of [0,22,53,222,8092,42587,5252,65536]){
+  await page.fill('[name=port]',String(port));
+  assert.equal(await page.locator('#serve-form').evaluate(f=>f.checkValidity()),false);
+ }
+ await page.fill('[name=port]','65535');
+ await page.fill('[name=domain]','https://bad.example/app');
+ assert.equal(await page.locator('#serve-form').evaluate(f=>f.checkValidity()),false);
+ await page.fill('[name=domain]','');
+ assert.equal(await page.locator('#serve-form').evaluate(f=>f.checkValidity()),true);
+ assert.deepEqual(plans,[]);
+});
+test('orphaned LAN rules can still be disabled or removed after review',async t=>{
+ const {page,lan,plans,applied}=await fixture(t);
+ lan.clients=[];lan.peers=[];lan.rules[0].active=false;
+ lan.rules[0].issue='<img src=x onerror=alert(1)>';
+ await page.click('[data-serve-tab=lan]');
+ await page.waitForSelector('[data-serve=toggle]');
+ assert.equal(await page.locator('#serve-content img').count(),0);
+ assert.equal(await page.isDisabled('[data-serve=new]'),true);
+ await page.click('[data-serve=toggle]');
+ await page.waitForSelector('#confirm[open]');
+ assert.equal(await page.isChecked('[data-serve=toggle]'),true);
+ await page.keyboard.press('Escape');
+ await page.click('[data-serve=remove]');
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans,[
+  {action:'lan-service',params:{revision:'lan1',id:'r1',operation:'toggle',enabled:false}},
+  {action:'lan-service',params:{revision:'lan1',id:'r1',operation:'remove'}}
+ ]);
+ assert.deepEqual(applied,[]);
+});
+test('delayed LAN failures cannot overwrite the router editor and native presets stay local',async t=>{
+ const {page}=await fixture(t);
+ let release;
+ const gate=new Promise(resolve=>{release=resolve;});
+ await page.route('**/api/lan-services',async route=>{
+  await gate;
+  await route.fulfill({status:503,json:{error:'No LAN data'}});
+ });
+ const request=page.waitForRequest('**/api/lan-services');
+ await page.click('[data-serve-tab=lan]');
+ await request;
+ await page.click('[data-serve-tab=router]');
+ await page.click('[data-serve=new]');
+ const response=page.waitForResponse('**/api/lan-services');
+ release();
+ await response;
+ await page.selectOption('[name=preset]',{label:'Home Assistant · 8123'});
+ assert.equal(await page.textContent('#serve-form output'),'http://router.example.test:8123/ → 127.0.0.1:8123');
+});
+test('LAN edit never follows a changed IP silently or selects a replacement Tailscale peer by name',async t=>{
+ const {page,lan,plans}=await fixture(t);
+ lan.clients[0].ip='192.168.1.101';
+ lan.peers[0].id='another-phone';
+ lan.dns_name='';
+ await page.click('[data-serve-tab=lan]');
+ await page.click('[data-serve=edit]');
+ assert.equal(await page.inputValue('[name=client]'),'');
+ assert.equal(await page.locator('[name=peers]:checked').count(),0);
+ assert.equal(await page.isDisabled('#serve-form [type=submit]'),true);
+ assert.equal(await page.locator('.lan-service-form .note.warn').count(),2);
+ await page.selectOption('[name=client]','0');
+ await page.selectOption('[name=preset]',{label:'Camera · RTSP · 554'});
+ await page.fill('[name=domain]','');
+ assert.equal(await page.textContent('#serve-form output'),'100.64.1.1:554 → 192.168.1.101:554');
+ await page.check('[name=peers][value=another-phone]');
+ await page.click('#serve-form [type=submit]');
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans[0].params.peers,['another-phone']);
+ assert.equal(plans[0].params.ip,'192.168.1.101');
+ assert.equal(plans[0].params.protocol,'tcp');
+});
+test('LAN tab retries its own endpoint, limits recipients and reviews enabling before applying',async t=>{
+ const {page,lan,plans,applied}=await fixture(t);
+ lan.rules[0].active=lan.rules[0].enabled=false;
+ lan.peers.push(...Array.from({length:63},(_,i)=>({id:'extra'+i,name:'Spare '+i,ip:'100.64.2.'+(i+1),online:true})));
+ await page.route('**/api/lan-services',route=>route.fulfill({status:503,json:{error:'No LAN data'}}),{times:1});
+ await page.click('[data-serve-tab=lan]');
+ await page.waitForSelector('text=No LAN data');
+ await page.click('[data-serve=reload]');
+ await page.click('[data-serve=edit]');
+ await page.locator('[name=peers]').evaluateAll(inputs=>inputs.forEach(input=>{if(!input.checked)input.click();}));
+ assert.equal(await page.isDisabled('#serve-form [type=submit]'),true);
+ await page.uncheck('[name=peers][value=p1]');
+ assert.equal(await page.isEnabled('#serve-form [type=submit]'),true);
+ await page.click('[data-serve=cancel]');
+ await page.click('[data-serve=toggle]');
+ await page.waitForSelector('#confirm[open]');
+ assert.equal(await page.isChecked('[data-serve=toggle]'),false);
+ assert.deepEqual(plans,[{action:'lan-service',params:{operation:'toggle',id:'r1',revision:'lan1',enabled:true}}]);
+ assert.deepEqual(applied,[]);
 });

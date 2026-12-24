@@ -242,6 +242,25 @@ func manageCLI(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(M{"complete": view.Complete, "online": view.Online, "forwarding": view.Forwarding, "prefixes": len(view.Groups), "segments": len(view.LAN), "html_bytes": len(rendered)})
 	}
+	if name == "lan-services-status" {
+		view, err := s.lanServiceView()
+		if err != nil {
+			return err
+		}
+		// A separate CLI process cannot report the daemon's open sockets.
+		// Expose counts only, without host names, addresses or access lists.
+		rows := view["rules"].([]lanServiceRow)
+		enabled := 0
+		for _, row := range rows {
+			if row.Enabled {
+				enabled++
+			}
+		}
+		return json.NewEncoder(os.Stdout).Encode(M{
+			"rules": len(rows), "enabled": enabled, "clients": len(view["clients"].([]M)),
+			"peers": len(view["peers"].([]M)), "warnings": view["warnings"],
+		})
+	}
 	if name == "serve-status" {
 		view, err := s.serveInfo()
 		if err != nil {

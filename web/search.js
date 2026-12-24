@@ -14,6 +14,7 @@ function initSettingsSearch(){
   ['serve','[data-serve-tab="router"]','Порты и сервисы','tailscale serve services проброс портов http https tcp nginx'],
   ['system','#account-form','Учётная запись панели','пароль пароля смена логин пользователь password user login reset'],
   ['system','#panel-update-heading-card','Обновление панели','версия webui update version tailscalekeen'],
+  ['serve','[data-serve-tab="lan"]','Устройства LAN','нас nas synology plex camera home assistant камера регистратор локальные сервисы проброс порта lan devices port forwarding'],
   ['system','#client-updates','Обновление клиента','версия tailscale version update клиент'],
   ['system','#panel-port-form','Порт панели','смена порт доступа webui port'],
   ['system','#connect-form','Подключение к сети','login server headscale сервер управления подключить авторизация регистрация ключ'],
@@ -97,6 +98,7 @@ function initSettingsSearch(){
  }
  function focusTarget(item){
   if(item.page==='publish')publicationPanel.focus(item.selector);
+  if(item.page==='serve')$(item.selector)?.click();
   if(item.page==='peers'&&item.selector==='#router-clients-tab')$('#router-clients-tab')?.click();
   if(item.page==='peers'&&item.selector==='#peer-search')$('#tailscale-clients-tab')?.click();
   const main=$('#main'),target=$(item.selector,main)||$('h1',main)||main;

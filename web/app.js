@@ -259,8 +259,8 @@ async function copyAddress(text,button){
  try{
   if(window.isSecureContext&&navigator.clipboard?.writeText){button.disabled=true;try{await navigator.clipboard.writeText(text)}catch{button.disabled=false;copySelection(text,button.previousElementSibling)}}
   else copySelection(text,button.previousElementSibling);
-  toast(uiText("IP-адрес скопирован"))
- }catch{toast(uiText("Не удалось скопировать. Выделите IP-адрес и нажмите Ctrl+C."),true)}
+  toast(uiText("Адрес скопирован"))
+ }catch{toast(uiText("Не удалось скопировать. Выделите адрес и нажмите Ctrl+C."),true)}
  finally{button.disabled=false}
 }
 
