@@ -34,6 +34,8 @@ type asset struct {
 }
 
 var staticFiles = map[string]string{
+	"fleet.css":          "text/css; charset=utf-8",
+	"fleet.js":           "text/javascript; charset=utf-8",
 	"admin.js":           "text/javascript; charset=utf-8",
 	"file-queue.css":     "text/css; charset=utf-8",
 	"admin.css":          "text/css; charset=utf-8",
@@ -428,6 +430,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.serveTaildrop(w, r)
 		return
 	}
+	if r.URL.Path == "/api/fleet-peer" {
+		a.write(w, r, a.serveFleetPeer(r))
+		return
+	}
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
 		a.write(w, r, a.doGet(r))
@@ -528,6 +534,8 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.readOperation("serve", nil)
 	case path == "/api/lan-services":
 		data, err = svc.lanServiceView()
+	case path == "/api/fleet":
+		data, err = svc.fleetView(r.Context(), nil)
 	case path == "/api/service-catalog":
 		data, err = svc.serviceCatalogView()
 	case path == "/api/service-funnel":
@@ -678,6 +686,11 @@ func (a *App) doPost(r *http.Request) reply {
 		result, err = svc.fetchListView(r.Context(), data)
 	case path == "/api/lan-service-check":
 		result, err = svc.checkLANService(r.Context(), data)
+	case path == "/api/fleet-read":
+		if len(data) != 2 {
+			return errReply(E(fleetStale, 409), generic)
+		}
+		result, err = svc.fleetView(r.Context(), data)
 	case path == "/api/service-catalog-read":
 		result, err = svc.readServiceCatalog(r.Context(), data)
 	case path == "/api/share-usb-list":

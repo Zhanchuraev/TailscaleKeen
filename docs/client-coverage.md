@@ -160,12 +160,39 @@ Open **Management → Diagnostics → Test a device**. Choose a device, select *
 - **MagicDNS** compares A (IPv4) and AAAA (IPv6) records from Tailscale's internal resolver with the selected device's addresses. Test a separate Service name from the receiving device.
 - **Show DNS settings** displays DNS acceptance, the network domain, resolvers, search domains, split DNS rules and certificate domains where available. Details depend on the client.
 
+## My routers
+
+Update both panels to 1.35.0 or later and connect both routers to the same Tailscale or Headscale network. Network policy must allow connections to the remote panel on TCP port `8092` at its Tailscale IPv4 address. No WAN port forwarding is required.
+
+### View an office router from home
+
+1. Sign in to the **office router**. Open **Management → My routers → Router access**. Find the home router by name or IP and verify its address.
+2. Select **View** to share metrics, advertised routes, settings and LAN client details. Choose **View and wake** if you also want to wake an office computer from home. Click **Review changes** and confirm.
+3. At home, open **My routers → Routers**, click **Refresh** and select the office router by name. Use the **Router** selector to switch views while staying in the home panel. The **Panel** link opens a separate sign-in at the remote Tailscale address. The computer running your browser needs its own route to that address.
+4. To revoke access, choose **No access** on the office router and confirm. You can remove a grant even if the device has left the network.
+
+**Who gets access.** Other nodes have no access by default. Each grant is one-way and tied to a Tailscale node in the current profile. Any process on that node that can reach the panel over Tailscale can use the grant. Trust only devices you control. A router can grant access to up to 32 nodes. The overview excludes passwords, browser sessions, API tokens and logs.
+
+### Read a router's details
+
+- The overview shows panel and client versions, uptime, one-minute load average, memory usage and the advertised route count.
+- **Clients** retrieves LAN names, IPs, MAC addresses, segments and online status on demand. With wake permission, click **Wake on LAN** beside an eligible offline computer and confirm. The office router sends the packet. Refresh after a few seconds to check whether the computer came online. [Wake-on-LAN setup](../README.md#wake-a-computer).
+- **Routes** lists the router's own advertisements, excluding default exit routes. Check approvals on the controller. The panel highlights overlaps with the current router's advertised prefixes. Identical prefixes may provide failover.
+- **Compare** highlights differences in client version, DNS and route acceptance, exit node settings, LAN access, incoming connection blocking and SNAT. It never changes these settings automatically.
+
+The report displays up to 256 clients, 512 routes and 128 overlaps. A warning indicates a partial comparison. These display limits do not restrict route advertisements.
+
+**If a router is missing**, check how it appears in Tailscale. The panel checks up to 32 peers, prioritizing those already granted access on this router. Other candidates must run Linux and either have subnet routes or have `keenetic`, `netcraze` or `router` in their name. Matching is case-insensitive.
+
+Expand **Unreachable and offline peers**. Check the panel version, connectivity on the standard port and whether Tailscale allows incoming connections. For **Access required**, grant permission on the router you want to view.
+
 ## Other client features
 
 | Task | Where to find it |
 | --- | --- |
 | Connect the router to Tailscale or Headscale | **Client and panel → Connect to a network**. Select a server and use browser sign-in or an auth key. One network is active at a time. |
 | View status, devices, addresses and traffic | **System monitor** and **Devices**. The router stores notes and links locally. |
+| Compare routers or wake a computer at another site | **Management → [My routers](#my-routers)**. Grant access on each router individually. |
 | Advertise or accept subnets, configure SNAT, filtering and DNS acceptance | **Subnets and DNS**. The controller approves announced routes. **Device access** controls which LAN devices behind the router can reach remote subnets. |
 | Share selected public destinations and set sources per LAN device | **Network rules → Route publishing**. Choose an uplink or Keenetic policy, then publish manual destinations. Set sources on the receiver. [Setup](../README.md#public-routes-without-an-exit-node). |
 | Choose an exit node or offer this router as one | In **Internet access**, click **Suggest an exit node** when nodes are online. Recommendations depend on the network and client. Confirm your selection before switching. |

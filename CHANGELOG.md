@@ -1,5 +1,21 @@
 # Изменения
 
+## 1.35.0
+
+**Русский**
+
+- В разделе «Управление → Мои роутеры» можно переключаться между панелями одной сети Tailscale или Headscale. В обзоре видны версии панели и клиента, нагрузка, память и число объявленных маршрутов.
+- В карточке роутера можно найти клиента по имени, IP или MAC, проверить пересечения подсетей и сравнить настройки с текущим роутером. Сравнение ничего не меняет.
+- На каждом роутере отдельно разрешите «Просмотр» или «Просмотр и пробуждение». Вторая роль позволяет после подтверждения отправить Wake-on-LAN через удалённый роутер.
+- По умолчанию другим узлам доступ закрыт. Панели общаются через Tailscale без передачи паролей, сеансов входа и токенов администратора. Обновление сохраняет клиент, маршруты и правила сети.
+
+**English**
+
+- Switch between panels on the same Tailscale or Headscale network in **Management → My routers**. The overview shows panel and client versions, load, memory usage and advertised route counts.
+- Find LAN clients by name, IP or MAC, check overlapping subnets and compare settings with the current router. Comparisons are read-only.
+- Each router grants **View** or **View and wake** separately. The latter lets you confirm a Wake-on-LAN request and have the remote router send the packet.
+- Other nodes have no access by default. Panels communicate over Tailscale without sharing passwords, login sessions or administrator tokens. Upgrading preserves the client, routes and network rules.
+
 ## 1.34.0
 
 **Русский**

@@ -6,6 +6,14 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## My routers
+
+Starting with 1.35.0, open **Management → [My routers](docs/client-coverage.md#my-routers)** to see panels on the same Tailscale or Headscale network. Click a router name and use the **Router** selector to switch views. Find LAN clients, compare settings and check overlapping advertised subnets without changing the active connection.
+
+To view your office router from home, open **My routers → Router access** on the **office router**. Give the home router **View** or **View and wake** permission, review the changes and confirm. Click **Refresh** at home. Panel discovery requires access to TCP port `8092` over Tailscale IPv4.
+
+Access is off by default. **A grant covers the entire node**, including every local process that can connect over Tailscale. Choose only trusted devices. Panels do not forward passwords, login sessions or administrator tokens to each other.
+
 ## Network administration
 
 Open **Management → Network administration**. This view does not switch the router's VPN profile. Sign in to the panel first, then use an administrator API token for your server. Device enrollment keys cannot sign in.

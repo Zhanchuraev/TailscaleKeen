@@ -50,6 +50,8 @@ function initSettingsSearch(){
   ['exit','#egress-section','Через что раздавать интернет','egress политика провайдер rules правила'],
   ['peers','#router-clients-tab','Клиенты роутера','пробуждение по сети wake on lan wake-on-lan wol разбудить компьютер включить пк lan mac локальные устройства router clients'],
   ['peers','#peer-search','Клиенты','устройства peers devices ip адреса'],
+  ['fleet','[data-fleet-tab="routers"]','Мои роутеры','другие роутеры все панели сравнение маршрутов конфликты нагрузка routers fleet'],
+  ['fleet','[data-fleet-tab="access"]','Доступ к роутеру','разрешения роутеры управление пробуждение wake router access'],
   ['files','[data-file-tab="taildrive"]','Сетевой диск','taildrive webdav общие папки usb network drive'],
   ['files','#drop-title','Входящие','taildrop папка файлы получить download inbox'],
   ['files','#drop-send-title','Отправить файл','taildrop передача файлов send upload'],
@@ -106,6 +108,7 @@ function initSettingsSearch(){
  function focusTarget(item){
   if(item.page==='publish')publicationPanel.focus(item.selector);
   if(item.page==='files')$(item.selector.includes('taildrive')?item.selector:'[data-file-tab="taildrop"]')?.click();
+  if(item.page==='fleet')$(item.selector)?.click();
   if(item.page==='serve')$(item.selector)?.click();
   if(item.page==='peers'&&item.selector==='#router-clients-tab')$('#router-clients-tab')?.click();
   if(item.page==='peers'&&item.selector==='#peer-search')$('#tailscale-clients-tab')?.click();

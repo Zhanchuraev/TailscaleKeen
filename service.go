@@ -45,6 +45,7 @@ type Service struct {
 	lanRelay        lanServiceRelay
 	domains         serviceDomains
 	catalog         serviceCatalog
+	fleet           fleetRuntime
 	shares          shareRuntime
 	dropSaving      atomic.Bool
 	serviceBackupMu sync.Mutex

@@ -1,0 +1,64 @@
+.page-fleet .page-intro{margin-bottom:20px}
+#fleet-content{container:fleet / inline-size;min-width:0;overflow-wrap:anywhere}
+#fleet-content [data-fleet-status]:not(:empty){margin:12px 0 18px;color:var(--muted)}
+#fleet-content .section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#fleet-content .section-heading :is(h2,h3){margin:0}
+#fleet-content .pill{vertical-align:middle}
+#fleet-content .table-wrap{margin-bottom:20px}
+#fleet-content .fleet-table{table-layout:fixed;min-width:0}
+#fleet-content .fleet-table :is(td,th){text-align:left;overflow-wrap:anywhere;white-space:normal}
+#fleet-content .fleet-table tr[hidden]{display:none}
+#fleet-content .fleet-table small{display:block;color:var(--muted);font-size:12px;margin:2px 0 0;line-height:18px}
+#fleet-content .fleet-table .text-link{white-space:normal;overflow-wrap:anywhere;text-align:left;min-height:0;line-height:21px}
+#fleet-content .fleet-table :is(td,th):last-child{padding-right:12px}
+#fleet-content .fleet-routers th:first-child{width:23%}
+#fleet-content .fleet-routers th:nth-child(2){width:17%}
+#fleet-content .fleet-routers th:nth-child(3){width:17%}
+#fleet-content .fleet-routers th:nth-child(4){width:13%}
+#fleet-content .fleet-routers th:last-child{width:108px}
+#fleet-content .fleet-routers td:last-child,#fleet-content .fleet-clients td:last-child{text-align:right}
+#fleet-content .fleet-table td:first-child>div{display:inline-block;vertical-align:top;max-width:calc(100% - 18px)}
+#fleet-content .fleet-dot{display:inline-block;vertical-align:top;width:7px;height:7px;border-radius:50%;margin:7px 10px 0 0;background:var(--muted)}
+#fleet-content .fleet-dot.up{background:var(--good)}
+#fleet-content .fleet-link{display:inline-flex;align-items:center;gap:6px;min-height:32px;white-space:nowrap;color:var(--link)}
+#fleet-content .fleet-link .icon{width:17px;height:17px}
+#fleet-content details{margin-top:24px}
+#fleet-content summary{color:var(--link);cursor:pointer;padding-block:6px}
+#fleet-content .fleet-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin:20px 0 24px}
+#fleet-content .fleet-stats dt{color:var(--muted);font-size:13px}
+#fleet-content .fleet-stats dd{margin:4px 0 0;font-size:20px;line-height:28px;font-variant-numeric:tabular-nums}
+#fleet-content .fleet-select{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:24px 0 12px}
+#fleet-content .fleet-select label{margin:0;flex:1 1 270px;min-width:0;max-width:410px}
+#fleet-content .fleet-clients th:nth-child(1){width:25%}
+#fleet-content .fleet-clients th:last-child{width:195px}
+#fleet-content .fleet-diff td:first-child{border-inline-start:3px solid var(--blue);padding-inline-start:9px}
+#fleet-content .fleet-diff small{color:var(--link)}
+#fleet-content .fleet-prefixes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:0 20px;list-style:none;padding:0;max-height:480px;overflow:auto}
+#fleet-content .fleet-prefixes li{border-bottom:1px solid var(--line);padding:10px 0}
+#fleet-access .section-heading{margin-top:18px}
+#fleet-access .fleet-grants th:last-child{width:35%}
+#fleet-access .fleet-grants select{width:100%;max-width:320px}
+#fleet-access .form-actions{display:flex;gap:16px;flex-wrap:wrap}
+#fleet-access .form-actions button{height:auto;white-space:normal}
+#fleet-access [data-fleet-count].warn{color:var(--danger)}
+@container fleet (max-width:990px){
+ #fleet-content .fleet-routers :is(thead,tbody,tr,td),#fleet-content .fleet-clients :is(thead,tbody,tr,td){display:block;width:100%}
+ #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients) thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients) tr{border-top:1px solid var(--line);padding-block:12px}
+ #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients) tr td{width:100%;padding:4px 0;min-height:0;text-align:left;border:none}
+ #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients) tr td[data-label]{display:grid;grid-template-columns:42% 1fr;gap:0 10px}
+ #fleet-content .fleet-table td[data-label]::before{content:attr(data-label);color:var(--muted);grid-row:span 2}
+ #fleet-content .fleet-table tr td:last-child:empty{display:none}
+}
+@container fleet (max-width:640px){
+ #fleet-content .fleet-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #fleet-content .fleet-stats dd{font-size:17px}
+ #fleet-content .fleet-grants,#fleet-content .fleet-grants :is(thead,tbody,tr,td){display:block;width:100%}
+ #fleet-content .fleet-table.fleet-grants thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #fleet-content .fleet-table.fleet-grants tr{border-top:1px solid var(--line);padding-block:12px}
+ #fleet-content .fleet-table.fleet-grants tr td{width:100%;padding:4px 0;min-height:0;text-align:left;border:none}
+ #fleet-access .fleet-grants select{max-width:none}
+ #fleet-content .fleet-table.fleet-grants td:nth-child(2){color:var(--muted);font-size:12px}
+ #fleet-content .serve-tabs button{font-size:14px;padding:8px;white-space:normal;height:auto}
+ #fleet-content .fleet-table:is(.fleet-overlaps,.fleet-settings) :is(td,th){font-size:13px;padding:8px 5px}
+}

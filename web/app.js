@@ -3,7 +3,7 @@ const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelect
 const E=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let session={}, data=null, page='overview', query='', activeJob=null, pendingPlan=null, refreshBusy=null, credentialsBusy=false, activeDevice=null;
 let lanDraft=null, preparingPlan=false;
-const pages={admin:uiText("Управление сетью"),profiles:uiText("Профили подключения"),monitor:uiText("Состояние сети"),serve:uiText("Порты и сервисы"),awg:'AmneziaWG',overview:uiText("Системный монитор"),exit:uiText("Выход в интернет"),peers:uiText("Клиенты"),files:uiText("Файлы"),routes:uiText("Подсети и DNS"),publish:uiText("Публикация маршрутов"),routing:uiText("Карта маршрутов"),'lan-access':uiText("Доступ устройств"),native:uiText("Подключение Keenetic"),diagnostics:uiText("Диагностика"),logs:uiText("Журналы"),backups:uiText("Резервные копии"),system:uiText("Клиент и панель")};
+const pages={fleet:uiText("Мои роутеры"),admin:uiText("Управление сетью"),profiles:uiText("Профили подключения"),monitor:uiText("Состояние сети"),serve:uiText("Порты и сервисы"),awg:'AmneziaWG',overview:uiText("Системный монитор"),exit:uiText("Выход в интернет"),peers:uiText("Клиенты"),files:uiText("Файлы"),routes:uiText("Подсети и DNS"),publish:uiText("Публикация маршрутов"),routing:uiText("Карта маршрутов"),'lan-access':uiText("Доступ устройств"),native:uiText("Подключение Keenetic"),diagnostics:uiText("Диагностика"),logs:uiText("Журналы"),backups:uiText("Резервные копии"),system:uiText("Клиент и панель")};
 const labels={accept_dns:uiText("Принимать DNS с сервера"),accept_routes:uiText("Принимать маршруты подсетей"),allow_lan:uiText("Доступ к своей LAN при использовании внешнего Exit node"),shields_up:uiText("Блокировать входящие подключения"),ssh:'Tailscale SSH',webclient:uiText("Встроенный веб-клиент"),snat:uiText("SNAT подсетей"),stateful:uiText("Фильтрация соединений")};
 async function api(url,body,signal){
  const opt={headers:{},credentials:'same-origin',signal:signal||AbortSignal.timeout(45000)};
@@ -2102,8 +2102,8 @@ function systemFooter(){
   </div>
  </footer>`;
 }
-const renderers={admin:networkAdmin.view,profiles:networkProfiles.view,monitor:panelMonitor.view,serve:serveView,awg:awgView,overview,exit:exitView,peers:peersView,files:filesView,routes:routesView,publish:publicRoutes.publishView,routing:routeMap.view,'lan-access':lanAccessView,native:nativeView,diagnostics:()=>diagnosticsView()+clientToolsView(),logs:logsView,backups:backupsView,system:()=>systemView()+panelAccessView()+systemFooter()};
-async function render(){if(!data)return;if(page==='admin')networkAdmin.reset();page=location.hash.slice(1)||'overview';if(!pages[page])page='overview';if(page!=='peers')wakePanel.reset();$('#page-title').textContent=pages[page];$$('#nav a').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);if(a.dataset.page===page)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});$('#main').className='page-'+page;$('#main').innerHTML=renderers[page]();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='files')bindFiles();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system')loadPanelSettings()}
+const renderers={fleet:fleetPanel.render,admin:networkAdmin.view,profiles:networkProfiles.view,monitor:panelMonitor.view,serve:serveView,awg:awgView,overview,exit:exitView,peers:peersView,files:filesView,routes:routesView,publish:publicRoutes.publishView,routing:routeMap.view,'lan-access':lanAccessView,native:nativeView,diagnostics:()=>diagnosticsView()+clientToolsView(),logs:logsView,backups:backupsView,system:()=>systemView()+panelAccessView()+systemFooter()};
+async function render(){if(!data)return;if(page==='admin')networkAdmin.reset();if(page==='fleet')fleetPanel.reset();page=location.hash.slice(1)||'overview';if(!pages[page])page='overview';if(page!=='peers')wakePanel.reset();$('#page-title').textContent=pages[page];$$('#nav a').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);if(a.dataset.page===page)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});$('#main').className='page-'+page;$('#main').innerHTML=renderers[page]();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system')loadPanelSettings()}
 async function refresh(manual=false,completedJob=null){
  if(profileJob||credentialsBusy||!session.authenticated)return;
  if(refreshBusy){
@@ -2150,6 +2150,7 @@ async function refresh(manual=false,completedJob=null){
   }else if(page==='routing'&&previous.tailscale.monitor_epoch!==dashboard.tailscale.monitor_epoch)await render();
   else if(page==='profiles'&&previous.tailscale.backend_state!==dashboard.tailscale.backend_state&&!preparingPlan&&!hasDrafts()&&!$('dialog[open]'))await render();
   else if(['overview','peers'].includes(page)&&!wakePanel.active()&&!preparingPlan&&!$('dialog[open]')&&!$('#main :focus'))await render();
+  else if(page==='fleet')fleetPanel.tick();
   else if(page==='monitor'||page==='overview')panelMonitor.tick();
   else if(page==='diagnostics'&&!preparingPlan&&!$('dialog[open]'))policyHook.show(data.policy_hook);
   else if(page==='exit')exitFailover.tick();
@@ -2258,9 +2259,10 @@ function networkIdentity(d){
  return JSON.stringify([d.tailscale.self?.ID,d.tailscale.prefs?.ControlURL]);
 }
 function clearNetworkView(){
+ fleetPanel.reset();
  networkAdmin.reset();
  fileQueue.reset();
- if(actionEditor(pendingPlan?.action)&&!$('#confirm-apply').disabled)$('#confirm').close();
+ if((actionEditor(pendingPlan?.action)||pendingPlan?.action?.startsWith('fleet-')||(pendingPlan?.action==='wake'&&pendingPlan.savedDraft?.editor))&&!$('#confirm-apply').disabled)$('#confirm').close();
  deviceEgress.reset();siteRoutes.reset();publicRoutes.reset();
  session={...session};
  data=activeDevice=lanDraft=refreshBusy=null;
@@ -2561,6 +2563,7 @@ function showLogin(guest=null){
  clearInterval(awgTrialTimer);
  data=activeDevice=activeJob=pendingPlan=lanDraft=profileJob=null;resetTraffic();panelMonitor.reset();serveTab='router';
  query='';wakePanel.reset();settingsEditors.clear();
+ fleetPanel.reset();
  fileQueue.reset();
  for(const dialog of $$('dialog[open]:not(#panel-update-dialog)'))dialog.close();
  $('#device-form').reset();
@@ -2701,7 +2704,7 @@ $('#confirm-apply').onclick=async()=>{
  if(!preview||button.disabled)return;
  const reboot=preview.action==='router_reboot';
  const egress=actionEditor(preview.action);
- if((egress||preview.action==='lan_access'||preview.action==='egress')&&preview.savedDraft?.editor&&preview.savedDraft.editor.snapshot()!==preview.savedDraft.snapshot){
+ if((egress||preview.action?.startsWith('fleet-')||preview.action==='wake'||preview.action==='lan_access'||preview.action==='egress')&&preview.savedDraft?.editor&&preview.savedDraft.editor.snapshot()!==preview.savedDraft.snapshot){
   $('#confirm').close();
   toast(uiText("Настройки изменились. Проверьте их ещё раз."),true);
   return;
@@ -2735,7 +2738,7 @@ $('#confirm-apply').onclick=async()=>{
    $('#confirm .dialog-actions [value=cancel]').focus();
    return;
   }
-  if((egress||policyHook.handles(preview.action)||['wake','exit_failover'].includes(preview.action))&&pendingPlan===preview){
+  if((egress||policyHook.handles(preview.action)||['wake','exit_failover','fleet-access','fleet-wake'].includes(preview.action))&&pendingPlan===preview){
     if(egress)void egress.load();
     if(policyHook.handles(preview.action))void policyHook.recheck();
     if(preview.action==='exit_failover')void refresh();
