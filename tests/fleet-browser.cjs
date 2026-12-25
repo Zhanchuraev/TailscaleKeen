@@ -156,3 +156,193 @@ test('Background refresh preserves the chosen router and does not interrupt filt
  assert.equal(await page.inputValue(select),'peer1');
  assert.deepEqual(reads,[{realm:'scope1',source:'peer1'},{realm:'scope1',source:'peer1'}]);
 });
+const selfUpdate={...base,version:'1.36.0',updates:true,official:true};
+const allowed={...office,version:'1.36.0',role:'manage',updates:true,official:true};
+const allowed2={...allowed,id:'peer4',ip:'100.64.1.5',name:'Shop',role:'update'};
+const activeSchedule={enabled:true,kind:'panel',time:'01:50',days:[1,5],ids:['peer1']};
+const updatesTab='[data-fleet-tab=updates]';
+const checkButton='[data-fleet-check]';
+const reviewUpdates='#fleet-updates [type=submit]';
+const pick=id=>'[data-fleet-target][value="'+id+'"]';
+async function updates(t,lang='ru',custom={},overrides={}){
+ const run=await start(t,lang,{self:selfUpdate,peers:[allowed,allowed2,locked,{...locked,id:'node3',ip:'100.64.1.4',online:false,name:'West',status:'offline'}],...custom});
+ const {page}=run;
+ const queue={realm:'scope1',revision:'journal1',busy:false,paused:false,schedule:{enabled:false},history:[],...overrides};
+ const checks=[];
+ await page.route('**/api/fleet-updates',route=>route.fulfill({json:queue}));
+ await page.route('**/api/fleet-check',route=>{
+  assert.equal(route.request().headers()['x-csrf-token'],'test');
+  const q=route.request().postDataJSON();
+  checks.push(q);
+  return route.fulfill({json:{...q,latest:q.kind==='panel'?'1.36.1':'1.107.0'}});
+ });
+ await page.click(updatesTab);
+ await page.waitForSelector(checkButton);
+ return {...run,queue,checks};
+}
+test('Review a batch of panel updates with the current router last and every selected target explicit',async t=>{
+ const {page,checks,plans,applied}=await updates(t);
+ assert.equal(await page.isDisabled(pick('peer2')),true);
+ assert.equal(await page.isDisabled(pick('node3')),true);
+ assert.equal(await page.locator('[data-fleet-target]:checked').count(),0);
+ assert.equal(await page.isDisabled(reviewUpdates),true);
+ await page.click('[data-fleet-all]');
+ assert.equal(await page.isDisabled(reviewUpdates),true);
+ await page.click(checkButton);
+ await page.waitForSelector(reviewUpdates+':enabled');
+ assert.deepEqual(checks,[{realm:'scope1',kind:'panel'}]);
+ assert.equal(await page.locator('[data-fleet-target]:checked').count(),3);
+ await fits(page,'fleet-update');
+ await capture(page,'fleet-update');
+ await page.click(reviewUpdates);
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans,[{action:'fleet-run',params:{realm:'scope1',kind:'panel',version:'1.36.1',ids:['peer1','peer4','self1']}}]);
+ assert.deepEqual(applied,[]);
+});
+test('Only official clients, capable nodes and older installations qualify for manual updates',async t=>{
+ const {page,plans,checks}=await updates(t,'en',{self:base,peers:[allowed,{...allowed2,official:false},{...allowed,id:'old',version:'1.35.0'}, {...allowed,id:'none',updates:undefined},{...allowed,id:'modern',report:{...report,client_version:'1.110.0'}},{...allowed,id:'view',role:'view'}]});
+ assert.equal(await page.locator(pick('self1')).count(),0);
+ await page.click(checkButton);
+ await page.waitForFunction(()=>document.querySelector('[data-fleet-latest]').textContent.includes('1.36.1'));
+ await page.selectOption('[data-fleet-kind]','client');
+ assert.equal(await page.textContent('[data-fleet-latest]'),'');
+ for(const id of ['old','peer4','none','view'])assert.equal(await page.isDisabled(pick(id)),true);
+ await page.click('[data-fleet-all]');
+ await page.click(checkButton);
+ await page.waitForSelector(reviewUpdates+':enabled');
+ assert.deepEqual(checks.at(-1),{realm:'scope1',kind:'client'});
+ assert.equal(await page.isDisabled(pick('modern')),true);
+ assert.equal(await page.isChecked(pick('modern')),false);
+ await page.click(reviewUpdates);
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans,[{action:'fleet-run',params:{realm:'scope1',kind:'client',version:'1.107.0',ids:['peer1']}}]);
+});
+test('A weekly UTC schedule uses reviewed days and selected nodes without performing an update',async t=>{
+ const {page,plans,applied,checks}=await updates(t,'en');
+ await page.selectOption('[data-fleet-mode]','schedule');
+ await page.selectOption('[data-fleet-kind]','client');
+ await page.fill('[data-fleet-time]','21:55');
+ await page.check(pick('peer4'));
+ await page.check(pick('peer1'));
+ assert.equal(await page.isDisabled(reviewUpdates),true);
+ await page.check('[data-fleet-day][value="7"]');
+ await page.check('[data-fleet-day][value="1"]');
+ assert.match(await page.textContent('[data-fleet-local]'),/Next run in browser time/);
+ await fits(page,'fleet-clock');
+ await capture(page,'fleet-clock');
+ await page.click(reviewUpdates);
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans,[{action:'fleet-schedule',params:{realm:'scope1',revision:'journal1',schedule:{enabled:true,kind:'client',time:'21:55',days:[1,7],ids:['peer1','peer4']}}}]);
+ assert.deepEqual(applied,[]);
+ assert.deepEqual(checks,[]);
+});
+test('Removing a schedule stays possible when a target is gone or access has been revoked',async t=>{
+ const {page,plans}=await updates(t,'ru',{ready:false},{schedule:{...activeSchedule,ids:['peer2','missing']}});
+ await page.click('[data-fleet-edit]');
+ assert.equal(await page.isChecked(pick('missing')),true);
+ assert.equal(await page.isDisabled(reviewUpdates),true);
+ assert.equal(await page.inputValue('[data-fleet-time]'),'01:50');
+ await page.click('[data-fleet-stop]');
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans,[{action:'fleet-schedule',params:{realm:'scope1',revision:'journal1',schedule:{enabled:false}}}]);
+});
+test('An old or mismatched release check cannot submit a fleet update',async t=>{
+ const {page,plans}=await updates(t);
+ await page.route('**/api/fleet-check',route=>route.fulfill({json:{realm:'scope2',kind:'panel',latest:'1.36.2'}}));
+ await page.check(pick('peer1'));
+ await page.click(checkButton);
+ await page.waitForFunction(()=>document.querySelector('[data-fleet-latest]').textContent.includes('Не удалось'));
+ assert.equal(await page.isDisabled(reviewUpdates),true);
+ assert.deepEqual(plans,[]);
+});
+test('Only the manage role can combine updates and remote Wake. Incoming update grants require a warning',async t=>{
+ const {page,plans}=await start(t,'ru',{peers:[allowed,allowed2]});
+ await page.click(openOffice);
+ await page.waitForSelector(wake);
+ await page.selectOption(select,'peer4');
+ await page.waitForFunction(()=>document.querySelector('[data-fleet-select]')?.value==='peer4'&&document.querySelector('#fleet-content .muted').textContent.includes('Просмотр и обновления'));
+ assert.equal(await page.locator(wake).count(),0);
+ await page.click('[data-fleet-tab=access]');
+ assert.equal(await page.isVisible('[data-fleet-grant-warning]'),false);
+ await page.selectOption('select[aria-label="Office"]','update');
+ await page.selectOption('select[aria-label="Warehouse"]','manage');
+ assert.equal(await page.isVisible('[data-fleet-grant-warning]'),true);
+ await page.click(review);
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans,[{action:'fleet-access',params:{revision:'rev1',grants:[{id:'peer1',role:'update'},{id:'peer2',role:'manage'}]}}]);
+});
+const historyItem={kind:'panel',version:'1.36.1',started:1716966810,scheduled:true,status:'running',items:[{id:'peer1',status:'done'},{id:'peer4',status:'running'},{id:'missing',status:'queued'}]};
+async function poll(page){
+ await page.evaluate(()=>{
+  const before=Date.now;
+  Date.now=()=>before()+65000;
+  try{fleetPanel.tick()}finally{Date.now=before}
+ });
+}
+test('Queue progress, failure and rollback are read-only. Automatic scheduling stays off after failure',async t=>{
+ const {page,queue,plans}=await updates(t,'ru',{},{busy:true,schedule:activeSchedule,history:[structuredClone(historyItem)]});
+ assert.equal(await page.isVisible('[data-fleet-progress]'),true);
+ assert.equal(await page.isDisabled('[data-fleet-stop]'),true);
+ assert.equal(await page.isDisabled(checkButton),true);
+ assert.match(await page.textContent('[data-fleet-history]'),/В очереди/);
+ await fits(page,'fleet-running');
+ await capture(page,'fleet-running');
+ Object.assign(queue,{busy:false,paused:true,revision:'rev2',schedule:{enabled:false}});
+ queue.history[0].status='failed';
+ queue.history[0].items[1].status='rolled_back';
+ queue.history[0].items[2]={id:'<a>unknown',status:'skipped'};
+ await poll(page);
+ await page.waitForFunction(()=>document.querySelector('[data-fleet-history]')?.textContent.includes('восстановлена'));
+ assert.match(await page.textContent('#fleet-content'),/Расписание отключено/);
+ assert.equal(await page.locator('[data-fleet-history] a').count(),0);
+ assert.equal(await page.locator('[data-fleet-stop]').count(),0);
+ assert.equal(await page.isDisabled(checkButton),false);
+ assert.deepEqual(plans,[]);
+});
+test('Rejected stale schedule never overwrites the new one and retains edits until explicitly refreshed',async t=>{
+ const {page,queue,plans}=await updates(t,'en',{},{schedule:activeSchedule});
+ await page.click('[data-fleet-edit]');
+ await page.fill('[data-fleet-time]','05:20');
+ assert.equal(await page.isDisabled(reviewUpdates),false);
+ queue.revision='rev2';
+ await poll(page);
+ await page.waitForSelector('[data-fleet-stale]:visible');
+ assert.equal(await page.isDisabled(reviewUpdates),true);
+ assert.equal(await page.isDisabled('[data-fleet-stop]'),true);
+ assert.equal(await page.inputValue('[data-fleet-time]'),'05:20');
+ assert.deepEqual(plans,[]);
+});
+test('Applying an approved update returns to the Updates tab with its history',async t=>{
+ const {page,applied,queue}=await updates(t,'en');
+ await page.check(pick('peer1'));
+ await page.click(checkButton);
+ await page.click(reviewUpdates);
+ await page.waitForSelector('#confirm[open]');
+ queue.busy=true;queue.history=[historyItem];
+ await page.click('#confirm-apply');
+ await page.waitForSelector('[data-fleet-progress]:visible');
+ assert.deepEqual(applied,[{plan_id:'review'}]);
+ assert.equal(await page.getAttribute(updatesTab,'aria-pressed'),'true');
+ assert.match(await page.textContent('[data-fleet-history]'),/Queued/);
+});
+test('A late response to a release check after leaving Updates cannot re-enable an editor',async t=>{
+ const {page,plans}=await updates(t,'en');
+ let finish;
+ const hold=new Promise(resolve=>{finish=resolve});
+ await page.route('**/api/fleet-check',async route=>{
+  await hold;
+  return route.fulfill({json:{realm:'scope1',kind:'panel',latest:'1.37.0'}});
+ });
+ await page.check(pick('peer1'));
+ await page.click(checkButton);
+ await page.waitForSelector('[data-fleet-check]:disabled');
+ page.once('dialog',dialog=>dialog.accept());
+ await page.click('[data-fleet-tab=routers]');
+ finish();
+ await page.waitForSelector(openOffice);
+ await page.click(updatesTab);
+ await page.waitForSelector(checkButton);
+ assert.equal(await page.isDisabled(reviewUpdates),true);
+ assert.equal(await page.textContent('[data-fleet-latest]'),'');
+ assert.deepEqual(plans,[]);
+});

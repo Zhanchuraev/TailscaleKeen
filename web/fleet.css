@@ -36,11 +36,40 @@
 #fleet-content .fleet-prefixes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:0 20px;list-style:none;padding:0;max-height:480px;overflow:auto}
 #fleet-content .fleet-prefixes li{border-bottom:1px solid var(--line);padding:10px 0}
 #fleet-access .section-heading{margin-top:18px}
-#fleet-access .fleet-grants th:last-child{width:35%}
-#fleet-access .fleet-grants select{width:100%;max-width:320px}
+#fleet-access .fleet-grants th:last-child{width:42%}
+#fleet-access .fleet-grants select{width:100%;max-width:400px}
 #fleet-access .form-actions{display:flex;gap:16px;flex-wrap:wrap}
 #fleet-access .form-actions button{height:auto;white-space:normal}
 #fleet-access [data-fleet-count].warn{color:var(--danger)}
+#fleet-updates .fleet-update-fields,#fleet-updates .fleet-clock,#fleet-content .fleet-schedule{display:flex;align-items:center;flex-wrap:wrap;gap:16px;margin:20px 0}
+#fleet-updates .fleet-update-fields>label,#fleet-updates .fleet-clock>label{margin:0;min-width:0;max-width:310px;flex:1 1 190px}
+#fleet-updates .fleet-clock>label{max-width:186px}
+#fleet-updates .fleet-clock[hidden],#fleet-updates [hidden]{display:none}
+#fleet-updates .fleet-clock fieldset{display:flex;flex-wrap:wrap;gap:4px 16px;padding:0;margin:0;border:0;min-width:0}
+#fleet-updates .fleet-clock legend{font-size:12px;color:var(--muted);padding:0}
+#fleet-updates .fleet-clock fieldset label,#fleet-updates .fleet-target{display:flex;align-items:center;gap:10px;cursor:pointer;margin:0;min-height:32px}
+#fleet-updates input[type=checkbox]{appearance:auto;width:17px;height:17px;accent-color:var(--blue)}
+#fleet-updates input[type=checkbox]::after{display:none}
+#fleet-updates input[type=checkbox]:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+#fleet-updates [data-fleet-latest]:empty{display:none}
+#fleet-updates .section-heading{margin:24px 0 12px}
+#fleet-updates .section-heading button{min-height:32px}
+#fleet-updates .fleet-targets th:first-child{width:33%}
+#fleet-updates .fleet-targets th:nth-child(2){width:18%}
+#fleet-updates .fleet-targets th:last-child{width:112px}
+#fleet-updates .fleet-targets td:last-child{text-align:right}
+#fleet-updates .form-actions{align-items:center;flex-wrap:wrap;display:flex;gap:12px}
+#fleet-updates [data-fleet-hint]{color:var(--muted)}
+#fleet-updates button,#fleet-content .fleet-schedule button{white-space:normal;height:auto}
+#fleet-content .fleet-schedule{border-block:1px solid var(--line);padding:14px 0}
+#fleet-content .fleet-schedule>div{flex:1 1 260px;min-width:0}
+#fleet-content [data-fleet-history]{margin-top:32px}
+#fleet-content [data-fleet-history]:has(+form){margin:16px 0 24px}
+#fleet-content [data-fleet-history] details{margin-top:0;border-bottom:1px solid var(--line)}
+#fleet-content [data-fleet-history] summary{line-height:24px;padding:12px 0}
+#fleet-content [data-fleet-history] .status-badge{white-space:normal;vertical-align:middle;margin-right:6px}
+#fleet-content [data-fleet-history] ul{list-style:none;margin:0;padding:0 0 10px 20px}
+#fleet-content [data-fleet-history] li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0}
 @container fleet (max-width:990px){
  #fleet-content .fleet-routers :is(thead,tbody,tr,td),#fleet-content .fleet-clients :is(thead,tbody,tr,td){display:block;width:100%}
  #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients) thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -51,6 +80,14 @@
  #fleet-content .fleet-table tr td:last-child:empty{display:none}
 }
 @container fleet (max-width:640px){
+ #fleet-updates .fleet-update-fields>label,#fleet-updates .fleet-clock>label{flex-basis:100%;max-width:none}
+ #fleet-updates .fleet-targets,#fleet-updates .fleet-targets :is(thead,tbody,tr,td){display:block;width:100%}
+ #fleet-updates .fleet-targets thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #fleet-updates .fleet-targets tr{border-top:1px solid var(--line);padding-block:12px}
+ #fleet-updates .fleet-targets tr td{width:100%;padding:4px 0;text-align:left;min-height:0;border:none}
+ #fleet-updates .fleet-targets tr td[data-label]{display:grid;grid-template-columns:42% 1fr;gap:0 10px}
+ #fleet-content [data-fleet-history] ul{padding-left:0}
+ #fleet-content [data-fleet-history] li{flex-wrap:wrap}
  #fleet-content .fleet-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
  #fleet-content .fleet-stats dd{font-size:17px}
  #fleet-content .fleet-grants,#fleet-content .fleet-grants :is(thead,tbody,tr,td){display:block;width:100%}
@@ -59,6 +96,10 @@
  #fleet-content .fleet-table.fleet-grants tr td{width:100%;padding:4px 0;min-height:0;text-align:left;border:none}
  #fleet-access .fleet-grants select{max-width:none}
  #fleet-content .fleet-table.fleet-grants td:nth-child(2){color:var(--muted);font-size:12px}
- #fleet-content .serve-tabs button{font-size:14px;padding:8px;white-space:normal;height:auto}
+ #fleet-content .serve-tabs{flex-wrap:nowrap}
+ #fleet-content .serve-tabs button{min-width:0;font-size:14px;padding:8px;white-space:normal;height:auto;overflow-wrap:normal}
  #fleet-content .fleet-table:is(.fleet-overlaps,.fleet-settings) :is(td,th){font-size:13px;padding:8px 5px}
+}
+@container fleet (max-width:340px){
+ #fleet-content .serve-tabs button{font-size:13px;padding-inline:4px}
 }

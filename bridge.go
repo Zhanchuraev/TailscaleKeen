@@ -24,6 +24,8 @@ var actionLabels = map[string]string{
 	"service-catalog":    "Каталог сети",
 	"fleet-access":       "Доступ к роутеру",
 	"fleet-wake":         "Пробуждение через роутер",
+	"fleet-run":          "Обновление роутеров",
+	"fleet-schedule":     "Расписание обновлений",
 	"service-share":      "Общий доступ",
 	"taildrive":          "Taildrive",
 	"service-funnel":     "Публичная ссылка Funnel",
@@ -214,6 +216,10 @@ func (s *Service) plan(fields M) (M, error) {
 			}
 		case "fleet-access":
 			if err = s.planFleetAccess(params, snap, preview); err != nil {
+				return nil, err
+			}
+		case "fleet-run", "fleet-schedule":
+			if err = s.planFleetUpdates(action, params, snap, record, preview); err != nil {
 				return nil, err
 			}
 		case "fleet-wake":
@@ -521,6 +527,8 @@ func (s *Service) executePlan(r M, log func(string)) (any, error) {
 		return s.applyServiceDomains(r)
 	case "fleet-access":
 		return s.applyFleetAccess(r)
+	case "fleet-run", "fleet-schedule":
+		return s.applyFleetUpdates(r)
 	case "fleet-wake":
 		return s.applyFleetWake(r)
 	case "service-catalog":

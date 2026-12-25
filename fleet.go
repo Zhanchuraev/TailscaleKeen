@@ -76,6 +76,8 @@ func (s *Service) fleetRead(ctx context.Context, snap, row M, local fleetReport,
 	}
 	row["status"], row["role"], row["version"] = v.Status, v.Role, v.Version
 	if v.Report != nil {
+		row["updates"] = fleetCanUpdate(v.Role)
+		row["official"] = fleetCanUpdate(v.Role) && !v.Modified
 		row["report"] = v.Report
 		row["compare"] = fleetCompare(local, *v.Report)
 	}
@@ -113,6 +115,8 @@ func (s *Service) fleetView(parent context.Context, p M) (M, error) {
 	}
 	self := M{"id": id, "name": routerClientLabel(gs(me, "HostName")), "ip": listIP(me).String(), "port": fleetPortOf(s), "online": gb(snap, "online"), "version": Version, "role": "wake", "status": "ready", "report": local}
 	ready := s.catalogOnline(snap) && lanServiceReady(snap)
+	self["updates"] = ready
+	self["official"] = currentAWG(s) == ""
 	peers, choices := fleetCandidates(snap, acl)
 	out := M{"realm": acl.Realm, "revision": acl.revision(), "ready": ready, "self": self, "peers": peers, "choices": choices, "access": acl.Grants, "truncated": len(choices) > len(peers)}
 	if detail {
@@ -178,7 +182,7 @@ func (s *Service) planFleetWake(p, snap, record, preview M) error {
 	if e != nil {
 		return e
 	}
-	if v.Role == "wake" && v.Report != nil {
+	if fleetCanWake(v.Role) && v.Report != nil {
 		for _, c := range v.Report.Clients {
 			if c.Wake == gs(p, "target") && !c.Online {
 				_, labels := lanServicePeerRows(snap)

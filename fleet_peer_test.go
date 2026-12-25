@@ -74,7 +74,7 @@ func TestFleetCandidates(t *testing.T) {
 
 func TestFleetBoundRequest(t *testing.T) {
 	app := testPanel(t)
-	q := fleetRequest{fleetProtocol, "node9", "123", "summary", randHex(16), ""}
+	q := fleetRequest{fleetProtocol, "node9", "123", "summary", randHex(16), "", nil}
 	request := func() *http.Request {
 		r := httptest.NewRequest("POST", fleetEndpoint, strings.NewReader(string(jsonBytes(q))))
 		r.Header.Set("X-TailscaleKeen", fleetProtocol)
@@ -117,7 +117,7 @@ func TestFleetIdentityGrantRevocation(t *testing.T) {
 	path := s.fleetPath(acl.Realm)
 	remote := netip.MustParseAddrPort("100.65.0.18:5599")
 	local := netip.MustParseAddrPort("100.65.0.17:8092")
-	q := fleetRequest{fleetProtocol, "node9", "123", "summary", randHex(16), ""}
+	q := fleetRequest{fleetProtocol, "node9", "123", "summary", randHex(16), "", nil}
 	who := func(ctx context.Context, src string) string {
 		if src != remote.String() {
 			t.Fatal(src)
@@ -165,8 +165,8 @@ func TestFleetIdentityGrantRevocation(t *testing.T) {
 }
 
 func TestFleetReplyValidation(t *testing.T) {
-	q := fleetRequest{fleetProtocol, "node9", "123", "detail", randHex(16), ""}
-	v := fleetReply{fleetProtocol, "123", Version, "view", "ready", q.Nonce, &fleetReport{Routes: []string{}, ClientCount: 1, Clients: []fleetClient{{MAC: "02:11:22:33:44:55", Name: "PC", Wake: strings.Repeat("c", 64)}}}}
+	q := fleetRequest{fleetProtocol, "node9", "123", "detail", randHex(16), "", nil}
+	v := fleetReply{fleetProtocol, "123", Version, "view", "ready", q.Nonce, &fleetReport{Routes: []string{}, ClientCount: 1, Clients: []fleetClient{{MAC: "02:11:22:33:44:55", Name: "PC", Wake: strings.Repeat("c", 64)}}}, false}
 	if v.valid(q) {
 		t.Fatal("wake data for viewer")
 	}

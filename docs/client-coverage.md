@@ -186,6 +186,24 @@ The report displays up to 256 clients, 512 routes and 128 overlaps. A warning in
 
 Expand **Unreachable and offline peers**. Check the panel version, connectivity on the standard port and whether Tailscale allows incoming connections. For **Access required**, grant permission on the router you want to view.
 
+### Update multiple routers
+
+**First upgrade from 1.35.0.** Sign in to each router separately and update its panel to 1.36.0 or later under **Client and panel** (`#system`). This page remains available for local updates. For a shared queue, all participating panels must be reachable on TCP port `8092` over Tailscale IPv4. Check both directions and synchronize the clocks. The controlling router sends the job and each recipient verifies that it can reach the controller over Tailscale.
+
+**Grant permission.** On each remote router, open **My routers → Router access**, choose the controlling node and confirm **View and update**. To retain Wake-on-LAN, select **View, wake and update**. The entire node can initiate installation without another confirmation on the remote router. **View** and **View and wake** do not grant update rights. Upgrading the panel adds no permissions.
+
+**Run now**
+
+1. On the controlling router, open **My routers → Updates**. Under **Component**, choose **TailscaleKeen panel** or **Tailscale client**. Client updates use the official stable channel and exclude AWG clients. Replacing the client briefly interrupts the VPN on the router being updated.
+2. Choose **Now → Check for updates**. Tick individual routers or click **Select available**. A run can include up to 32 routers, including the controlling router. If selected, it updates last.
+3. Click **Review and update**, check the targets and versions, then confirm. If the release changed, check again. The queue updates one router at a time. You may need to sign in again after your panel restarts.
+
+**Scheduled updates.** On the controlling router select a component, **On a schedule**, weekdays, a UTC time and the routers. Click **Review schedule** and confirm. Automatic updates are off by default. This router stores one schedule per network. At the selected time it checks the stable release and installs available updates without asking again. You can close the browser. The controlling router must be running on the selected network. A missed minute does not trigger a late installation. To stop scheduling, click **Disable schedule** and confirm.
+
+**If connectivity fails.** Each recipient saves a settings backup and the previous version's files before installation. It checks the original network, settings and return connection to the controlling router after installation. If that check fails, the recipient attempts to restore the previous version. An error stops the queue. Routers that already completed their updates keep their new versions.
+
+**Update history** retains the last 20 runs. Expand a run to see each router's status. **Rolled back** confirms recovery. For **Failed** or **Interrupted**, check the installed version, connectivity and access on the router. Verify that installation has finished before retrying. Set up scheduling again after an installation failure, interruption or rollback. If the router was offline before installation or denied access, check the configuration before the next scheduled run.
+
 ## Other client features
 
 | Task | Where to find it |

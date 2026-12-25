@@ -1,5 +1,21 @@
 # Изменения
 
+## 1.36.0
+
+**Русский**
+
+- В **Управление → Мои роутеры → Обновления** можно выбрать до 32 роутеров и по очереди обновить панель TailscaleKeen или официальный стабильный клиент Tailscale. Свой роутер обновляется последним. Клиент с AWG сохраняется.
+- Для первого перехода с 1.35.0 обновите каждую панель отдельно в **Клиент и панель**. Права на удалённое обновление выдаются отдельно на каждом роутере. Прежние права просмотра и пробуждения не расширяются.
+- Перед установкой роутер сохраняет копию настроек. После установки проверяет прежнюю сеть Tailscale и обратную связь с управляющим роутером. При потере связи во время проверки запускается откат. Ошибка останавливает очередь.
+- Расписание по дням недели и времени UTC включается явно и работает при закрытом браузере. В журнале доступны результаты последних 20 запусков.
+
+**English**
+
+- In **Management → My routers → Updates**, select up to 32 routers to update the TailscaleKeen panel or the official stable Tailscale client one at a time. The controlling router goes last. Existing AWG clients are preserved.
+- When upgrading from 1.35.0, update each panel separately under **Client and panel** first. Each router grants update rights explicitly. Existing view and wake permissions stay unchanged.
+- Before installation, the router saves a settings backup. After installation, it verifies its original Tailscale network and the return connection to the controlling router. Losing connectivity during this check triggers rollback. An error stops the queue.
+- Opt in to scheduled updates by weekday and UTC time. The schedule runs with your browser closed. Update history shows the last 20 runs.
+
 ## 1.35.0
 
 **Русский**

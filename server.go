@@ -536,6 +536,8 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.lanServiceView()
 	case path == "/api/fleet":
 		data, err = svc.fleetView(r.Context(), nil)
+	case path == "/api/fleet-updates":
+		data, err = svc.fleetUpdatesView()
 	case path == "/api/service-catalog":
 		data, err = svc.serviceCatalogView()
 	case path == "/api/service-funnel":
@@ -691,6 +693,8 @@ func (a *App) doPost(r *http.Request) reply {
 			return errReply(E(fleetStale, 409), generic)
 		}
 		result, err = svc.fleetView(r.Context(), data)
+	case path == "/api/fleet-check":
+		result, err = svc.fleetCheck(data)
 	case path == "/api/service-catalog-read":
 		result, err = svc.readServiceCatalog(r.Context(), data)
 	case path == "/api/share-usb-list":

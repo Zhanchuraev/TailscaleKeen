@@ -21,7 +21,7 @@ const (
 	fleetDamaged     = "Не удалось прочитать права роутеров. Доступ закрыт."
 	fleetSaveError   = "Не удалось подтвердить сохранение прав роутеров."
 	fleetGrantNotice = "Разрешение действует для всего выбранного узла Tailscale. Он увидит нагрузку, настройки маршрутизации, адреса и имена клиентов. Пробуждение даёт право отправлять Wake-on-LAN."
-	fleetGrantStop   = "Другие роутеры больше не смогут получать сведения и отправлять команды пробуждения."
+	fleetGrantStop   = "Другие роутеры больше не смогут получать сведения, отправлять команды пробуждения и запускать обновления."
 	fleetWakeNotice  = "Выбранный роутер отправит пакет Wake-on-LAN в свою сеть. Пробуждение зависит от настроек компьютера."
 	fleetWakeUnknown = "Роутер не подтвердил отправку. Проверьте устройство перед повтором."
 	fleetWakeSent    = "Роутер подтвердил отправку пакета. Обновите список клиентов через несколько секунд."
@@ -29,10 +29,12 @@ const (
 )
 
 type fleetRuntime struct {
-	mu       sync.Mutex
-	viewing  atomic.Bool
-	serving  atomic.Int32
-	lastWake time.Time
+	queue     fleetQueue
+	installMu sync.Mutex
+	mu        sync.Mutex
+	viewing   atomic.Bool
+	serving   atomic.Int32
+	lastWake  time.Time
 }
 type fleetGrant struct {
 	ID   string `json:"id"`
@@ -48,7 +50,7 @@ func (c fleetAccess) valid(self string) bool {
 		return false
 	}
 	for i, g := range c.Grants {
-		if !lanPeerID.MatchString(g.ID) || g.ID == self || (g.Role != "view" && g.Role != "wake") || i > 0 && c.Grants[i-1].ID >= g.ID {
+		if !lanPeerID.MatchString(g.ID) || g.ID == self || !fleetRole(g.Role) || i > 0 && c.Grants[i-1].ID >= g.ID {
 			return false
 		}
 	}
@@ -106,7 +108,7 @@ func (s *Service) fleetChange(p, snap M) (fleetAccess, fleetAccess, error) {
 	for _, g := range next.Grants {
 		// Preserve the ability to revoke offline, expired and absent peers.
 		prior := old.role(g.ID)
-		if prior == g.Role || prior == "wake" && g.Role == "view" {
+		if prior == g.Role || prior == "manage" || prior != "none" && g.Role == "view" {
 			continue
 		}
 		if !s.catalogOnline(snap) || !lanServiceReady(snap) || known[g.ID] == "" {
@@ -123,7 +125,8 @@ func (s *Service) planFleetAccess(p, snap, preview M) error {
 	}
 	_, known := lanServicePeerRows(snap)
 	changes := []M{}
-	roles := map[string]string{"none": "Нет доступа", "view": "Просмотр", "wake": "Просмотр и пробуждение"}
+	roles := map[string]string{"none": "Нет доступа", "view": "Просмотр", "wake": "Просмотр и пробуждение", "update": "Просмотр и обновления", "manage": "Просмотр, пробуждение и обновления"}
+	addedUpdate := false
 	for _, g := range append(slices.Clone(old.Grants), next.Grants...) {
 		before, after := old.role(g.ID), next.role(g.ID)
 		if before == after || g.Role == after && before != "none" {
@@ -134,9 +137,13 @@ func (s *Service) planFleetAccess(p, snap, preview M) error {
 			name = g.ID
 		}
 		changes = append(changes, M{"name": name, "before": roles[before], "after": roles[after]})
+		addedUpdate = addedUpdate || fleetCanUpdate(after) && !fleetCanUpdate(before)
 	}
 	preview["changes"] = changes
 	preview["message"] = fleetGrantNotice
+	if addedUpdate {
+		preview["message"] = fleetUpdateNotice
+	}
 	if len(next.Grants) == 0 {
 		preview["message"] = fleetGrantStop
 	}

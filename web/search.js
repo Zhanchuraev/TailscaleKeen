@@ -52,6 +52,7 @@ function initSettingsSearch(){
   ['peers','#peer-search','Клиенты','устройства peers devices ip адреса'],
   ['fleet','[data-fleet-tab="routers"]','Мои роутеры','другие роутеры все панели сравнение маршрутов конфликты нагрузка routers fleet'],
   ['fleet','[data-fleet-tab="access"]','Доступ к роутеру','разрешения роутеры управление пробуждение wake router access'],
+  ['fleet','[data-fleet-tab="updates"]','Обновление роутеров','расписание очередь автоматическое обновление откат история обновлений fleet updates schedule history'],
   ['files','[data-file-tab="taildrive"]','Сетевой диск','taildrive webdav общие папки usb network drive'],
   ['files','#drop-title','Входящие','taildrop папка файлы получить download inbox'],
   ['files','#drop-send-title','Отправить файл','taildrop передача файлов send upload'],

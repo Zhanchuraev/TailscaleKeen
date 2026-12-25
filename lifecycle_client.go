@@ -208,6 +208,13 @@ func validClientRequest(fresh, awg bool, action string) bool {
 	return action == "" || action == "restore_official" || action == "repair_official"
 }
 func installClientPair(s *Service, fresh, awg bool, awgPlan M) (result M, failure error) {
+	return installClientPairPinned(s, fresh, awg, awgPlan, nil)
+}
+
+func installClientPairPinned(s *Service, fresh, awg bool, awgPlan M, pin *fleetPin) (result M, failure error) {
+	if pin != nil && (fresh || awg || awgPlan != nil || !pin.valid()) {
+		return nil, E(fleetStale, 409)
+	}
 	if runtime.GOARCH != "arm64" {
 		return nil, E("Tailscale ARM64 package requires aarch64")
 	}
@@ -266,6 +273,9 @@ func installClientPair(s *Service, fresh, awg bool, awgPlan M) (result M, failur
 		}
 	}
 	ver := gs(info, "latest")
+	if pin != nil && !pin.clientRelease(info) {
+		return nil, E(fleetStale, 409)
+	}
 	if !fresh && !gb(info, "available") {
 		return M{"version": gs(info, "current"), "changed": false}, nil
 	}
@@ -330,6 +340,9 @@ func installClientPair(s *Service, fresh, awg bool, awgPlan M) (result M, failur
 				return nil, E("Cannot verify the identity of the running client")
 			}
 			before = nil
+		}
+		if pin != nil && (before == nil || !pin.matches(s.tun, before, fleetReachable) || versionOf(gs(before, "version")) != gs(info, "current")) {
+			return nil, E(fleetStale, 409)
 		}
 		if restoring {
 			live, e := s.readAWG()
@@ -424,6 +437,11 @@ func installClientPair(s *Service, fresh, awg bool, awgPlan M) (result M, failur
 				return nil, err
 			}
 		}
+		if pin != nil {
+			if err = pin.backup(s); err != nil {
+				return nil, err
+			}
+		}
 		network = captureClientNetwork(s, before)
 		if err = control("stop"); err != nil {
 			if active, probeErr := verifiedRunningTUN("/"); before != nil && probeErr == nil && active == "" {
@@ -464,6 +482,14 @@ func installClientPair(s *Service, fresh, awg bool, awgPlan M) (result M, failur
 		}
 		rollbackErr := rollbackClientPair(verifiedRunningTUN, control, restore, before != nil)
 		s.ts.invalidate()
+		if pin != nil && rollbackErr == nil {
+			rollbackErr = pin.verify(s, network, gs(before, "version"))
+			if rollbackErr == nil {
+				result = M{"rolled_back": true}
+				failure = fleetRollbackError{failure}
+				return
+			}
+		}
 		failure = clientRollbackFailure(failure, rollbackErr)
 	}()
 	for _, n := range bins {
@@ -526,7 +552,12 @@ func installClientPair(s *Service, fresh, awg bool, awgPlan M) (result M, failur
 		if _, err = routerOp(s, "policy-sync", M{"policies": policies, "has_exit": gs(gm(after, "prefs"), "ExitNodeID") != ""}); err != nil {
 			return nil, err
 		}
-		if err = network.verify(s, after); err != nil {
+		if pin != nil {
+			err = pin.verify(s, network, "")
+		} else {
+			err = network.verify(s, after)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}

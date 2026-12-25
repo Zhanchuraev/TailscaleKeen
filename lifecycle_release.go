@@ -371,10 +371,15 @@ func updateJournal(state string, record M, status string, cause error) error {
 		delete(record, "token")
 		delete(record, "files")
 		delete(record, "binary_sha256")
+		delete(record, "fleet_guard")
 	}
 	return writeJSON(filepath.Join(state, "panel-update", "transaction.json"), record)
 }
 func schedulePanel(s *Service, p M) (M, error) {
+	return schedulePanelPinned(s, p, nil)
+}
+
+func schedulePanelPinned(s *Service, p M, pin *fleetPin) (M, error) {
 	if s.state != liveState {
 		return nil, E("Panel self-update requires installed state")
 	}
@@ -387,6 +392,9 @@ func schedulePanel(s *Service, p M) (M, error) {
 	}
 	if want := gs(p, "version"); want != "" && want != gs(info, "latest") {
 		return nil, E("Release changed; review again", 409)
+	}
+	if pin != nil && (!pin.valid() || pin.Target != gs(info, "latest") || !newer(pin.Target, Version)) {
+		return nil, E(fleetStale, 409)
 	}
 	if !gb(info, "available") {
 		return M{"changed": false, "version": Version, "message": "Установлена актуальная версия панели"}, nil
@@ -425,6 +433,12 @@ func schedulePanel(s *Service, p M) (M, error) {
 		return nil, err
 	}
 	rec := M{"id": id, "version": v, "from_version": Version, "started_at": time.Now().Unix(), "token": randHex(16), "binary_sha256": digest}
+	if pin != nil {
+		if err = pin.backup(s); err != nil {
+			return nil, err
+		}
+		rec["fleet_guard"] = pin
+	}
 	if err = updateJournal(s.state, rec, "prepared", nil); err != nil {
 		return nil, err
 	}

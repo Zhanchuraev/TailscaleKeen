@@ -22,12 +22,13 @@ const (
 )
 
 type fleetRequest struct {
-	Protocol string `json:"protocol"`
-	Source   string `json:"source"`
-	Target   string `json:"target"`
-	Op       string `json:"op"`
-	Nonce    string `json:"nonce"`
-	Wake     string `json:"wake,omitempty"`
+	Protocol string        `json:"protocol"`
+	Source   string        `json:"source"`
+	Target   string        `json:"target"`
+	Op       string        `json:"op"`
+	Nonce    string        `json:"nonce"`
+	Wake     string        `json:"wake,omitempty"`
+	Install  *fleetCommand `json:"install,omitempty"`
 }
 type fleetReply struct {
 	Protocol string       `json:"protocol"`
@@ -37,6 +38,7 @@ type fleetReply struct {
 	Status   string       `json:"status"`
 	Nonce    string       `json:"nonce"`
 	Report   *fleetReport `json:"report,omitempty"`
+	Modified bool         `json:"modified,omitempty"`
 }
 
 func (q fleetRequest) valid() bool {
@@ -45,9 +47,11 @@ func (q fleetRequest) valid() bool {
 	}
 	switch q.Op {
 	case "summary", "detail":
-		return q.Wake == ""
+		return q.Wake == "" && q.Install == nil
 	case "wake":
-		return serviceScopeRE.MatchString(q.Wake)
+		return serviceScopeRE.MatchString(q.Wake) && q.Install == nil
+	case "install", "install-status":
+		return q.Wake == "" && q.Install != nil && q.Install.valid()
 	}
 	return false
 }
@@ -56,18 +60,21 @@ func (v fleetReply) valid(q fleetRequest) bool {
 		return false
 	}
 	if v.Status == "locked" {
-		return v.Report == nil && v.Role == "none"
+		return v.Report == nil && v.Role == "none" && !v.Modified
 	}
-	if v.Role != "view" && v.Role != "wake" {
+	if !fleetRole(v.Role) || v.Modified && !fleetCanUpdate(v.Role) {
 		return false
 	}
+	if q.Install != nil {
+		return fleetCanUpdate(v.Role) && v.Report == nil && !v.Modified && fleetInstallStatus(v.Status)
+	}
 	if q.Op == "wake" {
-		return v.Status == "sent" && v.Role == "wake" && v.Report == nil
+		return v.Status == "sent" && fleetCanWake(v.Role) && v.Report == nil && !v.Modified
 	}
 	if v.Status != "ready" || v.Report == nil || !v.Report.valid(q.Op == "detail") {
 		return false
 	}
-	if v.Role == "view" {
+	if !fleetCanWake(v.Role) {
 		for _, c := range v.Report.Clients {
 			if c.Wake != "" {
 				return false
@@ -148,20 +155,21 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 	locked := jsonReply(200, response)
 	acl, e := s.fleetAccess(snap)
 	role := acl.role(q.Source)
-	if e != nil || role == "none" || q.Op == "wake" && role != "wake" {
+	if e != nil || role == "none" || q.Op == "wake" && !fleetCanWake(role) || q.Install != nil && !fleetCanUpdate(role) {
 		return locked
 	}
-	if q.Op != "wake" {
+	if q.Op != "wake" && q.Install == nil {
 		v, e := s.fleetReport(snap, q.Op == "detail")
 		if e != nil {
 			return no
 		}
-		if role != "wake" {
+		if !fleetCanWake(role) {
 			for i := range v.Clients {
 				v.Clients[i].Wake = ""
 			}
 		}
 		response.Report = &v
+		response.Modified = fleetCanUpdate(role) && currentAWG(s) != ""
 	}
 	// Check the identity, current profile and grants again after any slow
 	// inventory work. Serialize the final send with local revocations.
@@ -180,6 +188,10 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 	}
 	response.Role = role
 	response.Status = "ready"
+	if q.Install != nil {
+		response.Status = s.fleetReceive(after, q)
+		return jsonReply(200, response)
+	}
 	if q.Op == "wake" {
 		if time.Since(s.fleet.lastWake) < 5*time.Second {
 			return jsonReply(429, M{})

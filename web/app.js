@@ -2738,7 +2738,7 @@ $('#confirm-apply').onclick=async()=>{
    $('#confirm .dialog-actions [value=cancel]').focus();
    return;
   }
-  if((egress||policyHook.handles(preview.action)||['wake','exit_failover','fleet-access','fleet-wake'].includes(preview.action))&&pendingPlan===preview){
+  if((egress||policyHook.handles(preview.action)||['wake','exit_failover','fleet-access','fleet-wake','fleet-run','fleet-schedule'].includes(preview.action))&&pendingPlan===preview){
     if(egress)void egress.load();
     if(policyHook.handles(preview.action))void policyHook.recheck();
     if(preview.action==='exit_failover')void refresh();

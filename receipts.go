@@ -28,7 +28,7 @@ func (s *Service) updateActive() bool {
 }
 func (s *Service) updateStatus() M {
 	record := s.updateRecord()
-	for _, k := range []string{"token", "files", "before_config", "before_manifest"} {
+	for _, k := range []string{"token", "files", "before_config", "before_manifest", "fleet_guard"} {
 		delete(record, k)
 	}
 	return record

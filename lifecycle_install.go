@@ -95,7 +95,13 @@ func activatePanel(binary string, cfg M, rec M) error {
 // The caller holds the installation's operation lock until activation or recovery finishes.
 func activatePanelAt(root, binary string, cfg M, rec M,
 	control func(string, string, time.Duration) error, check func(M, string, bool) bool,
-	finish func(*Service, M) (any, error)) (failure error) {
+	finish func(*Service, M) (any, error)) error {
+	return activateGuardedPanelAt(root, binary, cfg, rec, control, check, finish, prepareFleetPanel)
+}
+
+func activateGuardedPanelAt(root, binary string, cfg M, rec M,
+	control func(string, string, time.Duration) error, check func(M, string, bool) bool,
+	finish func(*Service, M) (any, error), prepare func(string, string, bool, M) (func() error, error)) (failure error) {
 	under := func(path string) string { return filepath.Join(root, strings.TrimPrefix(path, "/")) }
 	appDir, state, init := under(appPath), under(liveState), under(panelInit)
 	// Older releases own routes and firewall rules this release cannot safely
@@ -151,6 +157,10 @@ func activatePanelAt(root, binary string, cfg M, rec M,
 		oldVersion = strings.TrimSpace(string(b))
 	}
 	wasConfigured := gs(readJSON(filepath.Join(state, "auth.json")), "password_hash") != ""
+	checkNetwork, err := prepare(state, oldVersion, had && wasConfigured, rec)
+	if err != nil {
+		return err
+	}
 	defer func() {
 		if failure == nil || (!stopped && !swapped) {
 			return
@@ -197,6 +207,10 @@ func activatePanelAt(root, binary string, cfg M, rec M,
 				errs = append(errs, e)
 			} else if !check(old, oldVersion, wasConfigured) {
 				errs = append(errs, E("Previous panel did not pass its health check"))
+			} else if checkNetwork != nil {
+				if e := checkNetwork(); e != nil {
+					errs = append(errs, e)
+				}
 			}
 		}
 		failure = errors.Join(append([]error{failure}, errs...)...)
@@ -282,6 +296,11 @@ func activatePanelAt(root, binary string, cfg M, rec M,
 	legacy, err := finish(svc, config)
 	if err != nil {
 		return err
+	}
+	if checkNetwork != nil {
+		if err = checkNetwork(); err != nil {
+			return err
+		}
 	}
 	if rec != nil {
 		rec["legacy_integration"] = legacy
