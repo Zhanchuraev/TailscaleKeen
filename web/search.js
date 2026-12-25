@@ -60,6 +60,8 @@ function initSettingsSearch(){
   ['awg','h1','AmneziaWG','awg 3.1 wireguard профиль'],
   ['monitor','h1','Состояние сети','мониторинг задержка потери доступность latency loss'],
   ['overview','h1','Системный монитор','обзор статус трафик скорость traffic status dashboard'],
+  ['diagnostics','#traffic-destination','Проверка маршрута','адрес устройство интернет выход политика tcp udp traffic path route destination'],
+  ['diagnostics','#coexist-check','Центр устранения проблем','конфликты службы проверка совместимость diagnostics conflicts xkeen xray zerotier hydraroute neofit adguard dns netfilter'],
   ['diagnostics','#ping-form','Проверка устройства','ping пинг связь'],
   ['diagnostics','[data-diag=netcheck]','Соединение и DERP','netcheck nat udp relay ретранслятор'],
   ['diagnostics','[data-diag=routes]','Правила маршрутизации','таблица маршрутов rules routing'],

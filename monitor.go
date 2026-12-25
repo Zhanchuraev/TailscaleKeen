@@ -11,6 +11,7 @@ import (
 // Active checks must not block readers of the passive snapshot.
 type networkMonitor struct {
 	passive, active monitorSample
+	coexist         monitorSample
 	exportMu        sync.Mutex
 	historyMu       sync.Mutex
 	history         monitorHistory

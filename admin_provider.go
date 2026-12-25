@@ -56,6 +56,8 @@ type adminDevice struct {
 	LastSeen          string   `json:"lastSeen"`
 	Created           string   `json:"created"`
 	Expiry            string   `json:"expiry"`
+	Expired           bool     `json:"expired,omitempty"`
+	OverlapApprovals  []int    `json:"overlapApprovals,omitempty"`
 	Tags              []string `json:"tags"`
 	Authorized        *bool    `json:"authorized,omitempty"`
 	Revision          string   `json:"revision,omitempty"`
@@ -121,6 +123,7 @@ type adminNode struct {
 	ID, NodeID, Name, Hostname, User             string
 	LastSeen, Created, Expiry, Expires, Revision string
 	ConnectedToControl, KeyExpiryDisabled        bool
+	Expired                                      bool
 	Authorized, Approved                         *bool
 	Tags, Addresses                              []string
 	Owner                                        struct {
@@ -148,9 +151,38 @@ func (n adminNode) public(cloud bool) adminDevice {
 	} else {
 		d.User, d.UserID = n.Owner.User.public(false).Name, n.Owner.User.ID
 		d.Authorized, d.Expiry, d.Revision = n.Approved, n.Expiry, n.Revision
+		d.Expired = n.Expired
 		d.Tags = append([]string{}, n.Owner.Tags...)
 	}
 	return d
+}
+
+// Headscale v0 matches approved routes by exact prefix. Flag unmatched
+// approvals that cover or sit inside an advertised network for review.
+// Neither side of the Exit Node pair should match ordinary subnets.
+func (d adminDevice) overlapApprovals() []int {
+	if d.RoutesUnavailable || len(d.Advertised) == 0 || len(d.Approved) == 0 {
+		return nil
+	}
+	announced := make([]netip.Prefix, 0, len(d.Advertised))
+	exact := make(map[string]bool, len(d.Advertised))
+	for _, s := range d.Advertised {
+		if p, err := netip.ParsePrefix(s); err == nil && p.Bits() > 0 {
+			announced = append(announced, p.Masked())
+			exact[s] = true
+		}
+	}
+	overlaps := routeOverlapCheck(announced)
+	var indices []int
+	for i, s := range d.Approved {
+		if exact[s] {
+			continue
+		}
+		if p, err := netip.ParsePrefix(s); err == nil && p.Bits() > 0 && overlaps(p) {
+			indices = append(indices, i)
+		}
+	}
+	return indices
 }
 
 const (
@@ -343,6 +375,9 @@ func (a *adminAPI) overview() (adminOverview, error) {
 		}
 		for _, n := range rows {
 			d := n.public(a.cloud)
+			if !a.cloud {
+				d.OverlapApprovals = d.overlapApprovals()
+			}
 			if ids[d.ID] || !a.validID(d.ID) {
 				return errAdminInvalid
 			}

@@ -118,6 +118,15 @@ Go handles panel startup, shutdown, PID checks, log rotation, route planning and
 
 The initial shell bootstrap verifies SHA-256 before executing the binary. HTML, CSS and JavaScript are embedded. The archive retains small adapters for the 1.2.0 updater. Python is not required for native installs.
 
+## Route checks and troubleshooting
+
+1. In **Diagnostics → Check a route**, choose the router or a LAN device with a unique IPv4 address. Enter one IP or domain, select TCP or UDP and a port. A domain query uses the router's resolver, which may return different addresses from the device. Expand each result to compare up to eight unique IPv4 and IPv6 addresses.
+2. Compare the unmarked kernel lookup with the client's IPv4 policy and the panel's LAN rules. The client lookup uses its source address and ingress interface. When the client's IPv6 source is unknown, the panel leaves that lookup unavailable. The port and protocol are used for permission and schedule checks. No connection is opened to the destination service. Packet marks, other filters and controller ACLs can affect actual traffic.
+3. Run **Troubleshooting → Check compatibility**. Review subnet overlaps, rule priorities, marks, chain order, DNS redirection and TPROXY. File, process and chain evidence is listed separately. Missing data is flagged. Checks are cached for up to 15 seconds and the route map for up to 20 seconds. Follow the links to review settings. Repairs for supported refresh hooks require confirmation and retain a backup. Other packages' rules stay untouched.
+4. For Headscale, use **Network checks** to review unavailable routers and exit nodes, expiring keys, common subnets and approvals without active advertisements. Check prefix lengths and possible failover before revoking any approval. **Access rules** identifies broad ACL or grant entries separately.
+
+The overview reads the SoC or CPU [thermal zone](https://github.com/torvalds/linux/blob/master/Documentation/ABI/testing/sysfs-class-thermal) with the normal dashboard refresh. If no suitable sensor is available the reading is shown as unavailable.
+
 ## Network health
 
 Open **Status → Network health** to troubleshoot a peer that appears online but whose subnet is unreachable. The overview links to this page and warns 14 days before the router key expires when the client reports an expiry date.

@@ -172,7 +172,7 @@ const networkAdmin=(()=>{
    return;
   }
   let login=null,state=null,flight=null,timer,deadline,stale=false;
-  let section='devices',query='',dialog=null,policy=null;
+  let section='devices',query='',dialog=null,policy=null,snapshot='';
   const alive=()=>root.isConnected&&session===owner&&session.authenticated&&abandon===dispose;
   const connected=()=>alive()&&!!login;
   function forget(){
@@ -381,7 +381,7 @@ const networkAdmin=(()=>{
      if(!current.auto||current.control!==activeControl())writeSaved(owner,true);
     }else if(!state)pauseSaved();
     delete result.savedToken;
-    state=result;stale=false;
+    state=result;stale=false;snapshot=new Date().toISOString();
     dashboard();
     if(notice)toast(notice,true);
     if(saved)status(t('Изменения применены. Список обновлён.','Changes applied. List refreshed.'));
@@ -408,8 +408,9 @@ const networkAdmin=(()=>{
     <button id="admin-devices" type="button" aria-pressed="${section==='devices'}">${devicesLabel} <span class="pill">${state.devices.length}</span></button>
     <button id="admin-users" type="button" aria-pressed="${section==='users'}">${usersLabel} <span class="pill">${state.users.length}</span></button>
     ${hs?`<button id="admin-policy" type="button" aria-pressed="${section==='policy'}">${t('Правила доступа','Access rules')}</button>`:''}
+    ${hs?`<button id="admin-health" type="button" aria-pressed="${section==='health'}">${t('Проверка сети','Network checks')}</button>`:''}
    </div>
-   ${section==='policy'?'':`<div class="section-heading admin-tools">
+   ${section==='policy'||section==='health'?'':`<div class="section-heading admin-tools">
     <input id="admin-filter" class="search" type="search" autocomplete="off" placeholder="${t('Имя, адрес или пользователь','Name, address or user')}" aria-label="${t('Поиск в списке','Search this list')}" maxlength="160">
     ${hs&&!stale?`<div class="actions">${actionButton('admin-new-user',t('Добавить пользователя','Add user'),section==='users'?'primary':'')}${state.users.length?actionButton('admin-register',t('Зарегистрировать устройство','Register device'),section==='devices'?'primary':''):''}</div>`:''}
    </div>`}
@@ -422,7 +423,7 @@ const networkAdmin=(()=>{
    $('#admin-disconnect').onclick=()=>{if(canLeave()){pauseSaved();signIn()}};
    if($('#admin-forget'))$('#admin-forget').onclick=()=>{if(canLeave())removeSaved()};
    $('#admin-refresh').onclick=()=>{if(!flight&&canLeave()){policy=null;void refreshList()}};
-   for(const tab of hs?['users','devices','policy']:['users','devices'])$('#admin-'+tab).onclick=()=>{
+   for(const tab of hs?['users','devices','policy','health']:['users','devices'])$('#admin-'+tab).onclick=()=>{
     if(flight||section===tab||!canLeave())return;
     policy=null;
     section=tab;query='';dashboard();$('#admin-'+tab).focus();
@@ -431,12 +432,136 @@ const networkAdmin=(()=>{
     if(!stale)void readPolicy();
     return;
    }
+   if(section==='health')return healthReport();
    const filter=$('#admin-filter');
    filter.value=query;
    filter.oninput=()=>{query=filter.value;results()};
    if($('#admin-new-user'))$('#admin-new-user').onclick=()=>startAction('createUser');
    if($('#admin-register'))$('#admin-register').onclick=()=>startAction('register');
    results();
+  }
+
+  function healthReport(){
+   const root=$('#admin-results'),now=Date.parse(snapshot),week=7*86400000;
+   const categories=[
+    ['offline',t('Недоступные узлы','Unavailable routers')],
+    ['expiry',t('Срок ключа','Key expiry')],
+    ['shared',t('Общие подсети','Shared subnets')],
+    ['unused',t('Без объявления','Unadvertised')]
+   ];
+   const findings={offline:[],expiry:[],shared:[],unused:[]};
+   const names=new Map(categories),byPrefix=new Map(),index=new Map();
+   let incomplete=0;
+   for(const node of state.devices){
+    index.set(node,[node.id,node.name,node.hostname,node.user,...node.ips,...node.tags].join(' ').toLowerCase());
+    const date=Date.parse(node.expiry),expired=node.expired||date>0&&date<=now;
+    if(expired||date>now&&date-now<=week)findings.expiry.push({nodes:[node],item:
+     expired?t('Ключ истёк','Key expired'):t('До 7 дней','Within 7 days'),info:formatDate(node.expiry)});
+    if(node.routesUnavailable){incomplete++;continue}
+    const ads=new Set(node.advertised);
+    const exit=exitRoutes.some(r=>ads.has(r)),subnets=node.advertised.some(r=>!exitRoute(r));
+    if((exit||subnets)&&(!node.online||node.authorized===false||expired)){
+     const item=[exit?'Exit Node':'',subnets?t('Роутер подсетей','Subnet router'):''].filter(Boolean).join(' · ');
+     const info=expired?t('Ключ истёк','Key expired'):node.authorized===false?t('Без допуска','Not authorized'):t('Нет связи с Headscale','Disconnected from Headscale');
+     findings.offline.push({nodes:[node],item,info});
+    }
+    for(const prefix of ads){
+     if(exitRoute(prefix))continue;
+     const previous=byPrefix.get(prefix);
+     if(!previous)byPrefix.set(prefix,node);
+     else if(Array.isArray(previous))previous.push(node);
+     else byPrefix.set(prefix,[previous,node]);
+    }
+    const overlap=new Set(node.overlapApprovals||[]);
+    node.approved.forEach((prefix,i)=>{
+     if(exitRoute(prefix)||ads.has(prefix))return;
+     findings.unused.push({nodes:[node],item:prefix,route:true,info:overlap.has(i)?
+      t('Есть пересечение с объявленной сетью. Сверьте обе маски.','Overlaps an advertised network. Compare the prefix lengths.'):
+      t('Одобрено, но сейчас не объявляется.','Approved but currently not advertised.')});
+    });
+    if(!exit&&node.approved.some(exitRoute))findings.unused.push({nodes:[node],item:'Exit Node',route:true,
+     info:t('Выход разрешён, но сейчас не объявляется.','Exit approved but currently not advertised.')});
+   }
+   for(const [item,nodes] of byPrefix)if(Array.isArray(nodes))findings.shared.push({nodes,item,info:t('Несколько объявлений. Возможен резерв.','Multiple advertisements. May be intentional failover.')});
+   const hints={
+    offline:t('Проверьте связь с сервером и срок ключа. Здесь видны узлы, объявляющие подсети или Exit Node. Передача пакетов не проверяется.','Check control connectivity and key expiry. These nodes advertise subnets or an exit. Packet delivery is not tested.'),
+    expiry:t('Подготовьте повторный вход до истечения ключа. Для устройства с истёкшим ключом войдите в сеть заново.','Plan to sign in again before the key expires. Sign in again on devices with expired keys.'),
+    shared:t('Одинаковые подсети могут служить для резервирования. Сверьте одобрения на каждом узле. Активный путь по объявлениям определить нельзя.','Identical prefixes may provide failover. Review approvals on each node. Advertisements do not identify the active path.'),
+    unused:t('Одобрение может понадобиться после повторного объявления. Снимайте его, только если маршрут больше не нужен. Оба маршрута Exit Node учитываются вместе.','An approval may be needed when a route returns. Revoke it only if the route is no longer needed. Both exit routes count as one.')
+   };
+   let category=categories.find(([key])=>findings[key].length)?.[0]||'offline',offset=0;
+   root.innerHTML=`<div class="admin-health">
+    <p class="muted small">${t('Снимок Headscale','Headscale snapshot')} · ${E(formatDate(snapshot))}. ${t('Проверка не изменяет настройки.','Reviewing these results does not change settings.')}</p>
+    ${incomplete?`<p class="note warn">${t('Нет данных о маршрутах части узлов. Пропущено','Route data is incomplete. Nodes skipped')} · ${incomplete}</p>`:''}
+    <div class="actions" id="admin-health-types">${categories.map(([key,label])=>`<button type="button" data-health-type="${key}">${label} · ${findings[key].length}</button>`).join('')}</div>
+    <p id="admin-health-info" class="muted"></p>
+    <div class="section-heading admin-tools">
+     <input class="search" type="search" id="admin-health-filter" autocomplete="off" placeholder="${t('Устройство, адрес или подсеть','Device, address or subnet')}" aria-label="${t('Поиск в проверках','Search checks')}" maxlength="160">
+     <button id="admin-health-policy" type="button" class="text-link" ${stale?'disabled':''}>${t('Посмотреть разрешения ACL и grants','Review ACLs and grants')}</button>
+    </div>
+    <div id="admin-health-rows"></div>
+    <div class="actions" id="admin-health-pages">
+     ${actionButton('admin-health-prev',t('Назад','Back'))}<span role="status" id="admin-health-summary"></span>${actionButton('admin-health-next',t('Далее','Next'))}
+    </div></div>`;
+   const buttons=$$('[data-health-type]',root),filter=$('#admin-health-filter'),box=$('#admin-health-rows');
+   const prev=$('#admin-health-prev'),next=$('#admin-health-next'),size=24;
+   let rows=[],groupOffsets=new Map();
+   function render(){
+    const end=Math.min(offset+size,rows.length),links=[];
+    function deviceLink(node,entry){
+     const label=E(deviceName(node)),i=links.push({node,entry})-1;
+     return stale?label:`<button type="button" class="text-link" data-health-action="${i}">${label}</button>`;
+    }
+    function devices(entry,i){
+     const start=groupOffsets.get(entry)||0,count=entry.nodes.length;
+     const links=entry.nodes.slice(start,start+6).map(n=>deviceLink(n,entry)).join('<br>');
+     if(count<=6)return links;
+     const label=start+6<count?t('Далее','Next'):t('В начало','First');
+     return links+`<br><button type="button" class="text-link" data-health-group="${i}">${label} · ${start+1}–${Math.min(start+6,count)} / ${count}</button>`;
+    }
+    box.innerHTML=rows.length?table([names.get(category),devicesLabel,t('Что проверить','What to check')],
+     rows.slice(offset,end).map((entry,i)=>[E(entry.item),devices(entry,i),E(entry.info)])):
+      `<p class="muted">${filter.value.trim()?t('Совпадений нет','No matches'):t('В этой категории нет записей.','No findings in this category.')}</p>`;
+    for(const button of $$('[data-health-group]',box))button.onclick=()=>{
+     const i=button.dataset.healthGroup,entry=rows[offset+Number(i)],start=(groupOffsets.get(entry)||0)+6;
+     groupOffsets.set(entry,start<entry.nodes.length?start:0);
+     render();$('[data-health-group="'+i+'"]',box).focus();
+    };
+    for(const button of $$('[data-health-action]',box))button.onclick=()=>{
+     if(stale||flight||!connected()||section!=='health')return;
+     const {node,entry}=links[Number(button.dataset.healthAction)];
+     if(!entry.route||!node.revision)return details(node);
+     startAction('routes',node);
+     const input=$('#admin-route-filter');
+     if(input){input.value=entry.item;input.oninput()}
+    };
+    prev.hidden=next.hidden=rows.length<=size;
+    prev.disabled=!offset;next.disabled=end>=rows.length;
+    $('#admin-health-summary').textContent=names.get(category)+' · '+(rows.length?`${offset+1}–${end} / ${rows.length}`:'0');
+   }
+   function choose(key){
+    category=key;offset=0;groupOffsets.clear();
+    for(const b of buttons)b.setAttribute('aria-pressed',String(b.dataset.healthType===key));
+    $('#admin-health-info').textContent=hints[key];
+    const search=filter.value.trim().toLowerCase();
+    if(!search)rows=findings[key];
+    else {
+     const hits=new Set([...index].filter(([,label])=>label.includes(search)).map(([n])=>n));
+     rows=findings[key].filter(x=>{
+      if(x.item.toLowerCase().includes(search))return true;
+      const i=x.nodes.findIndex(n=>hits.has(n));
+      if(i>=6)groupOffsets.set(x,i-i%6);
+      return i>=0;
+     });
+    }
+    render();
+   }
+   for(const b of buttons)b.onclick=()=>choose(b.dataset.healthType);
+   filter.oninput=()=>choose(category);
+   prev.onclick=()=>{offset-=size;render();if(prev.disabled)next.focus()};
+   next.onclick=()=>{offset+=size;render();if(next.disabled)prev.focus()};
+   $('#admin-health-policy').onclick=()=>$('#admin-policy').click();
+   choose(category);
   }
 
   const policyKinds={
@@ -630,12 +755,22 @@ const networkAdmin=(()=>{
     if(policySize(p.draft)>256*1024)throw Error();
     p.doc=policyTree(p.draft);
     const all=p.doc.root.value;
+    if([all.acls,all.grants].some(r=>r!=null&&!Array.isArray(r)))throw Error();
+    const matches=[];
+    for(const [kind,list] of [['ACL',all.acls],['grants',all.grants]]){
+     (list||[]).forEach((rule,i)=>{
+      if(Array.isArray(rule?.src)&&rule.src.includes('*')&&Array.isArray(rule.dst)&&
+       (kind==='ACL'?rule.dst.includes('*:*'):rule.dst.includes('*')&&Array.isArray(rule.ip)&&rule.ip.includes('*'))){
+       matches.push(kind+' №'+(i+1));
+      }
+     });
+    }
     if(!('acls' in all||'grants' in all)){
      warn.hidden=false;
      warn.textContent=t('Без acls и grants доступ открыт. Первое ограниченное правило может отключить остальных участников.','Without acls or grants, access is open. A first restrictive rule may disconnect other members.');
-    }else if([...(all.acls||[]),...(all.grants||[])].some(r=>r?.src?.includes('*')&&(r?.dst?.includes('*:*')||r?.dst?.includes('*')&&r?.ip?.includes('*')))){
+    }else if(matches.length){
      warn.hidden=false;
-     warn.textContent=t('Есть широкое разрешение для всех устройств. Добавление более узкого правила не отменит его.','A broad rule already allows all devices. Adding a narrower rule will not revoke it.');
+     warn.textContent=t('Есть широкое разрешение для всех устройств. Добавление более узкого правила не отменит его.','A broad rule already allows all devices. Adding a narrower rule will not revoke it.')+' '+matches.slice(0,8).join(', ')+(matches.length>8?'…':'');
     }else if(!all.acls?.length&&!all.grants?.length){
      warn.hidden=false;
      warn.textContent=t('Списки разрешений пусты. Это может полностью закрыть связь в сети.','The allow lists are empty. This can block all traffic inside the network.');
@@ -842,8 +977,8 @@ const networkAdmin=(()=>{
    if(!el.firstChild)el.innerHTML=`<p class="muted">${search?t('Совпадений нет','No matches'):t('Список пуст','No entries')}</p>`;
   }
   function routeCounts(n){
-   const advertised=n.advertised.filter(r=>!exitRoute(r)),enabled=advertised.filter(r=>n.approved.includes(r));
-   const extra=n.approved.filter(r=>!n.advertised.includes(r)).length;
+   const ads=new Set(n.advertised),approved=new Set(n.approved),advertised=n.advertised.filter(r=>!exitRoute(r)),enabled=advertised.filter(r=>approved.has(r));
+   const extra=n.approved.filter(r=>!exitRoute(r)&&!ads.has(r)).length+Number(!n.advertised.some(exitRoute)&&n.approved.some(exitRoute));
    const labels=[];
    if(advertised.length)labels.push(`${enabled.length} / ${advertised.length}`);
    if(n.advertised.some(exitRoute))labels.push(exitRoutes.every(r=>n.approved.includes(r))?'Exit Node':t('Exit Node ожидает одобрения','Exit node pending'));
@@ -1023,19 +1158,49 @@ const networkAdmin=(()=>{
 
   function routeSwitches(node){
    const all=routesFor(node),approved=new Set(node.approved),advertised=new Set(node.advertised);
+   const overlaps=new Set((node.overlapApprovals||[]).map(i=>node.approved[i]));
    const toggles=[];
    if(all.some(exitRoute))toggles.push({title:'Exit Node',items:exitRoutes,offered:exitRoutes.some(r=>advertised.has(r))});
    for(const cidr of all.filter(r=>!exitRoute(r)))toggles.push({title:cidr,items:[cidr],offered:advertised.has(cidr)});
-   const rows=toggles.map(({title,items,offered},index)=>{
-    const active=items.every(r=>approved.has(r));
-    const hint=!offered?t('Больше не объявляется','No longer advertised'):items.length===2?t('Весь интернет через это устройство','All Internet traffic via this device'):'';
-    return `<label class="check-row"><input type="checkbox" data-choice="${index}" ${active?'checked':''}><span>${E(title)}${hint?`<small>${hint}</small>`:''}</span></label>`;
-   });
+   for(const row of toggles)row.active=row.items.every(r=>approved.has(r));
+   const size=48;
+   function bind(){
+    const filter=$('#admin-route-filter'),box=$('#admin-choices'),back=$('#admin-route-back'),next=$('#admin-route-next');
+    let rows=toggles,offset=0;
+    function render(){
+     const end=Math.min(offset+size,rows.length);
+     box.innerHTML=rows.length?rows.slice(offset,end).map(({title,items,offered,active},i)=>{
+      const hint=overlaps.has(title)?t('Маска отличается от объявления. Сверьте обе сети.','Different prefix length. Compare both networks.'):
+       !offered?t('Сейчас не объявляется','Not advertised now'):items.length===2?t('Весь интернет через это устройство','All Internet traffic via this device'):'';
+      return `<label class="check-row"><input type="checkbox" data-choice="${i}" ${active?'checked':''}><span>${E(title)}${hint?`<small>${hint}</small>`:''}</span></label>`;
+     }).join(''):`<p class="muted">${t('Совпадений нет','No matches')}</p>`;
+     box.scrollTop=0;
+     for(const el of $$('input',box)){
+      const row=rows[offset+Number(el.dataset.choice)];
+      el.onchange=()=>{row.active=el.checked};
+     }
+     if(back){
+      back.disabled=!offset;next.disabled=end>=rows.length;
+      $('#admin-route-page').textContent=rows.length?`${offset+1}–${end} / ${rows.length}`:'0';
+     }
+    }
+    if(filter)filter.oninput=()=>{
+     const search=filter.value.trim().toLowerCase();
+     rows=search?toggles.filter(row=>row.title.toLowerCase().includes(search)):toggles;
+     offset=0;render();
+    };
+    if(back){
+     back.onclick=()=>{offset-=size;render();if(back.disabled)next.focus()};
+     next.onclick=()=>{offset+=size;render();if(next.disabled)back.focus()};
+    }
+    render();
+   }
    return {
     html:`<p>${t('Отметьте разрешённые маршруты. Если отключить подсеть, доступ через этот узел может прерваться.','Select the routes to allow. Disabling a subnet may interrupt access through this device.')}</p>
-     ${rows.length>8?`<input type="search" id="admin-route-filter" autocomplete="off" placeholder="${t('Найти адрес','Find address')}" aria-label="${t('Найти адрес','Find address')}">`:''}
-     <div id="admin-choices">${rows.join('')}</div>`,
-    selected:()=>$$('#admin-choices input:checked',dialog).flatMap(input=>toggles[input.dataset.choice].items)
+     ${toggles.length>8?`<input type="search" id="admin-route-filter" autocomplete="off" placeholder="${t('Найти адрес','Find address')}" aria-label="${t('Найти адрес','Find address')}">`:''}
+     <div id="admin-choices"></div>
+     ${toggles.length>size?`<div class="actions">${actionButton('admin-route-back',t('Назад','Back'))}<span role="status" id="admin-route-page"></span>${actionButton('admin-route-next',t('Далее','Next'))}</div>`:''}`,
+    bind,selected:()=>toggles.filter(row=>row.active).flatMap(row=>row.items)
    };
   }
   function startAction(action,node){
@@ -1083,10 +1248,7 @@ const networkAdmin=(()=>{
     <div class="dialog-actions"><button type="submit" class="primary">${t('Проверить','Review')}</button>${actionButton('admin-cancel',uiText('Отмена'))}</div></form>`);
    if(action==='rename')$('#admin-name').value=node.name;
    $('#admin-cancel').onclick=()=>dialog.close();
-   const filter=$('#admin-route-filter');
-   if(filter)filter.oninput=()=>{
-    for(const row of $$('#admin-choices label'))row.hidden=!row.textContent.toLowerCase().includes(filter.value.trim().toLowerCase());
-   };
+   routes?.bind();
    $('#admin-change').onsubmit=e=>{
     e.preventDefault();
     if(flight||!connected()||stale)return;

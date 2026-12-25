@@ -1,4 +1,21 @@
 /* Compact status and the same colour tokens as the Keenetic shell. */
+.tr-fields {display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.25fr) minmax(120px,.5fr) minmax(100px,.4fr);gap:16px;margin:18px 0 8px}
+.tr-fields label,.tr-fields :is(input,select) {margin:0;min-width:0;width:100%}
+.tr-result {border-top:1px solid var(--line);margin-top:16px;padding-top:16px;overflow-wrap:anywhere}
+.tr-result dl {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 24px;margin:16px 0}
+.tr-result dl>div {min-width:0}
+.tr-result dt {color:var(--muted);font-size:12px}
+.tr-result dd {margin:2px 0 0}
+.tr-result summary {cursor:pointer;line-height:26px}
+.tr-result .status-badge {margin-inline:8px}
+.tr-result ul {margin:10px 0;padding-left:18px}
+.tr-result li {margin:8px 0}
+.tr-links {margin-top:12px;flex-wrap:wrap}
+.tr-links .link-button,.tr-result .link-button {background:none;border:0;padding:0;min-width:0;min-height:0;height:auto;color:var(--blue);text-decoration:underline}
+#coexistence .section-heading,#traffic-output .section-heading {flex-wrap:wrap;gap:12px}
+#traffic-output:not(:empty),#coexist-output:not(:empty) {margin-top:12px}
+@media(max-width:1100px){.tr-fields {grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){.tr-fields label:nth-child(-n+2){grid-column:1/-1}.tr-result dl{grid-template-columns:1fr}}
 #mon-summary,.mon-counts,.mon-group,.mon-root,.mon-controls,.mon-tabs,.mon-regions {
  display:flex;align-items:center;gap:12px 24px;flex-wrap:wrap
 }

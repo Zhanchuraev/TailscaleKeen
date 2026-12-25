@@ -1,0 +1,176 @@
+'use strict';
+
+const troublePanel=(function(){
+ const t=(ru,en)=>panelLanguage==='en'?en:ru;
+ let active=null;
+ const epoch=()=>data?.tailscale?.monitor_epoch;
+ const reset=()=>{active?.abort();active=null};
+ const view=()=>`
+ <section id="traffic-check" class="surface" aria-labelledby="traffic-heading">
+  <h2 id="traffic-heading">${uiText('Проверка маршрута')}</h2>
+  <form id="traffic-form" autocomplete="off">
+   <div class="tr-fields">
+    <label>${t('Откуда','Source')}<select id="traffic-source" name="source"><option value="router">${t('Этот роутер','This router')}</option></select></label>
+    <label>${t('Домен или IP-адрес','Domain or IP address')}<input id="traffic-destination" name="destination" placeholder="example.org" required maxlength="254" spellcheck="false" autocapitalize="off"></label>
+    <label>${t('Протокол','Protocol')}<select name="protocol"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+    <label>${t('Порт','Port')}<input name="port" type="number" inputmode="numeric" min="1" max="65535" step="1" required value="443"></label>
+   </div>
+   <div id="tr-inventory" class="muted small"></div>
+   <p class="muted small">${t('Для домена роутер запросит адреса по DNS. Порт и протокол нужны для проверки правил. Подключения к сайту не будет.','The router resolves domain names using DNS. Protocol and port are used to check rules. No connection is made to the site.')}</p>
+   <button id="traffic-run" class="primary" type="submit">${t('Проверить маршрут','Check route')}</button>
+  </form>
+  <div id="traffic-output" role="status"></div>
+ </section>
+ <section id="coexistence" class="surface" aria-labelledby="coexist-heading">
+  <div class="section-heading"><h2 id="coexist-heading">${uiText('Центр устранения проблем')}</h2>
+   <button type="button" id="coexist-check">${t('Проверить совместимость','Check compatibility')}</button>
+  </div>
+  <p class="muted small">${t('Проверка пересечений подсетей, приоритетов, меток и правил сетевых служб. Настройки и файлы служб сохраняются.','Check overlapping subnets, priorities, marks and network service rules. Service files and settings stay unchanged.')}</p>
+  <div id="coexist-output" role="status"></div>
+  <div class="actions tr-links"><a href="#routing">${uiText('Карта маршрутов')}</a><a href="#admin">${t('Headscale · Проверка сети','Headscale · Network checks')}</a><button type="button" class="link-button" id="tr-hook">${uiText('Обновление правил сети')}</button></div>
+ </section>`;
+ function describe(x){
+  const kinds={direct:t('Основная сеть','Regular network'),lan:t('Локальная сеть','Local network'),exit:'Exit Node',other:t('Другой интерфейс','Other interface'),tailscale:'Tailscale'};
+  const access={allowed:t('Разрешено правилами LAN','Allowed by LAN rules'),denied:t('Ограничено правилами LAN','Restricted by LAN rules'),router:t('Запрос с роутера','From the router'),unknown:t('Доступ через LAN не подтверждён','LAN access unconfirmed')};
+  const notes={
+   lookup:t('Нет ответа от таблицы маршрутизации.','No route lookup result.'),
+   offline:t('Клиент отключён. Проверьте подключение.','Client offline. Check its connection.'),
+   ipv6:t('У клиента нет исходного IPv6 для проверки.','No client IPv6 address for the lookup.'),
+   limited:t('Доступна только часть данных.','Incomplete data.'),
+   overlap:t('Есть пересечение с LAN или ZeroTier.','Overlaps LAN or ZeroTier.'),
+   multiple:t('Подсеть объявляют несколько узлов. Возможен резерв.','More than one router offers this subnet. This may provide redundancy.'),
+   not_accepted:t('Приём маршрутов отключён.','Route acceptance is off.'),
+   no_grant:t('В доступе устройств для этой подсети нет разрешения.','No device permission for this subnet.'),
+   blocked:t('Правило доступа запрещает этот путь.','A device rule blocks this path.'),
+   port:t('Проверьте разрешённые порты и протоколы.','Check allowed ports and protocols.'),
+   schedule:t('Сейчас доступ закрыт по расписанию.','Access is outside the schedule.'),
+   other_path:t('В таблице ядра выбран другой путь.','Kernel lookup selected a different path.'),
+   peer_offline:t('Удалённый узел не в сети.','The remote node is offline.'),
+   exit:t('Выбран Exit Node.','An exit node is selected.'),
+   candidate:t('Узел найден по списку адресов. Основной маршрут не подтверждён.','Candidate from allowed addresses. The primary route is unconfirmed.'),
+   not_installed:t('Префикс не найден в таблице 52.','No matching prefix in table 52.')
+  };
+  const lookup={forward:t('По источнику и входному интерфейсу','Source and inbound interface'),local:t('От роутера','From router')};
+  const label=(title,value)=>value?`<div><dt>${title}</dt><dd>${E(value)}</dd></div>`:'';
+  const lines=x.paths.map((p,i)=>{
+   const note=[...new Set(p.notes||[])].filter(n=>Object.hasOwn(notes,n)).map(n=>notes[n]);
+   const path=[p.dev,p.gateway,p.table&&t('таблица ','table ')+p.table].filter(Boolean).join(' · ');
+   const policy=[p.policy,p.policy_dev,p.policy_table&&t('таблица ','table ')+p.policy_table].filter(Boolean).join(' · ');
+   return `<article class="tr-result"><details ${i?'':'open'}>
+    <summary><b>${E(p.ip)}</b> <span class="status-badge ${p.access==='denied'?'warn':''}">${E(kinds[p.kind]||t('Не определено','Undetermined'))}</span> ${p.access==='denied'?E(access.denied):''}</summary>
+    <dl>${label(t('Маршрут ядра','Kernel route'),path||'—')}${label(t('Проверка','Lookup'),lookup[p.lookup])}
+    ${label(t('Политика роутера','Router policy'),policy)}${label(t('Подсеть Tailscale','Tailscale subnet'),p.prefix)}${label(t('Узел Tailscale','Tailscale node'),p.peer)}
+    ${label(t('Доступ','Access'),access[p.access])}</dl>
+    ${note.length?`<p class="note">${note.map(E).join(' ')}</p>`:''}</details></article>`;
+  }).join('');
+  return `<p class="muted small">${date(x.checked_at)} · ${E(x.destination)} · ${E(x.protocol.toUpperCase())} ${E(x.port)} · ${t('Адресов','Addresses')} ${x.paths.length}/${E(x.resolved)}</p>
+   ${lines}<p class="muted small">${t('Маршрут ядра проверен без меток. Политика клиента, фильтры, DNS на устройстве и правила Headscale могут изменить результат.','Kernel lookup excludes packet marks. Client policy, filters, device DNS and Headscale rules may change the result.')}</p>
+   <div class="actions tr-links"><a href="#lan-access">${uiText('Доступ устройств')}</a><a href="#routing">${uiText('Карта маршрутов')}</a><a href="#exit">${uiText('Выход в интернет')}</a></div>`;
+ }
+
+ function report(x){
+  const {components,findings:f,unread}=x.sample.data;
+  const items=[];
+  function add(test,body,page,label){
+   if(test)items.push(`<li>${E(body)} <a href="#${page}">${E(label||pages[page])}</a></li>`);
+  }
+  add(f['overlay-overlap'],t('Подсети Tailscale пересекаются с ZeroTier. Проверьте источник.','Tailscale subnets overlap ZeroTier. Review the source.'),'routing');
+  add(f['local-overlap'],t('Удалённая сеть пересекается с локальной. Сверьте маски.','A remote subnet overlaps the LAN. Compare prefix lengths.'),'routing');
+  add(f.duplicate,t('Один маршрут виден через несколько узлов. Это может быть резерв.','More than one node advertises a route. This can be intentional failover.'),'routing');
+  const prio=['66','67','69','70'].filter(p=>f['priority-'+p]).join(', ');
+  add(prio,t('Другие правила используют приоритет панели','Another rule shares panel priority')+' '+prio+'. '+t('Сверьте порядок обработки.','Review rule order.'),'lan-access');
+  add(f.missing,t('В ядре отсутствует часть сохранённых правил панели. Сверьте доступ устройств.','Some saved panel rules are missing from the kernel. Check device access.'),'lan-access');
+  add(f['bypass-mark']||f['exit-mark'],t('Более раннее или равноприоритетное правило может изменить путь отмеченных пакетов.','An earlier or equal priority rule may redirect marked packets.')+' '+(f['bypass-mark']?'0x80000 ':'')+(f['exit-mark']?'0x5a000000':''),'routing');
+  add(f.order,t('Общее правило стоит перед ограничением LAN или выхода. Проверьте цепочки.','A general rule precedes a LAN or exit restriction. Review chain order.'),'lan-access');
+  add(f.dns,t('В правилах есть перенаправление порта 53. Проверьте, какой DNS получает запрос.','Port 53 is redirected in a rule. Check which DNS resolver receives queries.'),'monitor');
+  add(f.tunnel,t('Есть перенаправление с интерфейса Tailscale. Проверьте условия правила.','A redirect names the Tailscale interface. Review its conditions.'),'routing');
+  add(f.proxy,t('Есть правила TPROXY. Для подходящих пакетов путь может отличаться от таблицы ядра.','TPROXY rules can change the path for matching packets.'),'routing');
+  const hook=data.policy_hook;
+  if(hook?.state==='risk')items.unshift(`<li>${t('Обработчик обновления может задерживать сеть.','A refresh handler may delay networking.')} <button class="link-button" data-tr-fix>${hook.can_fix?t('Проверить исправление','Review fix'):uiText('Обновление правил сети')}</button></li>`);
+  if(!data.tailscale.online)items.unshift(`<li>${t('Нет связи с Tailscale.','Tailscale is offline.')} <a href="#overview">${E(pages.overview)}</a></li>`);
+  const evidence={hook:t('обработчик','hook'),service:t('скрипт запуска','startup script'),binary:t('файл программы','binary'),interface:t('интерфейс','interface'),route:t('маршрут','route'),running:t('процесс запущен','running process'),chain:t('правила','rules')};
+  const rows=Object.entries({xkeen:'XKeen',xray:'Xray',zerotier:'ZeroTier',hydraroute:'HydraRoute Neo',neofit:'NeoFit',adguard:'AdGuard Home'}).map(([k,name])=>{
+   const signs=(components[k]||[]).map(v=>evidence[v]).filter(Boolean);
+   return `<div><dt>${name}</dt><dd>${signs.length?E(signs.join(' · ')):t('Нет данных','No evidence')}</dd></div>`;
+  }).join('');
+  return `<div class="tr-result">
+   <h3>${t('Что проверить','Review')} · ${items.length}</h3>
+   ${items.length?`<ul>${items.join('')}</ul>`:`<p>${t('В доступных данных пересечений не найдено.','No overlaps found in the available data.')}</p>`}
+   ${unread.length?`<p class="note warn">${t('Неполная проверка. Нет данных','Incomplete check. Unavailable')} · ${E(unread.map(k=>({routes:t('маршруты','routes'),ownership:t('записи панели','panel records')}[k]||k.replace(/^rules/,t('правила','rules')).replace(/-([46])$/,' IPv$1'))).join(', '))}</p>`:''}
+   <dl>${rows}</dl>
+   <p class="muted small">${t('Проверка','Checked')} ${date(x.sample.at)} · ${t('Маршруты','Routes')} ${date(x.route_at)}. ${t('Установка службы сама по себе не означает конфликт. Условия отдельных пакетов могут различаться.','An installed service alone does not mean a conflict. Actual packet conditions vary.')}</p>
+   </div>`;
+ }
+ function errorText(e){
+  const msg={
+   invalid_source:t('Обновите список и выберите клиента с уникальным IPv4.','Reload and select a client with a unique IPv4.'),
+   invalid_destination:t('Укажите домен без https:// и пути или IP-адрес.','Use an IP or a domain without https:// or a path.'),
+   invalid_request:t('Проверьте поля и порт от 1 до 65535.','Check the fields and enter a port from 1 to 65535.'),
+   dns:t('DNS роутера не вернул подходящих адресов.','Router DNS returned no usable addresses.'),
+   busy:t('Дождитесь окончания другой проверки.','Wait for the other check to finish.'),
+   unavailable:t('Нет данных клиента Tailscale. Проверьте подключение.','No Tailscale client data. Check the connection.'),
+   changed:t('Настройки изменились. Повторите проверку.','Settings changed. Run the check again.')
+  };
+  return Object.hasOwn(msg,e.message)?msg[e.message]:e.message;
+ }
+ function observe(){
+  if(active&&active.epoch!==epoch()){
+   reset();
+   if($('#traffic-form')){bind();$('#traffic-output').textContent=errorText(Error('changed'))}
+  }
+ }
+ function bind(){
+  reset();
+  const controller=active=new AbortController(),owner=session;
+  controller.epoch=epoch();
+  const form=$('#traffic-form'),src=$('#traffic-source'),hint=$('#tr-inventory'),go=$('#traffic-run'),check=$('#coexist-check');
+  const current=()=>active===controller&&owner===session&&form.isConnected&&page==='diagnostics';
+  const output=$('#traffic-output'),box=$('#coexist-output');
+  output.replaceChildren();box.replaceChildren();hint.textContent='';
+  src.options.length=1;
+  let revision=0;
+  form.oninput=form.onchange=()=>{revision++;output.replaceChildren()};
+  go.disabled=check.disabled=false;
+  async function inventory(){
+   try{
+    const clients=await api('/api/router-clients',undefined,AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]));
+    if(!current())return;
+    const counts=new Map();
+    for(const c of clients)if(c.ip)counts.set(c.ip,(counts.get(c.ip)||0)+1);
+    const list=clients.filter(c=>c.ip&&c.bridge&&c.mac&&counts.get(c.ip)===1);
+    list.sort((a,b)=>Number(b.online)-Number(a.online)||String(a.name).localeCompare(String(b.name)));
+    for(const c of list)src.add(new Option([c.name,c.ip,!c.online&&t('не в сети','offline')].filter(Boolean).join(' · '),c.ip));
+    if(!list.length)hint.textContent=t('Нет клиентов с уникальным IPv4 и сегментом LAN.','No clients with a unique IPv4 and LAN segment.');
+   }catch{if(current())hint.textContent=t('Список LAN недоступен. Можно проверить путь от роутера.','LAN clients unavailable. You can check from the router.')}
+  }
+  if(epoch())void inventory();
+  async function run(url,body,dest,format){
+   if(!current()||go.disabled||check.disabled)return;
+   const seq=revision,valid=()=>current()&&(dest!==output||seq===revision);
+   go.disabled=check.disabled=true;
+   dest.textContent=t('Проверка…','Checking…');
+   try{
+    const x=await api(url,body,AbortSignal.any([controller.signal,AbortSignal.timeout(38000)]));
+    if(!valid())return;
+    if(x.epoch!==epoch())throw Error('changed');
+    dest.innerHTML=format(x);
+   }catch(e){if(valid())dest.textContent=errorText(e)}
+   finally{if(current())go.disabled=check.disabled=false}
+  }
+  form.onsubmit=e=>{
+   e.preventDefault();
+   const values=Object.fromEntries(new FormData(form));
+   values.port=Number(values.port);values.destination=values.destination.trim();
+   void run('/api/traffic-path',values,output,describe);
+  };
+  check.onclick=()=>run('/api/coexistence',{},box,report);
+  const review=()=>{
+   const btn=$('#policy-hook-action');
+   const target=btn&&!btn.hidden?btn:$('#check-policy-hook');
+   target?.focus({preventScroll:true});target?.scrollIntoView({block:'center'});
+  };
+  $('#tr-hook').onclick=review;
+  box.onclick=e=>{if(e.target.closest('[data-tr-fix]'))review()};
+ }
+ return {view,bind,reset,observe};
+})();

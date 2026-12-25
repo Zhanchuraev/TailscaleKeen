@@ -19,6 +19,21 @@ const (
 
 type adminTestRoundTrip func(*http.Request) (*http.Response, error)
 
+func TestAdminApprovalOverlapSeparatesAggregatesFromExactAndExit(t *testing.T) {
+	n := adminNode{Expired: true, adminRouteFields: adminRouteFields{
+		Advertised: []string{"0.0.0.0/0", "::/0", "10.1.1.0/24", "2001:db8:1::/48"},
+		Enabled:    []string{"::/0", "10.1.1.0/24", "10.1.1.9/32", "10.1.0.0/16", "10.2.0.0/16", "2001:db8::/32", "2001:db9::/32", "0.0.0.0/0"},
+	}}
+	d := n.public(false)
+	if !d.Expired || !slices.Equal(d.overlapApprovals(), []int{2, 3, 5}) {
+		t.Fatal("expected only non-identical overlapping approvals")
+	}
+	d.RoutesUnavailable = true
+	if d.overlapApprovals() != nil || n.public(true).Expired {
+		t.Fatal("incomplete or cloud observations must not use Headscale findings")
+	}
+}
+
 func (fn adminTestRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) {
 	return fn(req)
 }

@@ -34,6 +34,7 @@ type asset struct {
 }
 
 var staticFiles = map[string]string{
+	"troubleshoot.js":    "text/javascript; charset=utf-8",
 	"fleet.css":          "text/css; charset=utf-8",
 	"fleet.js":           "text/javascript; charset=utf-8",
 	"admin.js":           "text/javascript; charset=utf-8",
@@ -90,6 +91,7 @@ type App struct {
 	failureEpoch string
 	loginSem     chan struct{}
 	adminSem     chan struct{}
+	troubleSem   chan struct{}
 	policyEditor adminPolicyRuntime
 	stopping     atomic.Bool
 }
@@ -101,6 +103,7 @@ func NewApp(state string, svc *Service) (*App, error) {
 		files:    newTaildropAPI(),
 		sessions: map[string]*Session{}, failures: map[string][]time.Time{},
 		loginSem: make(chan struct{}, 2), adminSem: make(chan struct{}, 2),
+		troubleSem: make(chan struct{}, 1),
 	}
 	if err := a.acc.ensure(); err != nil {
 		return nil, err
@@ -755,6 +758,23 @@ func (a *App) doPost(r *http.Request) reply {
 		result, err = svc.cancelPlan(id)
 	case path == "/api/exit-check":
 		result, err = svc.exitCheck(r.Context(), data)
+	case path == "/api/traffic-path" || path == "/api/coexistence":
+		if r.ContentLength > 4096 || r.URL.RawQuery != "" || data == nil {
+			return errReply(E("invalid_request"), generic)
+		}
+		select {
+		case a.troubleSem <- struct{}{}:
+			defer func() { <-a.troubleSem }()
+		default:
+			return errReply(E("busy", 429), generic)
+		}
+		if path == "/api/traffic-path" {
+			result, err = svc.checkTrafficPath(r.Context(), data)
+		} else if len(data) == 0 {
+			result, err = svc.coexistence(r.Context())
+		} else {
+			return errReply(E("invalid_request"), generic)
+		}
 	case path == "/api/monitor/check":
 		if len(data) != 0 {
 			return errReply(E("Это действие не принимает параметров"), generic)

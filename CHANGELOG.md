@@ -1,5 +1,21 @@
 # Изменения
 
+## 1.42.0
+
+**Русский**
+
+- **Системный монитор** показывает температуру SoC или CPU, если прошивка предоставляет подходящий датчик.
+- **Диагностика → Проверка маршрута** показывает интерфейс, шлюз, политику и возможный узел Tailscale для роутера или выбранного клиента LAN. Учитываются протокол, порт и расписание доступа. Для домена можно сравнить несколько ответов DNS.
+- **Центр устранения проблем** проверяет пересечения с ZeroTier, приоритеты, метки, порядок цепочек и перенаправления. Показывает признаки работы XKeen, Xray, HydraRoute Neo, NeoFit и AdGuard Home. Внешние правила не меняются.
+- **Управление сетью → Проверка сети** для Headscale показывает недоступные маршрутизаторы и выходы, сроки ключей, общие подсети и одобрения без объявления. В редакторе правил указаны номера широких разрешений ACL и grants. Изменения требуют подтверждения.
+
+**English**
+
+- **System monitor** displays SoC or CPU temperature when the firmware exposes a supported sensor.
+- **Diagnostics → Check a route** looks up a domain or IP from the router or a LAN client. Compare DNS answers, kernel routes, router policies and LAN access by protocol, port and schedule.
+- **Troubleshooting** checks subnet overlaps, rule priorities, marks, chain order and redirects. It reports signs of other network services without changing their rules.
+- **Headscale network checks** identify offline subnet routers and exit nodes, expiring keys, shared prefixes and approvals without an advertisement. The policy editor highlights broad ACL and grant entries.
+
 ## 1.41.0
 
 **Русский**

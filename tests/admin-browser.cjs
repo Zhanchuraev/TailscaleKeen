@@ -109,8 +109,99 @@ async function policyPage(t,settings={},opts={}){
 }
 test('Access policy is scoped to Headscale. Official login never queries the policy endpoint',async t=>{
  const app=await fixture(t);await connect(app,true);
- assert.equal(await app.page.locator('#admin-policy').count(),0);
+ assert.equal(await app.page.locator('#admin-policy,#admin-health').count(),0);
  assert.deepEqual(app.calls.map(c=>c.action),['list']);
+});
+for(const [lang,width] of [['ru',320],['en',1200]]){
+ test('Headscale checks group exit pairs, keep overlapping approvals separate and identify backup candidates at '+width,async t=>{
+  const app=await fixture(t,{width,lang,saving:true});
+  const {data,page,calls}=app;
+  const soon=new Date(Date.now()+4*86400000).toISOString();
+  const approvals=['192.0.2.0/24','192.0.0.0/16','0.0.0.0/0','::/0'];
+  data.devices=[
+   {...sample,online:false,approved:approvals,overlapApprovals:[1],expiry:soon},
+   {...sample,id:'43',name:'backup-1',expired:true,approved:[],advertised:['192.0.2.0/24']},
+   {...sample,id:'44',name:'inactive',approved:approvals.slice(2),advertised:[],expiry:'0001-01-01T00:00:00Z'},
+   {...sample,id:'45',name:'<svg onload=alert(1)>',routesUnavailable:true,advertised:[],approved:approvals,expiry:'2020-02-01T00:00:00Z'},
+   {...sample,id:'46',name:'another-exit',approved:[],advertised:['::/0','0.0.0.0/0']}
+  ];
+  await connect(app);
+  await page.click('#admin-health');
+  await fits(page);
+  assert.deepEqual(await page.locator('[data-health-type]').evaluateAll(list=>list.map(b=>Number(b.innerText.split('·').pop()))),[2,3,1,2]);
+  assert.match(await page.innerText('#admin-health-rows'),/Exit Node/);
+  await page.click('[data-health-type="expiry"]');
+  assert.match(await page.innerText('#admin-health-rows'),/<svg/);
+  assert.equal(await page.locator('#admin-health-rows svg').count(),0);
+  await page.click('[data-health-type="shared"]');
+  assert.match(await page.innerText('#admin-health-rows'),/backup-1/);
+  assert.match(await page.innerText('#admin-health-rows'),/резерв|failover/);
+  assert.doesNotMatch(await page.innerText('#admin-health-rows'),/another-exit/);
+  await page.click('[data-health-type="unused"]');
+  assert.match(await page.innerText('#admin-health-rows'),/пересечение|Overlaps/);
+  assert.equal(await page.locator('#admin-health-rows tr').count(),3);
+  await page.fill('#admin-health-filter','192.0.0.0/16');
+  await page.click('[data-health-action]');
+  assert.equal(await page.locator('#admin-choices :checked').count(),3);
+  await page.click('#admin-cancel');
+  await fits(page);
+  assert.deepEqual(calls.map(c=>c.action),['list']);
+  await clean(page);
+ });
+}
+test('Headscale checks page large approvals and keep all off-screen choices until confirmed',async t=>{
+ const app=await fixture(t,{width:360,saving:true});
+ const {data,page,calls}=app;
+ const approvals=Array.from({length:2048},(_,i)=>'10.10.'+Math.floor(i/256)+'.'+i%256+'/32');
+ data.devices=[{...sample,approved:approvals,advertised:[]}];
+ await connect(app);
+ await page.click('#admin-health');
+ await page.click('#admin-health-next');
+ assert.equal(await page.locator('#admin-health-rows tbody tr').count(),24);
+ await page.fill('#admin-health-filter',approvals.at(-1));
+ await page.click('[data-health-action]');
+ assert.equal(await page.inputValue('#admin-route-filter'),approvals.at(-1));
+ await page.uncheck('#admin-choices input');
+ await page.fill('#admin-route-filter','');
+ assert.equal(await page.locator('#admin-choices input').count(),48);
+ await page.click('#admin-route-next');
+ await page.locator('#admin-choices input').first().uncheck();
+ await page.click('#admin-route-back');
+ await fits(page);
+ await page.click('#admin-change [type=submit]');
+ assert.equal(calls.length,1);
+ await page.click('#admin-apply');await page.locator('#admin-status').filter({hasText:'Changes applied'}).waitFor();
+ assert.deepEqual(calls[1].approved,approvals.filter((_,i)=>i!==2047&&i!==48));
+});
+test('A shared prefix keeps its advertisers paged and search reveals the matching device',async t=>{
+ const app=await fixture(t,{saving:true});
+ const {data,page}=app;
+ data.devices=Array.from({length:18},(_,i)=>({...sample,id:String(i+1),name:'node-'+i,approved:[]}));
+ await connect(app);
+ await page.click('#admin-health');
+ assert.equal(await page.locator('[data-health-action]').count(),6);
+ await page.click('[data-health-group]');
+ assert.match(await page.innerText('#admin-health-rows'),/node-6\b/);
+ await page.fill('#admin-health-filter','node-17');
+ await page.getByRole('button',{name:'node-17'}).click();
+ assert.equal(await page.innerText('#admin-title'),'node-17');
+ assert.equal(app.calls.length,1);
+});
+test('Headscale checks keep stale findings read-only and identify broad policy entries on demand',async t=>{
+ const app=await policyPage(t,{policy:'{"acls":[{"src":["*"],"dst":["*:*"]}],"grants":[{"src":["*"],"dst":["*"],"ip":["*"]}]}'});
+ const {page,calls}=app;
+ assert.match(await page.innerText('#policy-warning'),/ACL №1, grants №1/);
+ await page.click('#admin-health');
+ assert.equal(calls.length,2);
+ await page.click('#admin-health-policy');
+ await page.locator('#policy-check').waitFor();
+ await page.click('#admin-health');
+ app.policyGuard=async(body,r,send)=>{if(body.action==='list'){await send({error:'fixture offline'},502);return true}};
+ await page.click('#admin-refresh');
+ await page.locator('#admin-status').filter({hasText:'Showing previous data'}).waitFor();
+ assert.equal(await page.locator('[data-health-action]').count(),0);
+ assert.ok(await page.isDisabled('#admin-health-policy'));
+ assert.deepEqual(calls.map(c=>c.action),['list','getPolicy','getPolicy','list']);
 });
 for(const [lang,width] of [['ru',320],['en',1280]]){
  test('Headscale policy builder keeps comments, reviews and explicitly applies on '+width,async t=>{

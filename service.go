@@ -227,7 +227,7 @@ func (s *Service) dashboard() (M, error) {
 		"awg_trial":           s.awgPublicTrial(),
 		"jobs":                jobs,
 		"metrics":             s.metrics(snap),
-		"system":              M{"architecture": machineName(), "kernel": kernel, "uptime": s.uptime()},
+		"system":              M{"architecture": machineName(), "kernel": kernel, "uptime": s.uptime(), "thermal": routerThermal("/sys/class/thermal")},
 		"config":              M{"tun": s.tun, "port": port, "auth_source": "Отдельная учётная запись панели"},
 	}, nil
 }
