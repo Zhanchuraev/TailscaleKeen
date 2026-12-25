@@ -254,13 +254,18 @@ In `selected` mode send `bridges`, and use each exact `"IPv4 MAC"` row from `dev
 
 ## Files with Taildrop
 
-Open **Files** in the main menu to browse the current account’s inbox or send one file at a time.
+Starting with 1.34.0, **Files** has two tabs. Use **Taildrop** for a one-time transfer or to save an incoming file to USB. Use **[Network drive](docs/client-coverage.md#network-drive)** to share a router folder.
 
 - Select **Inbox → Refresh** to read the list from Tailscale. When the directory exists, use the copy button beside its path. The usual location is `/opt/var/lib/tailscale/files/<profile>-uid-<number>/`. Over SSH, run `tailscalekeen files-status` for a summary.
-- **Download** saves a copy on your device. **Forward** sends a file directly from the router. Both actions keep the original in the inbox.
-- To upload from a phone or computer, choose **Recipient → Choose file → Send**. The picker lists online devices on the same account that can receive Taildrop files. If a device is missing, check its VPN connection and refresh the list.
+- **Download** saves a copy on your device. **Forward** sends a file directly from the router. To save an incoming file to a drive, choose **Save to USB**, select a separate folder with no shares and click **Save a copy**. All three actions keep the original in the inbox. If the name is taken, choose a different folder.
+- To upload from a phone or computer, choose **Recipient → Select files → Send**. You can select multiple files. The picker lists online devices on the same account that can receive [Taildrop](https://tailscale.com/docs/features/taildrop) files.
+- Use the **Transfer queue** to cancel a job or retry a failed transfer. Retries start from the beginning. If confirmation is missing, check the destination before retrying.
 
-Sending and forwarding are limited to 2 GiB per file and 30 minutes per transfer. Keep the page open until the transfer is confirmed. Use the panel on a trusted network. HTTP leaves the browser-to-router connection unencrypted. Taildrop encrypts the transfer between Tailscale peers.
+The queue runs up to two jobs at a time. Sending, forwarding and copying to USB are limited to 2 GiB and 30 minutes per file. The panel writes one file to USB at a time, including WebDAV uploads. The queue lives in the current browser tab. Keep it open without reloading or switching Tailscale profiles until the jobs finish.
+
+In **Files → Network drive**, share a USB folder with selected devices over WebDAV or use native Taildrive if your network policy allows it. [Set permissions and test access](docs/client-coverage.md#network-drive).
+
+Use the panel on a trusted network. HTTP leaves the browser-to-router connection unencrypted. Taildrop encrypts the transfer between Tailscale peers.
 
 ## Optional AmneziaWG 3.1
 

@@ -1,0 +1,30 @@
+.page-files .drop-layout > section, .page-files .drop-row .actions, #drop-send {min-width:0}
+.page-files .drop-row .actions, #drop-usb .actions, #drop-usb .form-actions, #drop-jobs .actions {flex-wrap:wrap}
+.page-files #drop-usb {padding:16px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#drop-usb h3 {margin:0 0 8px}
+#drop-usb .table-wrap {max-height:300px;overflow:auto;margin-block:12px}
+#drop-usb .serve-fields {grid-template-columns:minmax(0,1fr) auto}
+#drop-usb [data-picker] .text-link {white-space:normal;overflow-wrap:anywhere}
+#drop-queue {margin-top:24px}
+#drop-queue .section-heading {flex-wrap:wrap;margin-bottom:8px}
+#drop-summary {margin-top:12px}
+.drop-choice + p {margin-top:8px}
+#drop-jobs [data-drop-job] {
+ display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(180px,auto);
+ align-items:center;gap:12px 24px;padding:14px 0;border-bottom:1px solid var(--line);
+ font-size:14px;line-height:20px;overflow-wrap:anywhere;
+}
+#drop-jobs .actions {justify-content:end;gap:8px}
+#drop-jobs button {padding-inline:12px}
+#drop-jobs small {display:block;color:var(--muted);font-size:12px;line-height:18px;margin-top:3px}
+#drop-jobs [data-state=done] span {color:var(--good)}
+#drop-jobs [data-state=error] span {color:var(--danger)}
+#drop-jobs progress {display:block;max-width:100%;width:100%;height:8px;accent-color:var(--blue)}
+@media(max-width:760px){
+ #drop-jobs [data-drop-job] {grid-template-columns:minmax(0,1fr);gap:8px}
+ #drop-jobs .actions {justify-content:start}
+ #drop-usb .serve-fields {grid-template-columns:minmax(0,1fr)}
+ .page-files .drop-layout {grid-template-columns:minmax(0,1fr)}
+ .page-files .drop-row .actions>* {flex:1 1 auto}
+ .page-files .serve-tabs button {min-width:0;font-size:14px;padding-inline:10px}
+}

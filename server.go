@@ -35,6 +35,7 @@ type asset struct {
 
 var staticFiles = map[string]string{
 	"admin.js":           "text/javascript; charset=utf-8",
+	"file-queue.css":     "text/css; charset=utf-8",
 	"admin.css":          "text/css; charset=utf-8",
 	"search.js":          "text/javascript; charset=utf-8",
 	"wake.js":            "text/javascript; charset=utf-8",
@@ -42,6 +43,8 @@ var staticFiles = map[string]string{
 	"service-domains.js": "text/javascript; charset=utf-8",
 	"service-catalog.js": "text/javascript; charset=utf-8",
 	"service-funnel.js":  "text/javascript; charset=utf-8",
+	"file-queue.js":      "text/javascript; charset=utf-8",
+	"taildrive.js":       "text/javascript; charset=utf-8",
 	"share-usb.js":       "text/javascript; charset=utf-8",
 	"service-shares.js":  "text/javascript; charset=utf-8",
 	"service-backups.js": "text/javascript; charset=utf-8",
@@ -529,6 +532,8 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.serviceCatalogView()
 	case path == "/api/service-funnel":
 		data, err = svc.serviceFunnelView()
+	case path == "/api/taildrive":
+		data, err = svc.sharePanel(false, true)
 	case path == "/api/service-shares" || path == "/api/service-proxies":
 		data, err = svc.shareView(path == "/api/service-proxies")
 	case path == "/api/service-domains":

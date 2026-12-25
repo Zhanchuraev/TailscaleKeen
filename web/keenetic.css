@@ -621,7 +621,18 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 .serve-tabs button{font-weight:400;font-size:16px;min-height:42px;border:0;border-bottom:2px solid transparent;border-radius:0;margin-bottom:-1px;padding:8px 14px;background:none;color:var(--muted)}
 .serve-tabs button[aria-pressed=true]{border-bottom-color:var(--blue);color:var(--text)}
 .serve-tabs button:hover{color:var(--link)}
-#serve-content{container:serve / inline-size}
+#serve-content,#drive-content,.page-files #drop-usb{container:serve / inline-size}
+#drive-content section+section{border-top:1px solid var(--line);margin-top:32px;padding-top:12px}
+#drive-content .drive-permissions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,268px),1fr));gap:18px 24px;max-height:335px;overflow:auto;padding:12px 6px}
+#drive-content .drive-permissions .outlined-field{margin:0;min-width:0;max-width:none}
+#drive-content .drive-permissions label{overflow-wrap:anywhere}
+#drive-content .drive-state{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#drive-content .drive-native{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding-block:12px;overflow-wrap:anywhere}
+#drive-content form,#drive-content fieldset{min-width:0}
+#drive-content .drive-native span{color:var(--muted)}
+#drive-content .actions button{height:auto;min-height:34px;white-space:normal}
+#drive-content [data-drive-picker],.page-files #drop-usb [data-picker]{margin-block:22px 16px}
+#drive-content .drive-permissions .outlined-field>span{max-width:95%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #serve-content h2{margin-bottom:12px}
 .serve-hint{max-width:880px;margin:0 0 20px}
 #serve-content .actions{display:flex;gap:12px;flex-wrap:wrap}

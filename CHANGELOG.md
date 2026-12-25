@@ -1,5 +1,23 @@
 # Изменения
 
+## 1.34.0
+
+**Русский**
+
+- В разделе «Файлы → Taildrop» можно выбрать несколько файлов и отправить их очередью. Одновременно передаются до двух файлов. Во время загрузки из браузера видны скорость и прогресс. Передачу можно отменить или повторить с начала.
+- Входящий файл можно сохранить на USB. Панель проверяет место и права, оставляет оригинал во входящих и не заменяет существующие файлы. Лимит одной отправки или копии составляет 2 ГиБ.
+- На вкладке «Сетевой диск» добавлены папки WebDAV. Для каждого устройства Tailscale выберите чтение или чтение с добавлением новых файлов. Для просмотра и скачивания можно открыть адрес в браузере.
+- Штатный Taildrive управляется отдельно, когда это разрешает сервер. Панель показывает причину недоступности и сохраняет за администратором сети управление правами.
+- После установки общий доступ выключен для всех новых папок. Обновление сохраняет действующие правила и не меняет клиент Tailscale, маршруты и настройки Headscale.
+
+**English**
+
+- Files → Taildrop now queues multiple files with up to two concurrent transfers. Browser uploads show progress and speed. Cancel individual transfers or retry from the beginning.
+- Copy received files to USB with free space and permission checks. The inbox copy remains intact and existing files are never replaced. Sends and copies are limited to 2 GiB per file.
+- Files → Network drive offers WebDAV folders. Choose read or read and add for individual Tailscale devices. Browse and download files in a browser.
+- Manage native Taildrive separately when the server allows it. The panel explains availability and leaves grants under the network administrator’s control.
+- New shares are off by default. Existing rules, Tailscale, routes and Headscale policy are unchanged on upgrade.
+
 ## 1.33.0
 
 **Русский**

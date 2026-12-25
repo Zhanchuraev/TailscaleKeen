@@ -49,7 +49,7 @@ const shareUSB=(()=>{
   function display(s,volume){
    const disk=s.volumes.find(v=>v.id===volume),path=s.path||'',offset=s.offset||0;
    const rows=s.entries.filter(v=>asFile||v.dir);
-   const title=asFile?t('Выберите файл','Select a file'):asSite?t('Выберите папку с index.html или index.htm','Select a folder with index.html or index.htm'):t('Выберите папку для чтения','Select a read-only folder');
+   const title=asFile?t('Выберите файл','Select a file'):asSite?t('Выберите папку с index.html или index.htm','Select a folder with index.html or index.htm'):draft.purpose==='save'?t('Выберите папку для сохранения','Choose a destination folder'):draft.purpose==='drive'?t('Выберите папку','Select a folder'):t('Выберите папку для чтения','Select a read-only folder');
    const controls=rows.map((entry,i)=>`<tr>
     <td><button type="button" class="text-link" data-usb-item="${i}">${E(entry.name)}${entry.dir?'/':''}</button></td>
     <td>${entry.dir?t('Папка','Folder'):E(bytes(entry.size))}</td></tr>`).join('');

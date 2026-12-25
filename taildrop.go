@@ -16,7 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -33,7 +33,8 @@ const (
 type taildropAPI struct {
 	client    *http.Client
 	root      string
-	sending   atomic.Bool
+	sendMu    sync.Mutex
+	active    map[[2]string]bool
 	downloads chan struct{}
 	listings  chan struct{}
 }
@@ -66,6 +67,7 @@ type dropTarget struct {
 	IP   string `json:"ip"`
 }
 type dropPeer struct {
+	PublicKey                                 string
 	ID, HostName, DNSName                     string
 	UserID, AltSharerUserID                   uint64
 	Online, InNetworkMap, Expired, ShareeNode bool
@@ -139,6 +141,10 @@ func (td *taildropAPI) recipients(ctx context.Context) ([]dropTarget, string, er
 	if td.metadata(ctx, "status", &st) != nil || st.Self.UserID == 0 {
 		return nil, "", E("Не удалось обновить список получателей.", 503)
 	}
+	return td.targets(st)
+}
+
+func (td *taildropAPI) targets(st dropStatus) ([]dropTarget, string, error) {
 	path := ""
 	if login := st.User[st.Self.UserID].LoginName; dropName(login) {
 		dir := filepath.Join(td.root, fmt.Sprintf("%s-uid-%d", strings.ReplaceAll(login, "@", "-"), st.Self.UserID))
@@ -192,12 +198,54 @@ func (td *taildropAPI) list(ctx context.Context) reply {
 	default:
 		return errReply(E("Подождите завершения текущей передачи.", 429), "")
 	}
+	var st dropStatus
+	peerErr := td.metadata(ctx, "status", &st)
+	revision := dropRevision(st)
+	var peers []dropTarget
+	var path string
+	if peerErr == nil && revision != "" {
+		peers, path, peerErr = td.targets(st)
+	} else {
+		revision = ""
+		peerErr = E("Не удалось обновить список получателей.", 503)
+	}
 	files, err := td.inbox(ctx)
-	peers, path, peerErr := td.recipients(ctx)
 	if err != nil && peerErr != nil {
 		return errReply(err, "")
 	}
-	return jsonReply(200, M{"files": files, "targets": peers, "path": path, "limit": dropMax, "inbox_error": err != nil, "targets_error": peerErr != nil})
+	return jsonReply(200, M{"files": files, "targets": peers, "path": path, "revision": revision, "limit": dropMax, "inbox_error": err != nil, "targets_error": peerErr != nil})
+}
+
+const dropProfileChanged = "Профиль Tailscale изменился. Обновите список файлов и заново выберите получателя."
+
+func dropRevision(st dropStatus) string {
+	if !dropID.MatchString(st.Self.ID) || st.Self.UserID == 0 {
+		return ""
+	}
+	return policyRevision(M{"node": st.Self.ID, "key": st.Self.PublicKey, "uid": st.Self.UserID, "login": st.User[st.Self.UserID].LoginName})
+}
+func (td *taildropAPI) verifyScope(ctx context.Context, revision string) error {
+	var st dropStatus
+	if !serviceScopeRE.MatchString(revision) || td.metadata(ctx, "status", &st) != nil || dropRevision(st) != revision {
+		return E(dropProfileChanged, 409)
+	}
+	return nil
+}
+
+// Limit memory and concurrent uploads, and never race two attempts at
+// the same destination name. A cancelled request frees its slot on return.
+func (td *taildropAPI) beginSend(target, name string) (func(), error) {
+	td.sendMu.Lock()
+	defer td.sendMu.Unlock()
+	key := [2]string{target, strings.ToLower(name)}
+	if len(td.active) >= 2 || td.active[key] {
+		return nil, E("Подождите завершения текущей передачи.", 429)
+	}
+	if td.active == nil {
+		td.active = make(map[[2]string]bool)
+	}
+	td.active[key] = true
+	return func() { td.sendMu.Lock(); delete(td.active, key); td.sendMu.Unlock() }, nil
 }
 
 func (td *taildropAPI) open(ctx context.Context, name string, size int64) (io.ReadCloser, error) {
@@ -258,7 +306,8 @@ func (a *App) serveTaildrop(w http.ResponseWriter, r *http.Request) {
 		a.write(w, r, errReply(err, "Не удалось выполнить передачу."))
 	}
 	op := r.URL.Path
-	send := op == "/api/taildrop/send" || op == "/api/taildrop/forward"
+	save := op == "/api/taildrop/save"
+	send := save || op == "/api/taildrop/send" || op == "/api/taildrop/forward"
 	read := op == "/api/taildrop" || op == "/api/taildrop/download"
 	if !send && !read {
 		fail(E("Страница не найдена", 404))
@@ -282,6 +331,32 @@ func (a *App) serveTaildrop(w http.ResponseWriter, r *http.Request) {
 		a.write(w, r, td.list(r.Context()))
 		return
 	}
+	if a.stopping.Load() || a.svc.updateActive() {
+		fail(E("Дождитесь завершения обновления панели.", 503))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), dropTimeout)
+	defer cancel()
+	rc := http.NewResponseController(w)
+	if save {
+		p, e := a.readBody(r)
+		if e != nil {
+			fail(e)
+			return
+		}
+		if e = td.verifyScope(ctx, gs(p, "revision")); e != nil {
+			fail(e)
+			return
+		}
+		_ = rc.SetWriteDeadline(time.Now().Add(dropTimeout))
+		data, e := a.svc.saveDropUSB(ctx, td, p)
+		if e != nil {
+			fail(e)
+			return
+		}
+		a.write(w, r, jsonReply(200, data))
+		return
+	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	name := q.Get("name")
 	size, sizeErr := strconv.ParseInt(q.Get("size"), 10, 64)
@@ -293,13 +368,20 @@ func (a *App) serveTaildrop(w http.ResponseWriter, r *http.Request) {
 		fail(E("Максимальный размер отправляемого файла — 2 ГиБ.", 413))
 		return
 	}
-	if a.stopping.Load() || a.svc.updateActive() {
-		fail(E("Дождитесь завершения обновления панели.", 503))
-		return
+	// Older pages do not send a revision. The queue binds each operation
+	// to the profile shown when the user selected the file.
+	if rev, ok := q["revision"]; ok {
+		if len(rev) != 1 || !serviceScopeRE.MatchString(rev[0]) {
+			fail(E(dropProfileChanged, 409))
+			return
+		}
+		if read {
+			if e := td.verifyScope(ctx, rev[0]); e != nil {
+				fail(e)
+				return
+			}
+		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), dropTimeout)
-	defer cancel()
-	rc := http.NewResponseController(w)
 	if read {
 		select {
 		case td.downloads <- struct{}{}:
@@ -344,12 +426,22 @@ func (a *App) serveTaildrop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !td.sending.CompareAndSwap(false, true) {
-		fail(E("Подождите завершения текущей передачи.", 429))
+	finish, err := td.beginSend(target, name)
+	if err != nil {
+		fail(err)
 		return
 	}
-	defer td.sending.Store(false)
-	peers, _, err := td.recipients(ctx)
+	defer finish()
+	var st dropStatus
+	if td.metadata(ctx, "status", &st) != nil || dropRevision(st) == "" {
+		fail(E("Не удалось обновить список получателей.", 503))
+		return
+	}
+	if rev := q.Get("revision"); rev != "" && rev != dropRevision(st) {
+		fail(E(dropProfileChanged, 409))
+		return
+	}
+	peers, _, err := td.targets(st)
 	if err != nil {
 		fail(err)
 		return

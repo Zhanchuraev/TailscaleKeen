@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,6 +46,7 @@ type Service struct {
 	domains         serviceDomains
 	catalog         serviceCatalog
 	shares          shareRuntime
+	dropSaving      atomic.Bool
 	serviceBackupMu sync.Mutex
 	lanInventory    lanServiceInventory
 	lanServiceMu    sync.Mutex

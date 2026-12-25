@@ -31,6 +31,7 @@ type shareRule struct {
 	Path    string   `json:"path"`
 	Port    int      `json:"port"`
 	Peers   []string `json:"peers"`
+	Writers []string `json:"writers,omitempty"`
 	Enabled bool     `json:"enabled"`
 }
 type shareConfig struct {
@@ -49,10 +50,15 @@ func (r shareRule) valid() bool {
 			return false
 		}
 	}
+	for i, id := range r.Writers {
+		if r.Kind != "webdav" || !slices.Contains(r.Peers, id) || i > 0 && r.Writers[i-1] >= id {
+			return false
+		}
+	}
 	if r.proxy() {
 		return r.Volume == "" && r.Path == ""
 	}
-	return (r.Kind == "file" || r.Kind == "folder" || r.Kind == "site") && validUSBShare(r)
+	return validUSBShare(r)
 }
 func (c shareConfig) revision() string { return policyRevision(M{"shares": c}) }
 func (c shareConfig) index(id string) int {
@@ -68,6 +74,11 @@ func (c shareConfig) validate() error {
 			return E(shareBad)
 		}
 		if r.Enabled {
+			for _, prior := range c.Rules[:i] {
+				if prior.Enabled && (prior.Kind == "webdav" || r.Kind == "webdav") && usbOverlap(prior, r) {
+					return E(driveOverlap, 409)
+				}
+			}
 			if used[r.Port] {
 				return E(lanServiceBusy, 409)
 			}
@@ -80,7 +91,9 @@ func (s *Service) sharePath(realm string) string {
 	return filepath.Join(s.state, "share-rules-"+realm+".json")
 }
 func (s *Service) shareRead(snap M) (shareConfig, error) {
-	realm := lanPeerRealm(snap)
+	return s.shareReadRealm(lanPeerRealm(snap))
+}
+func (s *Service) shareReadRealm(realm string) (shareConfig, error) {
 	cfg := shareConfig{Realm: realm, Rules: []shareRule{}}
 	file, e := os.Open(s.sharePath(realm))
 	if os.IsNotExist(e) {
@@ -128,7 +141,8 @@ func (c shareConfig) change(p M, id string) (shareConfig, shareRule, shareRule, 
 			return c, before, after, bad
 		}
 		raw := gm(p, "rule")
-		if len(raw) != 8 {
+		dav := gs(raw, "kind") == "webdav"
+		if dav && (len(raw) != 9 || raw["writers"] == nil) || !dav && len(raw) != 8 {
 			return c, before, after, bad
 		}
 		for _, k := range []string{"id", "name", "kind", "volume", "path", "port", "peers", "enabled"} {
@@ -142,6 +156,10 @@ func (c shareConfig) change(p M, id string) (shareConfig, shareRule, shareRule, 
 			return c, before, after, bad
 		}
 		slices.Sort(after.Peers)
+		slices.Sort(after.Writers)
+		if len(after.Writers) == 0 {
+			after.Writers = nil
+		}
 		if after.ID == "" {
 			after.ID = id
 			next.Rules = append(next.Rules, after)
@@ -151,7 +169,7 @@ func (c shareConfig) change(p M, id string) (shareConfig, shareRule, shareRule, 
 				return c, before, after, E(lanServiceChanged, 409)
 			}
 			before = c.Rules[i]
-			if before.proxy() != after.proxy() || netEqual(before, after) {
+			if before.proxy() != after.proxy() || (before.Kind == "webdav") != dav || netEqual(before, after) {
 				return c, before, after, bad
 			}
 			next.Rules[i] = after
@@ -201,6 +219,22 @@ func (s *Service) checkShare(snap M, realm string, prior, r shareRule) error {
 		}
 	}
 	if !r.proxy() {
+		if r.Enabled && s.nativeConflict(r) {
+			return E(driveOverlap, 409)
+		}
+		if r.Enabled && r.Kind == "webdav" {
+			vols, e := usbDisks()
+			if e != nil {
+				return e
+			}
+			v, e := usbFind(vols, r.Volume)
+			if e != nil {
+				return e
+			}
+			if !newTaildropAPI().drivePrivate(v, r.Path) {
+				return E(driveOverlap, 409)
+			}
+		}
 		if e := s.validateUSBShare(r); e != nil {
 			return e
 		}
@@ -265,6 +299,10 @@ func (s *Service) planShare(p, snap, record, preview M) error {
 		{"name": "Разрешённые устройства", "before": names(before.Peers), "after": names(r.Peers)},
 		{"name": "Включено", "before": before.Enabled, "after": r.Enabled}}
 	preview["message"] = shareNotice
+	if r.Kind == "webdav" || before.Kind == "webdav" {
+		preview["changes"] = append(preview["changes"].([]M), M{"name": "Добавление файлов", "before": names(before.Writers), "after": names(r.Writers)})
+		preview["message"] = davNotice
+	}
 	if r.proxy() {
 		preview["message"] = proxyNotice
 	}
@@ -278,6 +316,9 @@ func (s *Service) planShare(p, snap, record, preview M) error {
 }
 
 func (s *Service) shareView(proxies bool) (M, error) {
+	return s.sharePanel(proxies, false)
+}
+func (s *Service) sharePanel(proxies, drive bool) (M, error) {
 	snap, e := s.ts.snapshot(true)
 	if e != nil {
 		return nil, e
@@ -309,7 +350,7 @@ func (s *Service) shareView(proxies bool) (M, error) {
 	rows := []M{}
 	for _, r := range cfg.Rules {
 		busy[r.Port] = true
-		if r.proxy() == proxies {
+		if r.proxy() == proxies && (r.Kind == "webdav") == drive {
 			rows = append(rows, M{"rule": r, "active": s.shares.active(cfg.Realm, r)})
 		}
 	}
@@ -321,7 +362,12 @@ func (s *Service) shareView(proxies bool) (M, error) {
 		}
 		return 0
 	}
-	return M{"revision": cfg.revision(), "ready": lanServiceReady(snap) && err == nil && st != nil && st.enabled, "proxies": proxies,
+	result := M{"revision": cfg.revision(), "ready": lanServiceReady(snap) && err == nil && st != nil && st.enabled, "proxies": proxies,
 		"rules": rows, "peers": peers, "ip": listIP(gm(snap, "self")).String(), "full": len(cfg.Rules) >= shareLimit,
-		"suggest": M{"usb": suggest(18090), "socks5": suggest(11080), "http-proxy": suggest(13128)}}, nil
+		"suggest": M{"usb": suggest(18090), "socks5": suggest(11080), "http-proxy": suggest(13128)}}
+	if drive {
+		gm(result, "suggest")["dav"] = suggest(18091)
+		result["native"] = s.nativeView(snap, newTaildropAPI())
+	}
+	return result, nil
 }

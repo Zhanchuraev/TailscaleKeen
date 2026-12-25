@@ -45,6 +45,55 @@ func shareTestParams(cfg shareConfig) M {
 	}}
 }
 
+func TestShareDAVWritersAndIsolation(t *testing.T) {
+	cfg := shareConfig{Realm: lanPeerRealm(lanTestSnapshot()), Rules: []shareRule{}}
+	p := shareTestParams(cfg)
+	raw := gm(p, "rule")
+	v := strings.Repeat("b", 64)
+	raw["kind"], raw["path"], raw["volume"], raw["enabled"] = "webdav", "Files", v, true
+	for _, ids := range [][]string{nil, {"node9", "node9"}, {"missing"}} {
+		if ids != nil {
+			raw["writers"] = ids
+		}
+		if _, _, _, e := cfg.change(p, randHex(16)); e == nil {
+			t.Fatal("accepted invalid writers", ids)
+		}
+	}
+	raw["writers"] = []string{"node9"}
+	saved, _, r, e := cfg.change(p, randHex(16))
+	if e != nil || len(r.Writers) != 1 || !r.Enabled {
+		t.Fatal(e)
+	}
+	s := &Service{state: t.TempDir()}
+	if e = writeJSON(s.sharePath(cfg.Realm), saved); e != nil {
+		t.Fatal(e)
+	}
+	if !s.dropUSBConflict(v, "files/inbox.txt") || s.dropUSBConflict(v, "FilesPrivate/x") || s.dropUSBConflict(strings.Repeat("d", 64), "Files/x") {
+		t.Fatal("path isolation")
+	}
+	other := r
+	other.Writers = nil
+	other.Kind = "site"
+	other.ID = randHex(16)
+	other.Port++
+	other.Path = "Files/web"
+	saved.Rules = append(saved.Rules, other)
+	if saved.validate() == nil {
+		t.Fatal("overlapping site and DAV allowed")
+	}
+	saved.Rules[1].Enabled = false
+	if saved.validate() != nil {
+		t.Fatal("disabled rule blocked")
+	}
+	saved.Rules[0].Enabled = false
+	if e = writeJSON(s.sharePath(cfg.Realm), saved); e != nil || s.dropUSBConflict(v, "Files/a") {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(s.sharePath(cfg.Realm), []byte("{"), 0600); e != nil || !s.dropUSBConflict(v, "Files/a") {
+		t.Fatal("failed open with corrupt state")
+	}
+}
+
 func TestShareRulesEditor(t *testing.T) {
 	cfg := shareConfig{Realm: lanPeerRealm(lanTestSnapshot()), Rules: []shareRule{}}
 	p := shareTestParams(cfg)

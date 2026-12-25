@@ -23,6 +23,7 @@ var actionLabels = map[string]string{
 	"service-domains":    "Домены и nginx",
 	"service-catalog":    "Каталог сети",
 	"service-share":      "Общий доступ",
+	"taildrive":          "Taildrive",
 	"service-funnel":     "Публичная ссылка Funnel",
 	"service-lan-import": "Импорт сервисов LAN",
 	"restore_official":   "Возврат официального клиента",
@@ -211,6 +212,10 @@ func (s *Service) plan(fields M) (M, error) {
 			}
 		case "service-catalog":
 			if err = s.planServiceCatalog(params, snap, record, preview); err != nil {
+				return nil, err
+			}
+		case "taildrive":
+			if err = s.planTaildrive(params, snap, record, preview); err != nil {
 				return nil, err
 			}
 		case "service-share":
@@ -506,6 +511,8 @@ func (s *Service) executePlan(r M, log func(string)) (any, error) {
 		return s.applyServiceDomains(r)
 	case "service-catalog":
 		return s.applyServiceCatalog(r)
+	case "taildrive":
+		return s.applyTaildrive(r)
 	case "service-share":
 		return s.applyShare(r)
 	case "service-funnel":

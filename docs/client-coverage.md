@@ -11,6 +11,7 @@ To share an application on the router with people in your Tailscale network, ope
 | Reach several apps on one port | **Router** · different paths | `http://router:18080/photos/`, `http://router:18080/music/` |
 | Give each app its own name and virtual IP | **Services** · Tailscale Services | `http://photos.<tailnet>.ts.net/`, `http://music.<tailnet>.ts.net/` |
 | Read a USB file or website | Files and sites | Choose devices for each rule |
+| Mount a shared folder | [Files → Network drive](#network-drive) | WebDAV at the address in the rule or native Taildrive |
 | Browser proxy | Proxies | SOCKS5 or HTTP, public TCP destinations on ports 80 and 443 |
 | Allow public internet access | [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) | Explicitly confirm public access. Unavailable on Headscale |
 
@@ -27,7 +28,31 @@ Run `tailscalekeen serve-status` over SSH for a read-only JSON view of the same 
 
 For **Proxies**, choose SOCKS5 or HTTP. Configure the client with the matching type, router Tailscale address and port. Tailscale identifies each device without a separate password. TCP CONNECT and plain HTTP requests are restricted to public addresses on ports 80 and 443. UDP, private networks and local interface addresses are blocked. Existing router routing policies apply.
 
-Each profile supports up to 32 file, site and proxy rules combined, 64 recipients per rule and 24 concurrent connections across all rules. Switching profiles closes previous shares. Use **Refresh** to check status. For inactive shares check the USB drive, path, port and Tailscale connectivity, including incoming permissions.
+Each profile supports up to 32 file, site, WebDAV and proxy rules combined, 64 recipients per rule and 24 concurrent connections across these rules. Switching profiles closes previous connections. Use **Refresh** to check status. For inactive shares check the USB drive, path, port and Tailscale connectivity, including incoming permissions.
+
+### Network drive
+
+**Files → Network drive** offers two ways to share a folder. For a one-time transfer, use [Taildrop](../README.md#files-with-taildrop). **Save to USB** in the inbox saves a copy without creating a share. Choose a separate folder outside all shares. The panel checks for overlaps with active rules. Check any other file servers on the router separately.
+
+**WebDAV through the panel** also works with Headscale. You grant access to individual devices. The panel must be running and the network policy must allow connections to the selected port.
+
+1. Under **WebDAV folders**, click **Add folder**. Enter a name and a free port, browse to a USB folder and click **Use this folder**. Sharing includes subfolders. On Entware, prepare separate subfolders under `/opt/share/tsk-public` for private copies and shared files.
+2. Select **No access**, **Read** or **Read and add** for each device. Select **Enable sharing**, click **Review changes** and confirm.
+3. Copy the full HTTP address from the active rule. Enter it in a WebDAV client on an allowed device connected to Tailscale. To test read access, open the address in a browser. The panel identifies the device through Tailscale without a separate password.
+4. To test write access, upload a small file under a new name. Clients that require file renaming or locking may only be able to read. Disable the rule and confirm to revoke access. Files stay on the drive.
+
+The panel accepts `PUT` with a known file size up to 2 GiB and a 30-minute transfer limit. Overwriting, deleting, moving files and creating directories are unavailable over WebDAV. The panel allows one USB write at a time across Taildrop copies and WebDAV uploads.
+
+- If you receive `429`, wait for the current write to finish and retry.
+- A `507` during upload means too little space would remain on the drive. The panel reserves 240 MiB on the Entware drive and 8 MiB on a separate drive.
+- Directory listings via `PROPFIND` support depths 0 and 1. If a folder contains over 2,048 entries, the server returns `507` to avoid giving the client a partial listing.
+
+**Native Taildrive** runs in the router’s Tailscale client. Availability depends on the client and the coordination server.
+
+1. Review the [Taildrive policy](https://tailscale.com/docs/features/taildrive). In Tailscale, the router needs the `drive:share` attribute, recipients need `drive:access`, and the network policy needs `grants` for `tailscale.com/cap/drive`. The panel leaves that policy unchanged. **Existing permissions may allow changes and deletions throughout the folder.**
+2. Click **Add to Taildrive**. Select a dedicated USB folder. On an Entware drive choose a subfolder under `/opt/share/tsk-public`. Enter a unique name of up to 63 characters, such as `family-photos`. Use lowercase letters (a–z), digits, hyphens and underscores, starting with a letter or digit. Review and confirm the permissions. The panel stops adding shares when the client has 32.
+3. On the receiving device connect your WebDAV client to `http://100.100.100.100:8080/`. Open your network, the router and the shared folder. If your network lacks Taildrive support, use WebDAV through the panel.
+4. Click **Stop sharing** to revoke a share created by the panel in the current profile. This keeps the files on disk. Manage other shares with the tool that created them. If a change is unconfirmed, refresh the list and test access before retrying.
 
 ### Public Funnel links
 
@@ -112,7 +137,7 @@ Allow a specific second router to view the first router's catalog. On the second
 
 Use **Rule backups** to download JSON or save a router copy. The panel automatically retains the last five non-empty states per section and profile before edits. Consecutive duplicates are merged. Files can contain private addresses, names and IDs. Keep them private.
 
-Load a saved copy or upload JSON up to 768 KiB. Review and apply Serve and Services rules individually. Define services and obtain any required approvals separately. New and changed LAN and domain entries are restored disabled. Existing domain rules retain their engine and port on merge. LAN restoration requires the original profile and known peers. Unrelated entries stay in place. Funnel links, catalog permissions, USB shares, forward proxies and unsupported handlers are excluded.
+Load a saved copy or upload JSON up to 768 KiB. Review and apply Serve and Services rules individually. Define services and obtain any required approvals separately. New and changed LAN and domain entries are restored disabled. Existing domain rules retain their engine and port on merge. LAN restoration requires the original profile and known peers. Unrelated entries stay in place. Funnel links, catalog permissions, USB shares, WebDAV rules, Taildrive shares, forward proxies and unsupported handlers are excluded.
 
 ## Editing and troubleshooting
 
@@ -145,7 +170,8 @@ Open **Management → Diagnostics → Test a device**. Choose a device, select *
 | Share selected public destinations and set sources per LAN device | **Network rules → Route publishing**. Choose an uplink or Keenetic policy, then publish manual destinations. Set sources on the receiver. [Setup](../README.md#public-routes-without-an-exit-node). |
 | Choose an exit node or offer this router as one | In **Internet access**, click **Suggest an exit node** when nodes are online. Recommendations depend on the network and client. Confirm your selection before switching. |
 | Configure SSH, the web client, device name and netfilter | **Client and panel → Advanced settings**. Tailscale SSH also uses its own access rules. |
-| Send or receive a file | **Files**. Both devices must support Taildrop and belong to the same account. |
+| Send files or save an incoming file to USB | **[Files → Taildrop](../README.md#files-with-taildrop)**. Both devices must support Taildrop and belong to the same account. |
+| Connect to a shared USB folder | **[Files → Network drive](#network-drive)**. Grant selected devices WebDAV access or configure native Taildrive. |
 | Test connectivity or save a report | **Diagnostics** offers connectivity tests and **Download report**. Review the report before sharing. |
 | Maintain the router installation | **Keenetic connection** for OpkgTun, **Logs**, **Backups** and **Client and panel** for updates. The [main guide](../README.md) also covers the optional AmneziaWG client. |
 

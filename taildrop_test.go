@@ -88,6 +88,9 @@ func TestTaildropStreams(t *testing.T) {
 			r.Header.Set("X-CSRF-Token", s.csrf)
 		}
 		r.Header.Set("Content-Type", "application/octet-stream")
+		if path == "/save" {
+			r.Header.Set("Content-Type", "application/json")
+		}
 		w := httptest.NewRecorder()
 		a.ServeHTTP(w, r)
 		if w.Code != want || strings.Contains(w.Body.String(), "private response") || strings.Contains(w.Body.String(), "sensitive backend error") {
@@ -96,6 +99,12 @@ func TestTaildropStreams(t *testing.T) {
 		return w
 	}
 	request("GET", "", "", false, false, 401)
+	request("POST", "/save", "{}", false, false, 401)
+	request("POST", "/save", "{}", true, false, 403)
+	request("POST", "/save", `{"revision":"`+strings.Repeat("a", 64)+`"}`, true, true, 409)
+	request("GET", "/download"+query+"&revision="+strings.Repeat("a", 64), "", true, false, 409)
+	request("POST", "/forward"+query+"&revision="+strings.Repeat("a", 64), "", true, true, 409)
+	request("POST", "/send"+query+"&revision="+strings.Repeat("a", 64), data, true, true, 409)
 	request("GET", "/download"+query, "", false, false, 401)
 	request("POST", "/forward"+query, "", true, false, 403)
 	request("POST", "/send"+query, data, false, false, 401)
@@ -113,14 +122,20 @@ func TestTaildropStreams(t *testing.T) {
 		t.Fatal("accessed data for invalid request")
 	}
 	var index struct {
-		Files   []dropFile
-		Targets []dropTarget
-		Path    string
+		Revision string
+		Files    []dropFile
+		Targets  []dropTarget
+		Path     string
 	}
 	w := request("GET", "", "", true, false, 200)
 	if err := json.Unmarshal(w.Body.Bytes(), &index); err != nil || len(index.Files) != 1 || index.Files[0].Name != name || index.Path != folder || len(index.Targets) != 1 || index.Targets[0].ID != "51" {
 		t.Fatalf("unexpected listing %v %s", err, w.Body)
 	}
+	if !serviceScopeRE.MatchString(index.Revision) {
+		t.Fatal("missing account scope")
+	}
+	request("POST", "/save", `{"revision":"`+index.Revision+`"}`, true, true, 400)
+	query += "&revision=" + index.Revision
 	w = request("GET", "/download"+query, "", true, false, 200)
 	typ, params, err := mime.ParseMediaType(w.Header().Get("Content-Disposition"))
 	if err != nil || typ != "attachment" || params["filename"] != name || w.Body.String() != data || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "application/octet-stream" {
@@ -131,9 +146,12 @@ func TestTaildropStreams(t *testing.T) {
 	request("POST", "/send?target=51&size=0&name=zero", "", true, true, 200)
 	reject = true
 	request("POST", "/send"+query, "test", true, true, 502)
-	a.files.sending.Store(true)
+	done, err := a.files.beginSend("51", name)
+	if err != nil {
+		t.Fatal(err)
+	}
 	request("POST", "/send"+query, "test", true, true, 429)
-	a.files.sending.Store(false)
+	done()
 	unavailable = true
 	request("POST", "/send"+query, "test", true, true, 503)
 	w = request("GET", "", "", true, false, 200)
@@ -143,6 +161,31 @@ func TestTaildropStreams(t *testing.T) {
 	if getCount != 2 || len(sent) != 3 || sent[0] != data || sent[1] != "test" || sent[2] != "" {
 		t.Fatalf("transfers %#v reads %d", sent, getCount)
 	}
+}
+
+func TestTaildropConcurrentSlots(t *testing.T) {
+	td := newTaildropAPI()
+	a, e := td.beginSend("a", "One.txt")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = td.beginSend("a", "one.txt"); e == nil {
+		t.Fatal("duplicate allowed")
+	}
+	b, e := td.beginSend("b", "one.txt")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = td.beginSend("a", "other.txt"); e == nil {
+		t.Fatal("third upload allowed")
+	}
+	a()
+	c, e := td.beginSend("a", "one.txt")
+	if e != nil {
+		t.Fatal(e)
+	}
+	b()
+	c()
 }
 
 func TestTaildropBasename(t *testing.T) {

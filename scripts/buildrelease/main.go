@@ -26,8 +26,8 @@ const archive = "tailscalekeen.tar.gz"
 // Native releases serve all modules separately. The 1.2.0 updater only
 // accepts the original web paths, so keep its concatenation order explicit.
 var webFiles = []string{"web/index.html", "web/app.js", "web/app.css", "web/keenetic.css", "web/favicon.svg", "web/fonts/Roboto.ttf", "web/fonts/OFL.txt"}
-var webScripts = []string{"i18n.js", "serve.js", "service-domains.js", "service-catalog.js", "share-usb.js", "service-shares.js", "service-funnel.js", "service-backups.js", "client_extra.js", "traffic.js", "monitor.js", "profiles.js", "routing.js", "publication.js", "wake.js", "search.js", "admin.js"}
-var webStyles = []string{"traffic.css", "monitor.css", "routing.css", "admin.css"}
+var webScripts = []string{"i18n.js", "serve.js", "service-domains.js", "service-catalog.js", "share-usb.js", "file-queue.js", "taildrive.js", "service-shares.js", "service-funnel.js", "service-backups.js", "client_extra.js", "traffic.js", "monitor.js", "profiles.js", "routing.js", "publication.js", "wake.js", "search.js", "admin.js"}
+var webStyles = []string{"traffic.css", "monitor.css", "routing.css", "admin.css", "file-queue.css"}
 
 func nativeWebFiles() []string {
 	paths := append([]string(nil), webFiles...)

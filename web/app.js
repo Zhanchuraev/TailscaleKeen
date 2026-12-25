@@ -2091,164 +2091,8 @@ function bindLanAccess(){
 
 // Taildrop uses a binary stream all the way to the destination. Keep the
 // browser's File object outside dashboard data and release it after sending.
-let dropTransfer=null;
-function filesView(){
- return intro(uiText("Файлы"),uiText("Отправляйте файлы через Taildrop и открывайте входящие на роутере."))+
- `<div class="drop-layout">
- <section class="surface drop-inbox" aria-labelledby="drop-title">
-  <div class="section-heading"><h2 id="drop-title">${uiText("Входящие")} <span class="pill" id="drop-count" hidden></span></h2>
-  <button type="button" id="drop-refresh">${uiText("Обновить")}</button></div>
-  <div id="drop-dir" hidden><code dir="ltr"></code><button type="button" class="icon-button" aria-label="${uiText("Скопировать путь")}" title="${uiText("Скопировать путь")}">${icon('copy')}</button></div>
-  <div id="drop-list" aria-live="polite">${uiText("Загружаю входящие…")}</div>
-  <p class="muted small">${uiText("При скачивании и пересылке оригинал остаётся на роутере.")}</p>
- </section>
- <section class="surface drop-out" aria-labelledby="drop-send-title">
-  <h2 id="drop-send-title">${uiText("Отправить файл")}</h2>
-  <form id="drop-send">
-   <label>${uiText("Получатель")}<select id="drop-target" required disabled></select></label>
-   <p id="drop-target-note" class="muted small"></p>
-   <input type="file" id="drop-file" hidden>
-   <div class="drop-choice"><button type="button" id="drop-pick">${uiText("Выбрать файл")}</button>
-    <span id="drop-filename" dir="auto"></span>
-    <button type="button" class="icon-button" id="drop-clear" aria-label="${uiText("Снять выбор файла")}" hidden>${icon('close')}</button></div>
-   <p class="muted small">${uiText("Один файл до 2 ГиБ с вашего устройства или из входящих. Оставьте страницу открытой до конца передачи.")}</p>
-   <div class="form-actions"><button class="primary" type="submit" disabled>${uiText("Отправить")}</button>
-    <button type="button" id="drop-cancel" hidden>${uiText("Отменить передачу")}</button></div>
-   <progress id="drop-progress" hidden max="100" aria-label="${uiText("Ход передачи")}"></progress>
-   <div id="drop-result" role="status"></div>
-  </form>
- </section></div>`
-}
-
-function bindFiles(){
- const form=$('#drop-send'), select=$('#drop-target'), input=$('#drop-file'), list=$('#drop-list');
- const result=$('#drop-result'), progress=$('#drop-progress'), refresh=$('#drop-refresh');
- let selected=dropTransfer?.file||null, loading=false, limit=2**31;
- if(dropTransfer)select.add(new Option(dropTransfer.targetLabel,dropTransfer.target,true,true));
- const report=(msg,bad=false)=>{result.className=bad?'error':'';result.textContent=msg};
- function sync(){
-  const busy=!!dropTransfer;
-  select.disabled=busy||loading||select.options.length<2;
-  $('#drop-pick').disabled=busy;
-  $('#drop-clear').hidden=busy||!selected;
-  $('#drop-cancel').hidden=!busy;
-  $('#drop-filename').textContent=selected?selected.name+' · '+bytes(selected.size):'';
-  $('button[type=submit]',form).disabled=busy||select.disabled||!select.value||!selected||selected.size>limit;
-  $$('[data-forward]',list).forEach(b=>b.disabled=busy||loading);
-  if(!busy)progress.hidden=true;
- }
- function choose(file){
-  if(dropTransfer)return;
-  selected=file;
-  if(!file?.upload)input.value='';
-  report(file&&file.size>limit?uiText("Максимальный размер отправляемого файла — 2 ГиБ."):'',!!file&&file.size>limit);
-  sync();
- }
- async function load(){
-  if(loading)return;
-  loading=refresh.disabled=true;sync();
-  const dir=$('#drop-dir'),count=$('#drop-count'),note=$('#drop-target-note');
-  try{
-   const info=await api('/api/taildrop');
-   if(!form.isConnected)return;
-   const targets=info.targets||[], files=info.files||[], id=select.value;
-   limit=info.limit;
-   select.replaceChildren(new Option(uiText("Выберите устройство"),''));
-   for(const p of targets)select.add(new Option(p.name+' · '+p.ip,p.id));
-   if(dropTransfer&&!targets.some(p=>p.id===dropTransfer.target)){
-    const offline=new Option(dropTransfer.targetLabel,dropTransfer.target);
-    offline.dataset.offline='true';select.add(offline);
-   }
-   select.value=dropTransfer?.target||id;
-   if(select.selectedIndex<0)select.value='';
-   note.textContent=info.targets_error?uiText("Не удалось обновить список получателей."):targets.length?uiText("В списке только ваши устройства в сети с поддержкой Taildrop."):uiText("Нет доступных получателей. Подключите второе устройство к Tailscale.");
-   dir.hidden=!info.path;
-   $('code',dir).textContent=info.path||'';
-   count.hidden=!!info.inbox_error;count.textContent=files.length;
-   list.replaceChildren();
-   if(info.inbox_error)list.textContent=uiText("Не удалось открыть входящие Taildrop. Проверьте подключение Tailscale.");
-   else if(!files.length)list.textContent=uiText("Входящих файлов пока нет.");
-   for(const f of files){
-    const row=document.createElement('div');row.className='drop-row';
-    row.innerHTML=`<div><bdi>${E(f.name)}</bdi><small>${bytes(f.size)}</small></div><div class="actions"><a class="button" download>${uiText("Скачать")}</a><button type="button" data-forward>${uiText("Переслать")}</button></div>`;
-    $('a',row).href='/api/taildrop/download?'+new URLSearchParams({name:f.name,size:f.size});
-    $('button',row).onclick=()=>{choose(f);form.scrollIntoView({block:'nearest'});if(!select.disabled)select.focus({preventScroll:true})};
-    list.append(row);
-   }
-   if(selected&&!selected.upload&&!dropTransfer&&!files.some(f=>f.name===selected.name&&f.size===selected.size)){
-    selected=null;report(uiText("Файл изменился или отсутствует. Обновите входящие."),true);
-   }
-  }catch(e){
-   if(!form.isConnected)return;
-   dir.hidden=count.hidden=true;list.textContent=e.message;select.replaceChildren();note.textContent='';
-  }finally{loading=refresh.disabled=false;if(form.isConnected)sync()}
- }
- refresh.onclick=load;
- $('#drop-dir button').onclick=async e=>{
-  const b=e.currentTarget,text=b.previousElementSibling.textContent;
-  try{
-   if(window.isSecureContext&&navigator.clipboard?.writeText)await navigator.clipboard.writeText(text);
-   else copySelection(text,b.previousElementSibling);
-   toast(uiText("Путь скопирован"));
-  }catch{toast(uiText("Выделите и скопируйте путь вручную."),true)}
- };
- $('#drop-pick').onclick=()=>input.click();
- input.onchange=()=>{const f=input.files[0];if(f)choose({name:f.name,size:f.size,upload:f})};
- $('#drop-clear').onclick=()=>choose(null);
- $('#drop-cancel').onclick=()=>dropTransfer?.xhr.abort();
- select.onchange=sync;
- function paint(){
-  if(!form.isConnected)return;
-  sync();
-  if(!dropTransfer)return;
-  progress.hidden=false;
-  if(dropTransfer.percent==null)progress.removeAttribute('value');else progress.value=dropTransfer.percent;
-  report(dropTransfer.label);
- }
- function finish(msg,bad){
-  if(!bad)choose(null);
-  if(select.selectedOptions[0]?.dataset.offline){select.selectedOptions[0].remove();select.value='';}
-  sync();report(msg,bad);
- }
- if(dropTransfer){dropTransfer.paint=paint;dropTransfer.finish=finish;paint()}
- form.onsubmit=e=>{
-  e.preventDefault();
-  if(dropTransfer||!selected||selected.size>limit||!select.value||select.disabled)return;
-  const {name,size,upload}=selected;
-  const params=new URLSearchParams({name,size,target:select.value});
-  const xhr=new XMLHttpRequest();
-  const state={xhr,paint,finish,file:selected,target:select.value,targetLabel:select.selectedOptions[0].text,label:uiText("Передаю файл…"),percent:null};
-  const done=(msg,bad=true)=>{
-   if(dropTransfer!==state)return;
-   dropTransfer=null;
-   if($('#drop-send'))state.finish(msg,bad);else if(session.authenticated)toast(msg,bad);
-  };
-  xhr.open('POST','/api/taildrop/'+(upload?'send':'forward')+'?'+params);
-  xhr.timeout=30*60*1000;
-  xhr.setRequestHeader('X-CSRF-Token',session.csrf);
-  xhr.setRequestHeader('Content-Type','application/octet-stream');
-  if(upload){
-   xhr.upload.onprogress=event=>{
-    if(dropTransfer!==state||!event.lengthComputable||!event.total)return;
-    state.percent=Math.floor(100*event.loaded/event.total);
-    state.label=uiText("Передаю файл…")+' '+state.percent+'%';state.paint();
-   };
-   xhr.upload.onload=()=>{if(dropTransfer===state){state.percent=null;state.label=uiText("Ожидаю подтверждения получателя…");state.paint()}};
-  }
-  const failed=uiText("Получатель не подтвердил передачу. Проверьте входящие перед повтором.");
-  xhr.responseType='json';
-  xhr.onload=()=>{
-   if(xhr.status===200&&xhr.response?.ok===true)done(uiText("Файл отправлен.")+' '+name,false);
-   else done(panelMessage(xhr.response?.error)||failed);
-   if(xhr.status===401&&session.authenticated){session.authenticated=false;void boot()}
-  };
-  xhr.onerror=xhr.ontimeout=()=>done(failed);
-  xhr.onabort=()=>done(uiText("Передача прервана. Проверьте входящие получателя."));
-  dropTransfer=state;paint();
-  try{xhr.send(upload||null)}catch{done(failed)}
- };
- void load();
-}
+function filesView(){return fileQueue.view()}
+function bindFiles(){fileQueue.bind()}
 
 function systemFooter(){
  return `<footer class="system-footer">
@@ -2415,6 +2259,7 @@ function networkIdentity(d){
 }
 function clearNetworkView(){
  networkAdmin.reset();
+ fileQueue.reset();
  if(actionEditor(pendingPlan?.action)&&!$('#confirm-apply').disabled)$('#confirm').close();
  deviceEgress.reset();siteRoutes.reset();publicRoutes.reset();
  session={...session};
@@ -2716,7 +2561,7 @@ function showLogin(guest=null){
  clearInterval(awgTrialTimer);
  data=activeDevice=activeJob=pendingPlan=lanDraft=profileJob=null;resetTraffic();panelMonitor.reset();serveTab='router';
  query='';wakePanel.reset();settingsEditors.clear();
- const transfer=dropTransfer;dropTransfer=null;transfer?.xhr.abort();
+ fileQueue.reset();
  for(const dialog of $$('dialog[open]:not(#panel-update-dialog)'))dialog.close();
  $('#device-form').reset();
  $('#device-form').elements.url.placeholder='';

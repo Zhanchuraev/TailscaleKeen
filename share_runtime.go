@@ -80,22 +80,28 @@ func (l *shareListener) allowed(snap M, config shareConfig, id string, remote ne
 	return i >= 0 && netEqual(l.rule, config.Rules[i])
 }
 func (s *Service) admitShare(l *shareListener, remote string) bool {
+	return s.shareCaller(l, remote) != ""
+}
+func (s *Service) shareCaller(l *shareListener, remote string) string {
 	addr, e := netip.ParseAddrPort(remote)
 	if e != nil || !lanServiceTunnelIP(addr.Addr()) || l.ctx.Err() != nil {
-		return false
+		return ""
 	}
 	ctx, cancel := context.WithTimeout(l.ctx, 4*time.Second)
 	defer cancel()
 	id := listCaller(ctx, remote)
 	if !slices.Contains(l.rule.Peers, id) {
-		return false
+		return ""
 	}
 	snap, e := s.ts.snapshot(false)
 	if e != nil {
-		return false
+		return ""
 	}
 	cfg, e := s.shareRead(snap)
-	return e == nil && l.allowed(snap, cfg, id, addr) && ctx.Err() == nil && !s.updateActive()
+	if e == nil && l.allowed(snap, cfg, id, addr) && ctx.Err() == nil && !s.updateActive() {
+		return id
+	}
+	return ""
 }
 func (s *Service) prepareShare(realm, ip string, r shareRule) (*shareListener, error) {
 	address, e := netip.ParseAddr(ip)
@@ -140,8 +146,28 @@ func (l *shareListener) start(s *Service, slots chan struct{}) {
 	l.server = &http.Server{ReadHeaderTimeout: 6 * time.Second, ReadTimeout: 12 * time.Second, IdleTimeout: 15 * time.Second, WriteTimeout: 20 * time.Minute, MaxHeaderBytes: 12 << 10,
 		BaseContext: func(net.Listener) context.Context { return l.ctx },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if req.Host != host || !s.admitShare(l, req.RemoteAddr) {
+			if req.Host != host {
 				http.NotFound(w, req)
+				return
+			}
+			id := s.shareCaller(l, req.RemoteAddr)
+			if id == "" {
+				http.NotFound(w, req)
+				return
+			}
+			if l.rule.Kind == "webdav" {
+				if !davSameOrigin(req) {
+					http.NotFound(w, req)
+					return
+				}
+				if req.Method == http.MethodPut {
+					rc := http.NewResponseController(w)
+					_ = rc.SetReadDeadline(time.Now().Add(dropTimeout))
+					_ = rc.SetWriteDeadline(time.Now().Add(dropTimeout + time.Minute))
+				}
+				s.serveSharedDAV(l.rule, slices.Contains(l.rule.Writers, id), w, req, func() bool {
+					return s.shares.active(l.realm, l.rule) && s.shareCaller(l, req.RemoteAddr) == id
+				})
 				return
 			}
 			s.serveUSBShare(l.rule, w, req)

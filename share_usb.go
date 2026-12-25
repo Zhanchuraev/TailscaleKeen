@@ -139,7 +139,7 @@ func usbPathOK(p string) bool {
 	return true
 }
 func validUSBShare(r shareRule) bool {
-	return (r.Kind == "file" || r.Kind == "folder" || r.Kind == "site") && usbIdentity.MatchString(r.Volume) && usbPathOK(r.Path)
+	return (r.Kind == "file" || r.Kind == "folder" || r.Kind == "site" || r.Kind == "webdav") && usbIdentity.MatchString(r.Volume) && usbPathOK(r.Path)
 }
 func (v usbVolume) allows(p string) bool {
 	if p == "" {

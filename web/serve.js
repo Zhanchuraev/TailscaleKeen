@@ -74,11 +74,11 @@ function servePreset(presets){
  return `<label>${t('Шаблон','Preset')}<select name="preset"><option value="">${t('Вручную','Custom')}</option>
  ${presets.map(([label,protocol,port],i)=>`<option value="${i}">${E(label)} · ${port}</option>`).join('')}</select></label>`;
 }
-function serveDraft(form,params,action='serve',canSubmit=()=>true){
+function serveDraft(form,params,action='serve',canSubmit=()=>true,section='serve'){
  const snapshot=()=>form.isConnected?JSON.stringify(params()):'';
  let baseline=snapshot();
  const editor={snapshot,changed:()=>baseline!==snapshot(),saved:value=>{baseline=value;}};
- settingsEditors.set('serve',editor);
+ settingsEditors.set(section,editor);
  const button=$('[type=submit]',form);
  let busy=false;
  const refresh=p=>{button.disabled=busy||!canSubmit(p);};
