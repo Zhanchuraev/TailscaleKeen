@@ -1,5 +1,23 @@
 # Изменения
 
+## 1.33.0
+
+**Русский**
+
+- В разделе «Порты и сервисы» появилась вкладка «Файлы и сайты». Выберите файл, папку или статический сайт на USB и отметьте устройства Tailscale, которым разрешено чтение.
+- На вкладке «Прокси» можно создать SOCKS5 или HTTP-прокси для выбранных устройств. Поддерживаются внешние адреса на портах TCP 80 и 443. Прокси не требует включения Exit Node.
+- Файлы и прокси доступны по IPv4 роутера внутри Tailscale. Панель проверяет личность устройства через локальный клиент и закрывает действующие соединения при отзыве доступа.
+- Во вкладке Funnel можно опубликовать локальное HTTP-приложение для всего интернета с отдельным подтверждением. Нужны разрешение Tailscale и HTTPS. На Headscale панель объяснит причину недоступности.
+- Обновление не включает новые правила и не меняет настройки клиента, WAN, nginx и маршруты.
+
+**English**
+
+- **Files and sites** shares a USB file, folder or static site read-only with selected Tailscale devices.
+- **Proxies** offers SOCKS5 and HTTP proxies for selected devices, restricted to public TCP destinations on ports 80 and 443. No exit node is required.
+- Shares and proxies listen on the router's Tailscale IPv4. The panel verifies incoming devices with the local client and closes active connections when access is revoked.
+- **Funnel** can make a local HTTP app public with explicit consent and verified Tailscale permissions and HTTPS. Headscale users see an explanation of the limitation.
+- Upgrading leaves new rules off and preserves the client, WAN, nginx and routing settings.
+
 ## 1.32.0
 
 **Русский**

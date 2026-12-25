@@ -10,11 +10,30 @@ To share an application on the router with people in your Tailscale network, ope
 | Reach an app by router name and port | **Router** · Tailscale Serve | `http://router:18080/` |
 | Reach several apps on one port | **Router** · different paths | `http://router:18080/photos/`, `http://router:18080/music/` |
 | Give each app its own name and virtual IP | **Services** · Tailscale Services | `http://photos.<tailnet>.ts.net/`, `http://music.<tailnet>.ts.net/` |
-| Allow access over the public internet without Tailscale | Configure [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) separately | The panel does not enable public access |
+| Read a USB file or website | Files and sites | Choose devices for each rule |
+| Browser proxy | Proxies | SOCKS5 or HTTP, public TCP destinations on ports 80 and 443 |
+| Allow public internet access | [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) | Explicitly confirm public access. Unavailable on Headscale |
 
 Replace `router` and `<tailnet>` with names from your network. Use the address shown in the rule and test it from a **second** device connected to the same tailnet. The network policy must allow the recipient to connect. If an app trusts all requests from the router, check its own authentication settings before sharing it.
 
 Run `tailscalekeen serve-status` over SSH for a read-only JSON view of the same rules and client capabilities.
+
+## Files, sites and proxies
+
+1. Open **Network rules → Ports and services → Files and sites → Add share**. Enter a name and a free port. Port suggestions take existing listeners into account.
+2. Choose a file or browse into a folder and select **Use this folder**. Static sites need `index.html` or `index.htm`. Sharing includes subdirectories. Keep private documents outside this folder. Sites run in a browser sandbox without server-side scripts.
+3. On an Entware drive use **Create folder** and confirm to create an empty `/opt/share/tsk-public` without enabling network access. Only this subtree is available. On a separate USB volume choose a file or directory below the root. System directories, hidden files, links and nested mounts are excluded.
+4. Select permitted devices, enable the rule, review and confirm. Copy the active address and open it over HTTP from an allowed Tailscale peer using the exact address and port. Tailnet policy must allow the connection. Disable the rule and confirm to revoke access. Files stay on disk.
+
+For **Proxies**, choose SOCKS5 or HTTP. Configure the client with the matching type, router Tailscale address and port. Tailscale identifies each device without a separate password. TCP CONNECT and plain HTTP requests are restricted to public addresses on ports 80 and 443. UDP, private networks and local interface addresses are blocked. Existing router routing policies apply.
+
+Each profile supports up to 32 file, site and proxy rules combined, 64 recipients per rule and 24 concurrent connections across all rules. Switching profiles closes previous shares. Use **Refresh** to check status. For inactive shares check the USB drive, path, port and Tailscale connectivity, including incoming permissions.
+
+### Public Funnel links
+
+Use only for applications intended for the public internet. Select a local HTTP application bound to `127.0.0.1` and one of the offered HTTPS ports. The panel checks the application and requires explicit consent. Verify the link from an external network. Revoke it from this tab. Manage manually created publications with their original tool.
+
+Availability requires an official Tailscale network, MagicDNS, HTTPS and permitted Funnel ports (443, 8443, 10000). Tailscale manages public links and can keep them running while the panel is stopped. If the result is uncertain, check `tailscale funnel status`.
 
 ## Access a LAN device
 
@@ -93,14 +112,14 @@ Allow a specific second router to view the first router's catalog. On the second
 
 Use **Rule backups** to download JSON or save a router copy. The panel automatically retains the last five non-empty states per section and profile before edits. Consecutive duplicates are merged. Files can contain private addresses, names and IDs. Keep them private.
 
-Load a saved copy or upload JSON up to 768 KiB. Review and apply Serve and Services rules individually. Define services and obtain any required approvals separately. New and changed LAN and domain entries are restored disabled. Existing domain rules retain their engine and port on merge. LAN restoration requires the original profile and known peers. Unrelated entries stay in place. Funnel, catalog permissions and unsupported handlers are excluded.
+Load a saved copy or upload JSON up to 768 KiB. Review and apply Serve and Services rules individually. Define services and obtain any required approvals separately. New and changed LAN and domain entries are restored disabled. Existing domain rules retain their engine and port on merge. LAN restoration requires the original profile and known peers. Unrelated entries stay in place. Funnel links, catalog permissions, USB shares, forward proxies and unsupported handlers are excluded.
 
 ## Editing and troubleshooting
 
 - **If you configured rules over SSH**, refresh the list first. You can change the local target of a supported rule or remove that individual rule. To change the listening port or path, add and verify the replacement before removing the old one. If the configuration changes during review, refresh the list and review the changes again.
 - **If the port is in use**, check the protocol and path. All paths on one hostname and port share one protocol. Paths such as `/photos` and `/photos/` conflict. Use distinct paths or ports for different applications.
 - **Before removing the last rule of a named Service**, select **Pause** (`drain`). This router stops accepting new connections on all ports of that Service. Wait for active connections to finish. To use the saved rules again, select **Advertise** (`advertise`).
-- **Read-only entries** protect configurations the editor cannot fully represent, including Funnel, temporary foreground rules or shared files. Manage them with the original tool. To check over SSH, use `tailscale serve status --json`. Review the output before sharing it.
+- **Read-only entries** protect configurations the editor cannot fully represent, including externally managed Funnel links, temporary foreground rules and files shared through Serve. Manage them with the original tool. To check over SSH, use `tailscale serve status --json`. Review the output before sharing it.
 - **If the site won't load**, check the local app, rule address and protocol, host approval and recipient permissions. Check whether **Subnets and DNS** blocks incoming connections. A successful ping to the router alone does not verify HTTP access.
 
 ## Find a subnet source

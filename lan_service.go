@@ -139,6 +139,9 @@ func (s *Service) validateLANService(snap M, r lanServiceRule) error {
 		return E(lanServiceBusy, 409)
 	}
 	if r.Enabled {
+		if e := s.sharePortBusy(snap, r.Port); e != nil {
+			return e
+		}
 		st, e := s.serveState(snap)
 		if e != nil {
 			return e

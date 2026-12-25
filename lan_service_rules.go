@@ -234,6 +234,9 @@ func (s *Service) checkServeAgainstLAN(snap M, c serveChange) error {
 	if c.rule.Service != "" || c.op == "remove" {
 		return nil
 	}
+	if e := s.sharePortBusy(snap, c.rule.Port); e != nil {
+		return e
+	}
 	cfg, e := s.lanServiceRead(snap)
 	if e != nil {
 		return e

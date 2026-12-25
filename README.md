@@ -100,6 +100,10 @@ Tabs share the route and counter snapshot for 20 seconds while settings are unch
 
 ## Ports and services
 
+**Files and sites** gives selected Tailscale devices read-only access to a USB file, folder or static site. **Proxies** offers SOCKS5 or HTTP access to public TCP ports 80 and 443. Select recipients, enable the rule, review it and confirm. [Choose a folder, test the address and revoke access](docs/client-coverage.md#files-sites-and-proxies).
+
+**Funnel** creates a public link to a local HTTP application. Anyone on the internet can open this link. The panel requires explicit confirmation and verified Tailscale support. This feature is unavailable on Headscale.
+
 For a NAS, camera or Home Assistant, go to **Network rules → Ports and services → LAN devices → Add rule**. Select the local device, app preset and permitted Tailscale peers. Save the rule disabled, use **Check**, then switch it on and confirm. [NAS and DNS example](docs/client-coverage.md#access-a-lan-device).
 
 Under **Network rules → Ports and services**, forward incoming HTTP, HTTPS or TCP to an application on the router. For example, choose **Router → Add rule**, select HTTP, listening port `18080`, path `/` and local target `8080`. Review the address before applying. For two applications with distinct names, use **Services** if your control server supports Tailscale Services. The panel reads existing SSH rules from the client. Public internet access stays unchanged.

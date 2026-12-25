@@ -7,11 +7,14 @@ const serveText=(ru,en)=>panelLanguage==='en'?en:ru;
 const serveProtocols={http:'HTTP',https:'HTTPS',tcp:'TCP','tls-terminated-tcp':'TLS → TCP'};
 function serveView(){
  const t=serveText;
- return intro(uiText("Порты и сервисы"),t('Откройте доступ через Tailscale к приложениям роутера и устройств локальной сети. Эти правила не открывают порты в интернете.','Share applications on the router or your LAN through Tailscale. These rules do not open ports on the internet.'))+
+ return intro(uiText("Порты и сервисы"),t('Откройте доступ к приложениям и файлам в сети Tailscale. Публичные ссылки создаются отдельно на вкладке Funnel.','Share applications and files over Tailscale. Public links are managed separately on the Funnel tab.'))+
  `<div class="serve-tabs" role="group" aria-label="${uiText('Порты и сервисы')}">
  <button data-serve-tab="router">${t('Роутер','Router')}</button><button data-serve-tab="services">${t('Сервисы','Services')}</button>
  <button data-serve-tab="lan">${t('Устройства LAN','LAN devices')}</button>
  <button data-serve-tab="domains">${t('Домены и nginx','Domains and nginx')}</button>
+ <button data-serve-tab="shares">${t('Файлы и сайты','Files and sites')}</button>
+ <button data-serve-tab="proxies">${t('Прокси','Proxies')}</button>
+ <button data-serve-tab="funnel">Funnel</button>
  <button data-serve-tab="catalog">${t('Каталог сети','Network catalog')}</button>
  <button data-serve-tab="backups">${t('Копии правил','Rule backups')}</button>
  </div><section id="serve-content" aria-live="polite"></section>`;
@@ -327,7 +330,7 @@ async function bindServe(){
  if(!root)return;
  const tabs=$$('[data-serve-tab]');
  let state,request=0;
- const modules={catalog:()=>serviceCatalog,domains:()=>serviceDomains,backups:()=>serviceBackups};
+ const modules={catalog:()=>serviceCatalog,domains:()=>serviceDomains,backups:()=>serviceBackups,shares:()=>serviceShares,proxies:()=>serviceShares,funnel:()=>serviceFunnel};
  function close(){
   settingsEditors.delete('serve');
   $('#serve-edit',root)?.replaceChildren();

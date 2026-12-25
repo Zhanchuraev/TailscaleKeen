@@ -54,10 +54,21 @@ func domainPortValid(port int) bool {
 // Offer a free local port without opening a socket on a read-only page.
 // The kernel makes the definitive reservation during apply.
 func (s *Service) suggestedDomainPort(c serviceDomainConfig) int {
-	busy := map[int]bool{s.lanServicePort(): true}
+	busy := localTCPListeners()
+	busy[s.lanServicePort()] = true
 	for _, r := range c.Rules {
 		busy[r.TargetPort] = true
 	}
+	for port := 18081; port < 19081; port++ {
+		if !busy[port] && !s.shares.reserves(port) && !s.funnelTargetBusy(port) {
+			return port
+		}
+	}
+	return 0
+}
+
+func localTCPListeners() map[int]bool {
+	busy := map[int]bool{}
 	for _, table := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
 		f, err := os.Open(table)
 		if err != nil {
@@ -76,12 +87,7 @@ func (s *Service) suggestedDomainPort(c serviceDomainConfig) int {
 		}
 		_ = f.Close()
 	}
-	for port := 18081; port < 19081; port++ {
-		if !busy[port] {
-			return port
-		}
-	}
-	return 0
+	return busy
 }
 
 func (c serviceDomainConfig) validate() error {
@@ -122,7 +128,7 @@ func (s *Service) validateServiceDomains(c serviceDomainConfig) error {
 	busy := func(port int) bool {
 		return port == c.Port || slices.ContainsFunc(c.Rules, func(r serviceDomainRule) bool { return r.TargetPort == port })
 	}
-	if busy(s.lanServicePort()) {
+	if busy(s.lanServicePort()) || c.enabled() && (s.shares.reserves(c.Port) || s.funnelTargetBusy(c.Port)) {
 		return E(domainBusy, 409)
 	}
 	if s.reboot != nil && s.reboot.ports != nil {

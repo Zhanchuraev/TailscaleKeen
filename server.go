@@ -41,6 +41,9 @@ var staticFiles = map[string]string{
 	"serve.js":           "text/javascript; charset=utf-8",
 	"service-domains.js": "text/javascript; charset=utf-8",
 	"service-catalog.js": "text/javascript; charset=utf-8",
+	"service-funnel.js":  "text/javascript; charset=utf-8",
+	"share-usb.js":       "text/javascript; charset=utf-8",
+	"service-shares.js":  "text/javascript; charset=utf-8",
 	"service-backups.js": "text/javascript; charset=utf-8",
 	"client_extra.js":    "text/javascript; charset=utf-8",
 	"i18n.js":            "text/javascript; charset=utf-8",
@@ -524,6 +527,10 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.lanServiceView()
 	case path == "/api/service-catalog":
 		data, err = svc.serviceCatalogView()
+	case path == "/api/service-funnel":
+		data, err = svc.serviceFunnelView()
+	case path == "/api/service-shares" || path == "/api/service-proxies":
+		data, err = svc.shareView(path == "/api/service-proxies")
 	case path == "/api/service-domains":
 		data, err = svc.serviceDomainView()
 	case path == "/api/service-backups":
@@ -668,6 +675,10 @@ func (a *App) doPost(r *http.Request) reply {
 		result, err = svc.checkLANService(r.Context(), data)
 	case path == "/api/service-catalog-read":
 		result, err = svc.readServiceCatalog(r.Context(), data)
+	case path == "/api/share-usb-list":
+		result, err = svc.shareUSBList(data)
+	case path == "/api/share-usb-prepare":
+		result, err = prepareUSBDirectory(data)
 	case path == "/api/service-archive":
 		result, err = svc.serviceArchive(data)
 	case path == "/api/logout":

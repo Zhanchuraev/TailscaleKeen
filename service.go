@@ -44,6 +44,7 @@ type Service struct {
 	lanRelay        lanServiceRelay
 	domains         serviceDomains
 	catalog         serviceCatalog
+	shares          shareRuntime
 	serviceBackupMu sync.Mutex
 	lanInventory    lanServiceInventory
 	lanServiceMu    sync.Mutex

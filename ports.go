@@ -80,7 +80,7 @@ func (p *Ports) begin(port int) (M, error) {
 	if port == p.current {
 		return M{"port": port, "unchanged": true}, nil
 	}
-	if port == 42589 || port == 42588 || port == 42587 || p.app != nil && p.app.svc != nil && p.app.svc.serviceDomainPortBusy(port) {
+	if port == 42589 || port == 42588 || port == 42587 || p.app != nil && p.app.svc != nil && (p.app.svc.serviceDomainPortBusy(port) || p.app.svc.funnelTargetBusy(port) || p.app.svc.shares.reserves(port)) {
 		return nil, E("Порт занят или недоступен. Выберите другой.", 409)
 	}
 	if _, err := p.listen(port); err != nil {

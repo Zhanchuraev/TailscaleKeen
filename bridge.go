@@ -22,6 +22,8 @@ var actionLabels = map[string]string{
 	"lan-service":        "Сервис устройства LAN",
 	"service-domains":    "Домены и nginx",
 	"service-catalog":    "Каталог сети",
+	"service-share":      "Общий доступ",
+	"service-funnel":     "Публичная ссылка Funnel",
 	"service-lan-import": "Импорт сервисов LAN",
 	"restore_official":   "Возврат официального клиента",
 	"settings":           "Настройки клиента", "restore": "Восстановление копии", "egress": "Выход для клиентов Exit node",
@@ -209,6 +211,14 @@ func (s *Service) plan(fields M) (M, error) {
 			}
 		case "service-catalog":
 			if err = s.planServiceCatalog(params, snap, record, preview); err != nil {
+				return nil, err
+			}
+		case "service-share":
+			if err = s.planShare(params, snap, record, preview); err != nil {
+				return nil, err
+			}
+		case "service-funnel":
+			if err = s.planServiceFunnel(params, snap, record, preview); err != nil {
 				return nil, err
 			}
 		case "service-lan-import":
@@ -469,6 +479,7 @@ func (s *Service) executePlan(r M, log func(string)) (any, error) {
 		defer s.pauseLANServices()()
 		defer s.pauseServiceDomains()()
 		defer s.pauseServiceCatalog()()
+		defer s.pauseShares()()
 	}
 	switch action {
 	case hookFix, hookRestore:
@@ -495,6 +506,10 @@ func (s *Service) executePlan(r M, log func(string)) (any, error) {
 		return s.applyServiceDomains(r)
 	case "service-catalog":
 		return s.applyServiceCatalog(r)
+	case "service-share":
+		return s.applyShare(r)
+	case "service-funnel":
+		return s.applyServiceFunnel(r)
 	case "service-lan-import":
 		return s.applyServiceImport(r)
 	case "restore_official":
