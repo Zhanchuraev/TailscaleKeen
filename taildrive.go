@@ -82,6 +82,10 @@ func (s *Service) nativeConflict(r shareRule) bool {
 // different local Tailscale profile can share the same physical volume later.
 func (s *Service) dropUSBConflict(volumeID, relativeFile string) bool {
 	r := shareRule{Volume: volumeID, Path: relativeFile}
+	return s.publicLinkConflict(r) || s.existingShareConflict(r)
+}
+
+func (s *Service) existingShareConflict(r shareRule) bool {
 	if s.nativeConflict(r) {
 		return true
 	}

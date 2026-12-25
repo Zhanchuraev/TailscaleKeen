@@ -16,6 +16,7 @@ import (
 // All writes and profile transitions are serialized. Port trials use immutable
 // snapshots because they already hold the main panel's port lock.
 type shareRuntime struct {
+	public   publicLinkRuntime
 	mu       sync.Mutex
 	stopped  bool
 	slots    chan struct{}
@@ -33,6 +34,9 @@ type shareListener struct {
 }
 
 func (a *shareRuntime) reserves(port int) bool {
+	if a.public.reserves(port) {
+		return true
+	}
 	for _, cfg := range []*shareConfig{a.staged.Load(), a.reserved.Load()} {
 		if cfg != nil && slices.ContainsFunc(cfg.Rules, func(r shareRule) bool { return r.Enabled && r.Port == port }) {
 			return true
@@ -68,6 +72,7 @@ func (s *Service) pauseShares() func() {
 	a := &s.shares
 	a.mu.Lock()
 	a.clear()
+	a.public.closeAll()
 	return func() { s.ts.invalidate(); a.mu.Unlock() }
 }
 
@@ -222,7 +227,7 @@ func (s *Service) syncSharesLocked(snap M, c shareConfig, prepared *shareListene
 		if e == nil && err == nil {
 			panel := s.lanServicePort()
 			for _, r := range c.Rules {
-				if !r.Enabled || lanServiceReserved(r.Port, panel, st) || s.serviceDomainPortBusy(r.Port) || s.funnelTargetBusy(r.Port) ||
+				if !r.Enabled || a.public.reserves(r.Port) || lanServiceReserved(r.Port, panel, st) || s.serviceDomainPortBusy(r.Port) || s.funnelTargetBusy(r.Port) ||
 					slices.ContainsFunc(lan.Rules, func(o lanServiceRule) bool { return o.Enabled && o.Port == r.Port }) ||
 					shareGrants(peers, r) == "" || !r.proxy() && s.validateUSBShare(r) != nil {
 					continue
@@ -317,9 +322,17 @@ func (s *Service) watchShares(ctx context.Context) {
 	a := &s.shares
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
-	defer func() { a.mu.Lock(); a.stopped = true; a.clear(); a.mu.Unlock() }()
+	defer func() {
+		a.mu.Lock()
+		a.stopped = true
+		a.clear()
+		a.public.closeAll()
+		s.flushPublicLinks()
+		a.mu.Unlock()
+	}()
 	for {
 		a.mu.Lock()
+		s.refreshPublicLinks()
 		files, _ := filepath.Glob(filepath.Join(s.state, "share-rules-*.json"))
 		if len(files) == 0 || s.updateActive() {
 			a.clear()

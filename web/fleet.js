@@ -44,8 +44,10 @@ const fleetPanel=(()=>{
  const durationText=sec=>sec>0?[Math.floor(sec/86400)+t(' д',' d'),Math.floor(sec/3600)%24+t(' ч',' h'),Math.floor(sec/60)%60+t(' мин',' min')].slice(sec>=86400?0:sec>=3600?1:2).join(' '):'—';
  const peerList=s=>[s.self,...s.peers];
  const canRead=r=>r?.status==='ready'&&['view','wake','update','manage','admin'].includes(r.role);
+ const thermalLabel=t('Температура','Temperature');
+ const temperature=(r,local=false)=>canRead(r)&&(local||r.online)?thermalReading(r.report?.thermal):'—';
  function overview(s,expanded){
-  const headers=[t('Роутер','Router'),t('Доступ','Access'),t('Панель и клиент','Panel and client'),t('Нагрузка за 1 мин','1 min load'),t('Память','Memory used'),t('Маршруты','Routes'),''];
+  const headers=[t('Роутер','Router'),t('Доступ','Access'),t('Панель и клиент','Panel and client'),t('Нагрузка за 1 мин','1 min load'),t('Память','Memory used'),thermalLabel,t('Маршруты','Routes'),''];
   const unavailable=r=>['offline','unavailable'].includes(r.status);
   const hidden=s.peers.filter(unavailable);
   const rows=list=>list.map(r=>{
@@ -54,7 +56,7 @@ const fleetPanel=(()=>{
    return `<tr><td>${dot(r.online&&r.status!=='unavailable')}<div>${name}<small>${E(r.ip)}</small></div></td>
     ${cell(headers[1],local?t('Этот роутер','This router'):live&&r.role==='admin'?`<button type="button" class="text-link" data-fleet-admin="${E(r.id)}">${adminTitle}</button>`:E(statusText(r)))}
     ${cell(headers[2],`${E(r.version||'—')}${v?`<small>Tailscale ${E(v.client_version||'—')}</small>`:''}`)}
-    ${cell(headers[3],load(v)+(v?.alerts>0?`<small class="fleet-warning">${t('Предупреждения','Alerts')} · ${E(v.alerts)}</small>`:''))}${cell(headers[4],memory(v))}${cell(headers[5],E(v?.route_count??'—'))}
+    ${cell(headers[3],load(v)+(v?.alerts>0?`<small class="fleet-warning">${t('Предупреждения','Alerts')} · ${E(v.alerts)}</small>`:''))}${cell(headers[4],memory(v))}${cell(headers[5],E(temperature(r,local)))}${cell(headers[6],E(v?.route_count??'—'))}
     <td>${local?'':panelLink(r)}</td></tr>`;
   });
   const available=peerList(s).filter(r=>!unavailable(r));
@@ -99,13 +101,13 @@ const fleetPanel=(()=>{
    ${items.length?`<ul class="fleet-prefixes">${items.map(item=>`<li>${E(item)}</li>`).join('')}</ul>`:`<p>${t('Нет объявленных маршрутов','No advertised routes')}</p>`}`;
  }
  function settings(s,r){
-  const options={client_version:t('Клиент Tailscale','Tailscale client'),accept_dns:t('Приём DNS','Accept DNS'),accept_routes:t('Приём маршрутов','Accept routes'),
+  const options={client_version:t('Клиент Tailscale','Tailscale client'),thermal:thermalLabel,accept_dns:t('Приём DNS','Accept DNS'),accept_routes:t('Приём маршрутов','Accept routes'),
    exit_advertised:t('Предлагать себя как Exit Node','Advertise as an exit node'),exit_selected:t('Выбран Exit Node','Exit node selected'),
    allow_lan:t('Доступ к LAN при использовании Exit Node','LAN access with an exit node'),shields_up:t('Блокировать входящие подключения','Block incoming connections'),no_snat:t('Отключить SNAT','Disable SNAT')};
-  const cellValue=(v,k)=>typeof v?.[k]==='boolean'?(v[k]?t('Да','Yes'):t('Нет','No')):E(v?.[k]||'—');
+  const cellValue=(node,k)=>k==='thermal'?E(temperature(node,node.id===s.self.id)):typeof node.report?.[k]==='boolean'?(node.report[k]?t('Да','Yes'):t('Нет','No')):E(node.report?.[k]||'—');
   const same=r.id===s.self.id,diff=r.compare?.differences||[];
   const rows=Object.entries(options).map(([k,name])=>`<tr class="${diff.includes(k)?'fleet-diff':''}"><td>${name}${diff.includes(k)?`<small>${t('Различается','Different')}</small>`:''}</td>
-   ${!same?`<td>${cellValue(s.self.report,k)}</td>`:''}<td>${cellValue(r.report,k)}</td></tr>`);
+   ${!same?`<td>${cellValue(s.self,k)}</td>`:''}<td>${cellValue(r,k)}</td></tr>`);
   return table([t('Параметр','Setting'),...(!same?[t('Этот роутер','This router')]:[]),label(r)],rows,'settings');
  }
  function access(state){
@@ -170,7 +172,7 @@ const fleetPanel=(()=>{
    <div class="fleet-select"><label>${t('Роутер','Router')}<select data-fleet-select>${other.map(p=>`<option value="${E(p.id)}" ${p.id===r.id?'selected':''}>${E(label(p))} · ${E(p.ip)}</option>`).join('')}</select></label>
    ${local?'':panelLink(r)}</div>
    <p class="muted">${local?t('Этот роутер','This router'):E(statusText(r))} · TailscaleKeen ${E(r.version)} · Tailscale ${E(v.client_version)}</p>
-   <dl class="fleet-stats">${[[t('Время работы','Uptime'),durationText(v.uptime)],[t('Нагрузка за 1 мин','1 min load'),load(v)],[t('Занято памяти','Memory used'),memory(v)],[t('Маршруты','Routes'),v.route_count]].map(([k,value])=>`<div><dt>${k}</dt><dd>${E(value)}</dd></div>`).join('')}</dl>
+   <dl class="fleet-stats">${[[t('Время работы','Uptime'),durationText(v.uptime)],[t('Нагрузка за 1 мин','1 min load'),load(v)],[t('Занято памяти','Memory used'),memory(v)],[thermalLabel,temperature(r,local)],[t('Маршруты','Routes'),v.route_count]].map(([k,value])=>`<div><dt>${k}</dt><dd>${E(value)}</dd></div>`).join('')}</dl>
    ${tabs([['clients',t('Клиенты','Clients')],['routes',t('Маршруты','Routes')+(warnings?' · '+warnings:''),warnings?t('Пересечений маршрутов','Route overlaps')+' · '+warnings:''],['settings',local?t('Настройки','Settings'):t('Сравнение','Compare')],...(admin?[['control',adminTitle]]:[])],'view',state.view)}
    ${!admin&&!local?`<p class="muted">${t('Чтобы менять настройки, на удалённом роутере в разделе «Доступ к роутеру» дайте право «Администратор роутера» этому устройству','To change settings, open Router access on the other router and grant Router administrator to this device')} · ${E(label(s.self))}.</p>`:''}
    <div data-fleet-detail></div>`;
@@ -660,7 +662,7 @@ const fleetPanel=(()=>{
    const onTimer=scheduled();
    const all=[...s.peers,...(s.self.updates===true?[s.self]:[])];
    const missing=checked.filter(id=>!all.some(r=>r.id===id)).map(id=>({id,missing:true}));
-   const headers=[t('Роутер','Router'),t('Установлено','Installed'),t('Состояние','Status'),''];
+   const headers=[t('Роутер','Router'),t('Установлено','Installed'),thermalLabel,t('Состояние','Status'),''];
    const visible=[],hidden=[];
    let needsAccess=false;
    for(const r of [...all,...missing]){
@@ -674,7 +676,7 @@ const fleetPanel=(()=>{
     const group=!checkedHere&&['unavailable','offline'].includes(r.status)?hidden:visible;
     group.push(`<tr><td><label class="fleet-target"><input type="checkbox" data-fleet-target value="${E(r.id)}" ${checkedHere?'checked':''}
       ${denied?'data-blocked':''} ${current?'data-current':''}><span>${E(label(r))}<small>${r===s.self?t('Этот роутер','This router'):E(r.ip||'')}</small></span></label></td>
-      ${cell(headers[1],E(version||'—'))}${cell(headers[2],E(status))}<td>${r===s.self?'':panelLink(r)}</td></tr>`);
+      ${cell(headers[1],E(version||'—'))}${cell(headers[2],E(temperature(r,r===s.self)))}${cell(headers[3],E(status))}<td>${r===s.self?'':panelLink(r)}</td></tr>`);
    }
    $('[data-fleet-targets]',form).innerHTML=(visible.length?table(headers,visible,'targets'):`<p class="muted">${t('Нет доступных роутеров','No routers available')}</p>`)+
     (hidden.length?`<details><summary>${t('Узлы без ответа и не в сети','Unreachable and offline peers')} · ${hidden.length}</summary>${table(headers,hidden,'targets')}</details>`:'');
@@ -833,6 +835,8 @@ const fleetPanel=(()=>{
     if(!valid())return;
     if(id===previous.self.id)row.status='ready';
     if(row.id!==id||row.ip!==source.ip||!canRead(row)||!row.report)throw Error(t('Роутер недоступен или права изменились. Обновите список.','Router unavailable or access changed. Refresh the list.'));
+    // Keep the summary current on return without retaining the LAN inventory.
+    if(source.report)source.report.thermal=row.report.thermal;
     state.selected=id;
     details(state,row);
    }else{

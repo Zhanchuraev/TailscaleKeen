@@ -1,0 +1,380 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// An origin is one dedicated, non-management HTTP backend. TLS terminates
+// on the selected reverse proxy. Never install a path on the panel mux.
+type linkOrigin struct {
+	Mode   string
+	Domain string
+	Port   int
+	Bind   string
+	Peer   string
+	PeerID string
+	Realm  string
+}
+type publicLink struct {
+	linkOrigin
+	ID, Token, Password                string
+	Volume, Path                       string
+	Size, Modified, Expires, Downloads int64
+}
+type linkConfig struct {
+	Links []publicLink
+}
+
+var linkIDPattern = regexp.MustCompile("^[0-9a-f]{32}$")
+var linkTokenPattern = regexp.MustCompile("^[A-Za-z0-9_-]{43}$")
+var linkHashPattern = regexp.MustCompile("^pbkdf2:sha256:600000[$][0-9a-f]{32}[$][0-9a-f]{64}$")
+
+func linkDomain(raw string) string {
+	h, p, has := strings.Cut(strings.ToLower(strings.TrimSpace(raw)), ":")
+	if h == "" || siteDomain(h) != h {
+		return ""
+	}
+	if !has {
+		return h
+	}
+	port, e := strconv.ParseUint(p, 10, 16)
+	if e != nil || port == 0 || strconv.Itoa(int(port)) != p {
+		return ""
+	}
+	if port == 443 {
+		return h
+	}
+	return h + ":" + p
+}
+func (o linkOrigin) valid() bool {
+	if !domainPortValid(o.Port) || o.Domain == "" || linkDomain(o.Domain) != o.Domain {
+		return false
+	}
+	ip, e := netip.ParseAddr(o.Bind)
+	if e != nil || !ip.Is4() {
+		return false
+	}
+	switch o.Mode {
+	case "keendns":
+		return (ip.IsPrivate() || o.Bind == "127.0.0.1") && o.Peer == "" && o.PeerID == "" && o.Realm == ""
+	case "vps":
+		v, e := netip.ParseAddr(o.Peer)
+		return e == nil && v != ip && lanServiceTunnelIP(v) && lanServiceTunnelIP(ip) && lanPeerID.MatchString(o.PeerID) && serviceScopeRE.MatchString(o.Realm)
+	}
+	return false
+}
+func (l publicLink) expired() bool   { return l.Expires != 0 && time.Now().Unix() >= l.Expires }
+func (l publicLink) file() shareRule { return shareRule{Kind: "file", Volume: l.Volume, Path: l.Path} }
+func (l publicLink) open(disks []usbVolume) (*os.File, error) {
+	v, e := usbFind(disks, l.Volume)
+	if e != nil {
+		return nil, e
+	}
+	f, e := v.open(l.Path)
+	if e != nil {
+		return nil, e
+	}
+	info, e := f.Stat()
+	if e != nil || !info.Mode().IsRegular() || (l.Size >= 0 && (info.Size() != l.Size || info.ModTime().UnixNano() != l.Modified)) {
+		f.Close()
+		return nil, E(usbMissing, 409)
+	}
+	return f, nil
+}
+func (l *publicLink) selectFile(volume, p string, disks []usbVolume) error {
+	l.Volume, l.Path, l.Size = volume, p, -1
+	if !validUSBShare(l.file()) {
+		return E("link_invalid")
+	}
+	f, e := l.open(disks)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil {
+		return E(usbMissing, 409)
+	}
+	l.Size, l.Modified = st.Size(), st.ModTime().UnixNano()
+	return nil
+}
+func (c linkConfig) validate() error {
+	if len(c.Links) > 64 {
+		return E("link_full", 409)
+	}
+	ports := map[int]linkOrigin{}
+	domains := map[string]linkOrigin{}
+	seen := map[string]bool{}
+	for _, l := range c.Links {
+		if !l.valid() || !linkIDPattern.MatchString(l.ID) || !linkTokenPattern.MatchString(l.Token) || seen[l.ID] || seen[l.Token] ||
+			!validUSBShare(l.file()) || l.Expires < 0 || l.Downloads < 0 || l.Size < 0 || l.Password != "" && !linkHashPattern.MatchString(l.Password) {
+			return E("link_invalid")
+		}
+		if p, ok := ports[l.Port]; ok && p != l.linkOrigin {
+			return E("link_busy", 409)
+		}
+		if d, ok := domains[l.Domain]; ok && d != l.linkOrigin {
+			return E("link_busy", 409)
+		}
+		seen[l.ID], seen[l.Token] = true, true
+		ports[l.Port], domains[l.Domain] = l.linkOrigin, l.linkOrigin
+	}
+	if len(ports) > 8 {
+		return E("link_full", 409)
+	}
+	return nil
+}
+func (c linkConfig) revision() string {
+	links := slices.Clone(c.Links)
+	for i := range links {
+		links[i].Downloads = 0
+	}
+	return policyRevision(M{"links": links})
+}
+func (s *Service) linkPath() string { return filepath.Join(s.state, "public-links.private.json") }
+func (s *Service) readLinks() (linkConfig, error) {
+	empty := linkConfig{Links: []publicLink{}}
+	f, e := os.Open(s.linkPath())
+	if os.IsNotExist(e) {
+		return empty, nil
+	}
+	if e != nil {
+		return empty, E("link_store", 409)
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil || !st.Mode().IsRegular() || st.Size() > 2<<20 {
+		return empty, E("link_store", 409)
+	}
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	var c linkConfig
+	if dec.Decode(&c) != nil || dec.Decode(new(any)) != io.EOF || c.Links == nil || c.validate() != nil {
+		return empty, E("link_store", 409)
+	}
+	return c, nil
+}
+func (s *Service) publicLinkConflict(r shareRule) bool {
+	cfg, e := s.readLinks()
+	return e != nil || slices.ContainsFunc(cfg.Links, func(l publicLink) bool { return usbOverlap(l.file(), r) })
+}
+
+func linkLAN() []string {
+	ips := []string{}
+	all, _ := net.Interfaces()
+	for _, v := range all {
+		if v.Flags&net.FlagUp == 0 || !lanBridgeRE.MatchString(v.Name) {
+			continue
+		}
+		addrs, _ := v.Addrs()
+		for _, a := range addrs {
+			p, e := netip.ParsePrefix(a.String())
+			if e == nil && p.Addr().Is4() && p.Addr().IsPrivate() {
+				ips = append(ips, p.Addr().String())
+			}
+		}
+	}
+	return ips
+}
+func (o linkOrigin) ready(snap M, lan []string) bool {
+	if o.Mode == "keendns" {
+		return o.Bind == "127.0.0.1" || slices.Contains(lan, o.Bind)
+	}
+	return lanServiceReady(snap) && o.Realm == lanPeerRealm(snap) && o.Bind == listIP(gm(snap, "self")).String() && o.Peer == catalogPeer(snap, o.PeerID).String()
+}
+func makeOrigin(data, snap M, lan []string) (linkOrigin, error) {
+	port, _ := nativeInteger(data["port"], 1024, 65535)
+	o := linkOrigin{Mode: gs(data, "mode"), Domain: linkDomain(gs(data, "domain")), Port: port, Peer: gs(data, "peer"), Bind: gs(data, "bind")}
+	if o.Mode == "vps" {
+		if o.Bind != "" || !lanServiceReady(snap) {
+			return o, E("link_source", 409)
+		}
+		o.Realm, o.Bind = lanPeerRealm(snap), listIP(gm(snap, "self")).String()
+		peers, _ := lanServicePeerRows(snap)
+		for _, p := range peers {
+			if gs(p, "ip") == o.Peer {
+				o.PeerID = gs(p, "id")
+			}
+		}
+		if o.PeerID == "" {
+			return o, E("link_source", 409)
+		}
+	}
+	if !o.valid() {
+		return o, E("link_invalid")
+	}
+	if !o.ready(snap, lan) {
+		return o, E("link_source", 409)
+	}
+	return o, nil
+}
+func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkConfig, *publicLink, error) {
+	if data["confirm"] != true || gs(data, "revision") != c.revision() {
+		return c, nil, E("link_changed", 409)
+	}
+	next := linkConfig{Links: slices.Clone(c.Links)}
+	action := gs(data, "action")
+	index := slices.IndexFunc(next.Links, func(x publicLink) bool { return x.ID == gs(data, "id") })
+	if action == "create" {
+		if len(data) != 12 {
+			return c, nil, E("link_invalid")
+		}
+		for _, k := range []string{"mode", "domain", "peer", "bind", "password", "volume", "path"} {
+			if _, ok := data[k].(string); !ok {
+				return c, nil, E("link_invalid")
+			}
+		}
+		origin, e := makeOrigin(data, snap, lan)
+		if e != nil {
+			return c, nil, e
+		}
+		exp, ok := nativeInteger(data["expires"], 0, 253402300799)
+		pwd := gs(data, "password")
+		if !ok || exp != 0 && int64(exp) <= time.Now().Unix() || pwd != "" && (len(pwd) < 8 || len(pwd) > 128 || !utf8.ValidString(pwd) || strings.ContainsAny(pwd, "\r\n\x00")) {
+			return c, nil, E("link_invalid")
+		}
+		l := publicLink{linkOrigin: origin, ID: randHex(16), Token: b64Token(), Expires: int64(exp)}
+		if pwd != "" {
+			l.Password = passwordHash(pwd)
+		}
+		index = len(next.Links)
+		next.Links = append(next.Links, l)
+	} else if index < 0 {
+		return c, nil, E("link_changed", 409)
+	} else if action == "revoke" && len(data) == 4 {
+		next.Links = slices.Delete(next.Links, index, index+1)
+		return next, nil, nil
+	} else if action != "replace" || len(data) != 6 || next.Links[index].expired() {
+		return c, nil, E("link_invalid")
+	}
+	selected := &next.Links[index]
+	if e := selected.selectFile(gs(data, "volume"), gs(data, "path"), disks); e != nil {
+		return c, nil, e
+	}
+	if e := next.validate(); e != nil {
+		return c, nil, e
+	}
+	return next, selected, nil
+}
+
+// Only the suggested host and HTTPS port leave the router. No changes to
+// the registered name, the management port or reverse-proxy rules.
+func linkDomainHint(status, config string) string {
+	var name, domain, port string
+	for line := range strings.SplitSeq(status, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		switch f[0] {
+		case "name:":
+			if name == "" {
+				name = f[1]
+			}
+		case "domain:":
+			if domain == "" {
+				domain = f[1]
+			}
+		}
+	}
+	if name == "" || strings.Contains(name, ".") || siteDomain(domain) == "" {
+		return ""
+	}
+	for line := range strings.SplitSeq(config, "\n") {
+		if strings.HasPrefix(line, "ip http ssl port ") {
+			port = ":" + strings.TrimSpace(strings.TrimPrefix(line, "ip http ssl port "))
+		}
+	}
+	return linkDomain("files." + name + "." + domain + port)
+}
+func (s *Service) linkHint() string {
+	r := routerAt(s, "/")
+	status, e := r.cli("show ndns")
+	if e != nil {
+		return ""
+	}
+	config, e := r.cli("show running-config")
+	if e != nil {
+		return ""
+	}
+	return linkDomainHint(status, config)
+}
+func (s *Service) publicLinks(data M) (M, error) {
+	hint := ""
+	if data == nil {
+		hint = s.linkHint()
+	}
+	a := &s.shares
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped || s.updateActive() {
+		return nil, E("link_changed", 409)
+	}
+	cfg, e := s.readLinks()
+	if e != nil {
+		return nil, e
+	}
+	a.public.merge(&cfg)
+	var snap M
+	if s.ts != nil {
+		snap, _ = s.ts.snapshot(false)
+	}
+	lan := linkLAN()
+	disks, _ := usbDisks()
+	if data != nil {
+		next, link, e := cfg.change(data, snap, lan, disks)
+		if e != nil {
+			return nil, e
+		}
+		if link != nil {
+			if s.existingShareConflict(link.file()) {
+				return nil, E(usbMissing, 409)
+			}
+			if !link.ready(snap, lan) {
+				return nil, E("link_source", 409)
+			}
+		}
+		if e = s.installLinks(next, link, snap, lan); e != nil {
+			return nil, e
+		}
+		cfg = next
+	}
+	busy := localTCPListeners()
+	p := 18100
+	for ; p < 18400; p++ {
+		if !busy[p] && !a.reserves(p) && s.lanServicePort() != p && !s.serviceDomainPortBusy(p) && !s.funnelTargetBusy(p) {
+			break
+		}
+	}
+	if p >= 18400 {
+		p = 0
+	}
+	ip := ""
+	if addr := listIP(gm(snap, "self")); addr.IsValid() {
+		ip = addr.String()
+	}
+	peers, _ := lanServicePeerRows(snap)
+	rows := make([]M, 0, len(cfg.Links))
+	for _, l := range cfg.Links {
+		f, e := l.open(disks)
+		if f != nil {
+			f.Close()
+		}
+		rows = append(rows, M{"id": l.ID, "mode": l.Mode, "domain": l.Domain, "port": l.Port, "bind": l.Bind, "peer": l.Peer, "volume": l.Volume, "path": l.Path,
+			"name": path.Base(l.Path), "expires": l.Expires, "protected": l.Password != "", "downloads": l.Downloads, "url": "https://" + l.Domain + "/d/" + l.Token,
+			"active": !l.expired() && a.public.active(l) && l.ready(snap, lan), "available": e == nil})
+	}
+	return M{"links": rows, "ip": ip, "lan": lan, "peers": peers, "suggest": p, "keendns": hint, "revision": cfg.revision()}, nil
+}

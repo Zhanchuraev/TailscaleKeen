@@ -13,26 +13,28 @@ const fileQueue=(()=>{
  let refreshForm,disposePicker,ready=false,scopeEpoch=0;
 
  function view(){
-  return intro(uiText("Файлы"),t('Передавайте файлы между устройствами или откройте доступ к папкам роутера.','Send files between devices or share folders on the router.'))+
+  return intro(uiText("Файлы"),t('Передавайте файлы между устройствами, открывайте доступ к папкам или делитесь ссылками на скачивание.','Send files between devices, share folders or create download links.'))+
   `<div class="serve-tabs" role="group" aria-label="${uiText("Файлы")}">
    <button type="button" data-file-tab="taildrop">Taildrop</button>
    <button type="button" data-file-tab="taildrive">${t('Сетевой диск','Network drive')}</button>
+   <button type="button" data-file-tab="public">${t('Публичные ссылки','Public links')}</button>
   </div><div id="file-content"></div>`;
  }
  function bind(){
   const root=$('#file-content'),buttons=$$('[data-file-tab]');
   function open(next){
-   if(tab==='taildrive'&&next!==tab){
+   if(tab!=='taildrop'&&next!==tab){
     if(settingsEditors.get('files')?.changed()&&!window.confirm(t('Сбросить изменения в правиле?','Discard changes to this rule?')))return;
-    taildrive.reset();
+    (tab==='public'?publicLinks:taildrive).reset();
    }
    closePicker();
    refreshForm=null;
    tab=next;
    for(const b of buttons)b.setAttribute('aria-pressed',String(b.dataset.fileTab===tab));
-   root.innerHTML=tab==='taildrive'?taildrive.render():dropView();
+   const section=tab==='public'?publicLinks:tab==='taildrive'?taildrive:null;
+   root.innerHTML=section?section.render():dropView();
    decorateFields(root);
-   if(tab==='taildrive')void taildrive.bind(root);
+   if(section)void section.bind(root);
    else bindDrop(root);
   }
   for(const b of buttons)b.onclick=()=>{if(b.dataset.fileTab!==tab)open(b.dataset.fileTab)};
@@ -64,6 +66,7 @@ const fileQueue=(()=>{
   clearJobs();
   tab='taildrop';
   if(typeof taildrive!=='undefined')taildrive.reset?.();
+  if(typeof publicLinks!=='undefined')publicLinks.reset();
  }
  function leave(e){
   e.preventDefault();

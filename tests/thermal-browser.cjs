@@ -49,7 +49,7 @@ for (const language of ['ru', 'en']) {
         await page.evaluate(() => refresh(false));
         assert.equal(await read(), ru ? '57,8 °C · CPU' : '57.8 °C · CPU');
         assert.ok(await refresh.evaluate(el => el === document.activeElement));
-        for (const unavailable of [null, undefined, {sensor: 'Wi-Fi', milli_c: 52000}, {sensor: 'CPU', milli_c: null}]) {
+        for (const unavailable of [null, undefined, {sensor: 'Wi-Fi', milli_c: 52000}, {sensor: 'CPU', milli_c: null}, {sensor:'SoC',milli_c:-273151}, {sensor:'CPU',milli_c:2147483647}]) {
             thermal = unavailable;
             await page.evaluate(() => refresh(false));
             assert.equal(await read(), ru ? 'Нет данных' : 'No data');

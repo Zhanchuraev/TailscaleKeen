@@ -6,7 +6,13 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## Public links
+
+Use **Files → Public links** to share a single USB file over HTTPS via KeenDNS, CrazeDNS or a VPS. Recipients can download it without joining a VPN. Configure a dedicated HTTPS endpoint once. [Set up a download domain, replace a file or revoke a link](docs/public-links.md).
+
 ## My routers
+
+Lists, router cards, comparisons and updates show SoC or CPU temperature when the sensor and peer version support it. Existing access permissions are unchanged.
 
 Starting with 1.35.0, open **Management → [My routers](docs/client-coverage.md#my-routers)** to see panels on the same Tailscale or Headscale network. Click a router name and use the **Router** selector to switch views. Find LAN clients, compare settings and check overlapping advertised subnets without changing the active connection.
 

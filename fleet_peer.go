@@ -21,6 +21,19 @@ const (
 	fleetMaxReply = 320 << 10
 )
 
+// Older peers decode replies strictly and expect X-Fleet-Features to
+// equal "control" exactly. Negotiate temperature independently.
+type fleetThermalKey struct{}
+
+func (v *fleetReport) limitFeatures(ctx context.Context) {
+	if ctx.Value(fleetFeaturesKey{}) != true {
+		v.Alerts = 0
+	}
+	if ctx.Value(fleetThermalKey{}) != true {
+		v.Thermal = nil
+	}
+}
+
 type fleetRequest struct {
 	Protocol string               `json:"protocol"`
 	Source   string               `json:"source"`
@@ -151,6 +164,9 @@ func (a *App) serveFleetPeer(r *http.Request) reply {
 	if r.Header.Get("X-Fleet-Features") == "control" {
 		ctx = context.WithValue(ctx, fleetFeaturesKey{}, true)
 	}
+	if r.Header.Get("X-Fleet-Thermal") == "1" {
+		ctx = context.WithValue(ctx, fleetThermalKey{}, true)
+	}
 	return a.svc.answerFleet(ctx, q, remote, local, listCaller)
 }
 
@@ -195,9 +211,7 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 				v.Clients[i].Wake = ""
 			}
 		}
-		if ctx.Value(fleetFeaturesKey{}) != true {
-			v.Alerts = 0
-		}
+		v.limitFeatures(ctx)
 		response.Report = &v
 		response.Modified = fleetCanUpdate(role) && currentAWG(s) != ""
 	}
@@ -282,6 +296,7 @@ func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port in
 	}
 	req.Header.Set("X-TailscaleKeen", fleetProtocol)
 	req.Header.Set("X-Fleet-Features", "control")
+	req.Header.Set("X-Fleet-Thermal", "1")
 	req.Header.Set("Content-Type", "application/json")
 	// RoundTrip never follows redirects and never retries this POST.
 	resp, e := transport.RoundTrip(req)

@@ -11,10 +11,11 @@
 #fleet-content .fleet-table small{display:block;color:var(--muted);font-size:12px;margin:2px 0 0;line-height:18px}
 #fleet-content .fleet-table .text-link{white-space:normal;overflow-wrap:anywhere;text-align:left;min-height:0;line-height:21px}
 #fleet-content .fleet-table :is(td,th):last-child{padding-right:12px}
-#fleet-content .fleet-routers th:first-child{width:23%}
-#fleet-content .fleet-routers th:nth-child(2){width:17%}
-#fleet-content .fleet-routers th:nth-child(3){width:17%}
-#fleet-content .fleet-routers th:nth-child(4){width:13%}
+#fleet-content .fleet-routers th:first-child{width:20%}
+#fleet-content .fleet-routers th:nth-child(2){width:14%}
+#fleet-content .fleet-routers th:nth-child(3){width:15%}
+#fleet-content .fleet-routers th:nth-child(4){width:11%}
+#fleet-content .fleet-routers th:nth-child(6){width:12%}
 #fleet-content .fleet-routers th:last-child{width:108px}
 #fleet-content .fleet-routers td:last-child,#fleet-content .fleet-clients td:last-child{text-align:right}
 #fleet-content .fleet-table td:first-child>div{display:inline-block;vertical-align:top;max-width:calc(100% - 18px)}
@@ -43,7 +44,7 @@
 #fleet-content .fleet-link .icon{width:17px;height:17px}
 #fleet-content details{margin-top:24px}
 #fleet-content summary{color:var(--link);cursor:pointer;padding-block:6px}
-#fleet-content .fleet-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin:20px 0 24px}
+#fleet-content .fleet-stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px;margin:20px 0 24px}
 #fleet-content .fleet-stats dt{color:var(--muted);font-size:13px}
 #fleet-content .fleet-stats dd{margin:4px 0 0;font-size:20px;line-height:28px;font-variant-numeric:tabular-nums}
 #fleet-content .fleet-select{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:24px 0 12px}
@@ -75,6 +76,7 @@
 #fleet-updates .section-heading button{min-height:32px}
 #fleet-updates .fleet-targets th:first-child{width:33%}
 #fleet-updates .fleet-targets th:nth-child(2){width:18%}
+#fleet-updates .fleet-targets th:nth-child(3){width:16%}
 #fleet-updates .fleet-targets th:last-child{width:112px}
 #fleet-updates .fleet-targets td:last-child{text-align:right}
 #fleet-updates .form-actions{align-items:center;flex-wrap:wrap;display:flex;gap:12px}

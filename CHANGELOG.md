@@ -1,5 +1,17 @@
 # Изменения
 
+## 1.43.0
+
+**Русский**
+
+- **Файлы → Публичные ссылки**. Выбор между KeenDNS/CrazeDNS и VPS в вашей сети. Один файл на ссылку, пароль и срок по желанию, счётчик полных скачиваний, замена без смены адреса и отзыв. При обновлении публикации выключены. [Подключение отдельного HTTPS-домена](https://github.com/Zhanchuraev/TailscaleKeen/blob/v1.43.0/docs/public-links.ru.md).
+- **Мои роутеры**. Температура рядом с нагрузкой и памятью, в карточке, сравнении и обновлениях. Добавлены показания в сведениях о своём роутере. Старые панели продолжают работать без передачи температуры.
+
+**English**
+
+- **Files → Public links** supports individual USB files via KeenDNS/CrazeDNS or a VPS in your network. Optional password and expiry, complete download count, in-place replacement and revocation. No files are published on upgrade. [Configure a separate HTTPS domain](https://github.com/Zhanchuraev/TailscaleKeen/blob/v1.43.0/docs/public-links.md).
+- **My routers** now shows sensor readings in the list, cards, comparisons and updates. Local router details include the temperature. Older peers keep working without sending readings.
+
 ## 1.42.0
 
 **Русский**

@@ -28,3 +28,27 @@
  .page-files .drop-row .actions>* {flex:1 1 auto}
  .page-files .serve-tabs button {min-width:0;font-size:14px;padding-inline:10px}
 }
+#public-links {container:publiclinks / inline-size;overflow-wrap:anywhere}
+#public-links .section-heading,#public-links .actions,#public-links .dialog-actions {flex-wrap:wrap}
+#public-links .actions {gap:8px 16px}
+#public-links .pl-row {display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1.2fr);align-items:center;gap:12px 24px;line-height:22px;border-top:1px solid var(--line);padding-block:16px}
+#public-links .pl-row .actions {justify-content:end}
+#public-links .pl-url {grid-column:1/-1;user-select:all;direction:ltr}
+#public-links .pl-help {margin:16px 0 24px;max-width:760px}
+#public-links .pl-help summary {cursor:pointer;color:var(--link)}
+#public-links fieldset {border:0;padding:0;margin:0;min-width:0}
+#public-links > form > .serve-fields:not([hidden]) + fieldset .serve-fields:first-child {margin-top:0}
+#public-links .serve-fields {max-width:760px;margin-block:22px;grid-template-columns:repeat(2,minmax(0,1fr))}
+#public-links .serve-fields label {min-width:0}
+#public-links [data-pl=picker] {max-width:760px;margin:26px 0}
+#public-links [data-pl=picker] .text-link {white-space:normal;overflow-wrap:anywhere}
+#public-links .table-wrap {max-height:300px;overflow:auto;margin-block:12px}
+#public-links [hidden] {display:none!important}
+@container publiclinks (max-width:820px) {
+ #public-links .pl-row {grid-template-columns:minmax(0,1fr)}
+ #public-links .pl-row .actions {justify-content:start}
+}
+@container publiclinks (max-width:570px) {
+ #public-links .serve-fields {grid-template-columns:minmax(0,1fr)}
+ #public-links .actions button {height:auto;white-space:normal}
+}

@@ -83,7 +83,7 @@ const panelMonitor=(()=>{
   const self=ts().self||{},set=groups(),metrics=snapshot?.sample?.data?.metrics;
   const byPath=k=>metrics?.paths?.find(p=>p.path===k);
   const total=n=>Number.isSafeInteger(n)&&n>=0?bytes(n):'—';
-  return `<div class="mon-root"><span class="mon-indicator ${ts().online?'online':''}"></span><strong>${E(name(self))}</strong> <span>${E(address(self))}</span><small>${t('Этот роутер','This router')}</small></div>
+  return `<div class="mon-root"><span class="mon-indicator ${ts().online?'online':''}"></span><strong>${E(name(self))}</strong> <span>${E(address(self))}</span><small>${t('Этот роутер','This router')}</small>${localThermalLabel()}</div>
    <div class="mon-branches">${paths.filter(k=>set[k].length||byPath(k)).map(k=>{
     const v=byPath(k),nodes=set[k];
     return `<section class="mon-branch"><div class="mon-group"><h2>${labels()[k]} <span>${nodes.length}</span></h2>

@@ -7,9 +7,20 @@ import (
 	"strings"
 )
 
+// A missing value must never be shown as a reading of zero.
+type thermalSample struct {
+	MilliC *int64 `json:"milli_c"`
+	Sensor string `json:"sensor"`
+}
+
+func (v *thermalSample) valid() bool {
+	return v != nil && (v.Sensor == "SoC" || v.Sensor == "CPU") &&
+		v.MilliC != nil && *v.MilliC >= -273150 && *v.MilliC < 1<<31-1
+}
+
 // The Linux thermal ABI reports signed millidegrees Celsius. A zone number
 // alone does not identify a CPU: radios and Ethernet have separate sensors.
-func routerThermal(root string) M {
+func routerThermal(root string) *thermalSample {
 	zones, _ := filepath.Glob(filepath.Join(root, "thermal_zone[0-9]*"))
 	for i, zone := range zones {
 		if i >= 32 {
@@ -34,8 +45,9 @@ func routerThermal(root string) M {
 		}
 		value, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 32)
 		// Exclude physically impossible values and invalid kernel readings.
-		if err == nil && value >= -273150 && value != 1<<31-1 {
-			return M{"sensor": sensor, "milli_c": value}
+		sample := &thermalSample{MilliC: &value, Sensor: sensor}
+		if err == nil && sample.valid() {
+			return sample
 		}
 	}
 	return nil

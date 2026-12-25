@@ -50,16 +50,17 @@ function initSettingsSearch(){
   ['exit','#egress-section','Через что раздавать интернет','egress политика провайдер rules правила'],
   ['peers','#router-clients-tab','Клиенты роутера','пробуждение по сети wake on lan wake-on-lan wol разбудить компьютер включить пк lan mac локальные устройства router clients'],
   ['peers','#peer-search','Клиенты','устройства peers devices ip адреса'],
-  ['fleet','[data-fleet-tab="routers"]','Мои роутеры','другие роутеры все панели сравнение маршрутов конфликты нагрузка routers fleet'],
+  ['fleet','[data-fleet-tab="routers"]','Мои роутеры','другие роутеры все панели сравнение маршрутов конфликты нагрузка температура temperature routers fleet'],
   ['fleet','[data-fleet-tab="access"]','Доступ к роутеру','разрешения роутеры управление пробуждение wake router access'],
   ['fleet','[data-fleet-tab="updates"]','Обновление роутеров','расписание очередь автоматическое обновление откат история обновлений fleet updates schedule history'],
   ['files','[data-file-tab="taildrive"]','Сетевой диск','taildrive webdav общие папки usb network drive'],
+  ['files','[data-file-tab="public"]','Публичные ссылки','keendns crazedns vps usb скачивание файла по ссылке download link'],
   ['files','#drop-title','Входящие','taildrop папка файлы получить download inbox'],
   ['files','#drop-send-title','Отправить файл','taildrop передача файлов send upload'],
   ['native','h1','Подключение Keenetic','opkgtun opkgtun0 туннель tunnel интерфейс netcraze'],
   ['awg','h1','AmneziaWG','awg 3.1 wireguard профиль'],
   ['monitor','h1','Состояние сети','мониторинг задержка потери доступность latency loss'],
-  ['overview','h1','Системный монитор','обзор статус трафик скорость traffic status dashboard'],
+  ['overview','h1','Системный монитор','обзор статус трафик скорость температура датчик cpu soc temperature traffic status dashboard'],
   ['diagnostics','#traffic-destination','Проверка маршрута','адрес устройство интернет выход политика tcp udp traffic path route destination'],
   ['diagnostics','#coexist-check','Центр устранения проблем','конфликты службы проверка совместимость diagnostics conflicts xkeen xray zerotier hydraroute neofit adguard dns netfilter'],
   ['diagnostics','#ping-form','Проверка устройства','ping пинг связь'],
@@ -110,7 +111,7 @@ function initSettingsSearch(){
  }
  function focusTarget(item){
   if(item.page==='publish')publicationPanel.focus(item.selector);
-  if(item.page==='files')$(item.selector.includes('taildrive')?item.selector:'[data-file-tab="taildrop"]')?.click();
+  if(item.page==='files')$(item.selector.startsWith('[data-file-tab=')?item.selector:'[data-file-tab="taildrop"]')?.click();
   if(item.page==='fleet')$(item.selector)?.click();
   if(item.page==='serve')$(item.selector)?.click();
   if(item.page==='peers'&&item.selector==='#router-clients-tab')$('#router-clients-tab')?.click();

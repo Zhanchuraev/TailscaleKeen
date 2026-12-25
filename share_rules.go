@@ -116,6 +116,9 @@ func (s *Service) shareReadRealm(realm string) (shareConfig, error) {
 	return stored, nil
 }
 func (s *Service) sharePortBusy(snap M, port int) error {
+	if s.shares.public.reserves(port) {
+		return E(lanServiceBusy, 409)
+	}
 	c, e := s.shareRead(snap)
 	if e != nil {
 		return e
@@ -219,7 +222,7 @@ func (s *Service) checkShare(snap M, realm string, prior, r shareRule) error {
 		}
 	}
 	if !r.proxy() {
-		if r.Enabled && s.nativeConflict(r) {
+		if r.Enabled && (s.nativeConflict(r) || (r.Kind == "webdav" && s.publicLinkConflict(r))) {
 			return E(driveOverlap, 409)
 		}
 		if r.Enabled && r.Kind == "webdav" {
@@ -249,7 +252,7 @@ func (s *Service) checkShare(snap M, realm string, prior, r shareRule) error {
 	if e != nil {
 		return e
 	}
-	if lanServiceReserved(r.Port, s.lanServicePort(), current) || s.serviceDomainPortBusy(r.Port) || s.funnelTargetBusy(r.Port) {
+	if s.shares.public.reserves(r.Port) || lanServiceReserved(r.Port, s.lanServicePort(), current) || s.serviceDomainPortBusy(r.Port) || s.funnelTargetBusy(r.Port) {
 		return E(lanServiceBusy, 409)
 	}
 	lan, e := s.lanServiceRead(snap)
@@ -356,7 +359,7 @@ func (s *Service) sharePanel(proxies, drive bool) (M, error) {
 	}
 	suggest := func(start int) int {
 		for port := start; port < start+256; port++ {
-			if !busy[port] && !s.serviceDomainPortBusy(port) && !s.funnelTargetBusy(port) {
+			if !busy[port] && !s.shares.public.reserves(port) && !s.serviceDomainPortBusy(port) && !s.funnelTargetBusy(port) {
 				return port
 			}
 		}

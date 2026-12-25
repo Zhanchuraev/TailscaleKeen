@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -8,6 +9,59 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestFleetThermalCompatibility(t *testing.T) {
+	temp := int64(73490)
+	v := fleetSummary(M{})
+	v.Thermal = &thermalSample{Sensor: "SoC", MilliC: &temp}
+	v.Alerts = 2
+	old := context.WithValue(t.Context(), fleetFeaturesKey{}, true)
+	current := context.WithValue(old, fleetThermalKey{}, true)
+	for _, test := range []struct {
+		ctx     context.Context
+		thermal bool
+		alerts  bool
+	}{
+		{t.Context(), false, false},
+		{old, false, true},
+		{current, true, true},
+	} {
+		out := v
+		out.limitFeatures(test.ctx)
+		data := string(jsonBytes(out))
+		if !out.valid(false) || strings.Contains(data, `"thermal":`) != test.thermal || strings.Contains(data, `"alerts":`) != test.alerts {
+			t.Fatal("incompatible projected report")
+		}
+		var decoded fleetReport
+		if !catalogDecode(strings.NewReader(data), fleetMaxReply, &decoded) || !decoded.valid(false) || (decoded.Thermal != nil) != test.thermal {
+			t.Fatal("invalid reply")
+		}
+		if test.thermal && (decoded.Thermal.Sensor != "SoC" || *decoded.Thermal.MilliC != temp) {
+			t.Fatal("changed reading")
+		}
+	}
+}
+
+func TestFleetThermalValidation(t *testing.T) {
+	v := fleetSummary(M{})
+	for _, sample := range []string{
+		`{}`, `{"sensor":"CPU"}`, `{"milli_c":23}`, `{"sensor":"CPU","milli_c":null}`,
+		`{"sensor":"Wi-Fi","milli_c":42000}`, `{"sensor":"SoC","milli_c":2147483647}`,
+		`{"sensor":"CPU","milli_c":-273151}`, `{"sensor":"CPU","milli_c":4,"path":"private"}`,
+	} {
+		var r thermalSample
+		v.Thermal = &r
+		if catalogDecode(strings.NewReader(sample), 1024, &r) && v.valid(false) {
+			t.Fatalf("invalid sensor accepted: %s", sample)
+		}
+	}
+	for _, n := range []int64{0, -3000, 70100} {
+		v.Thermal = &thermalSample{Sensor: "CPU", MilliC: &n}
+		if !v.valid(false) || !v.valid(true) {
+			t.Fatalf("rejected %d", n)
+		}
+	}
+}
 
 func TestFleetDataOnlyOwnRoutes(t *testing.T) {
 	s := &Service{state: t.TempDir()}
