@@ -22,29 +22,34 @@ const (
 )
 
 type fleetRequest struct {
-	Protocol string        `json:"protocol"`
-	Source   string        `json:"source"`
-	Target   string        `json:"target"`
-	Op       string        `json:"op"`
-	Nonce    string        `json:"nonce"`
-	Wake     string        `json:"wake,omitempty"`
-	Install  *fleetCommand `json:"install,omitempty"`
+	Protocol string               `json:"protocol"`
+	Source   string               `json:"source"`
+	Target   string               `json:"target"`
+	Op       string               `json:"op"`
+	Nonce    string               `json:"nonce"`
+	Wake     string               `json:"wake,omitempty"`
+	Install  *fleetCommand        `json:"install,omitempty"`
+	Control  *fleetControlCommand `json:"control,omitempty"`
 }
 type fleetReply struct {
-	Protocol   string       `json:"protocol"`
-	ID         string       `json:"id"`
-	Version    string       `json:"version"`
-	Role       string       `json:"role"`
-	Status     string       `json:"status"`
-	Nonce      string       `json:"nonce"`
-	Report     *fleetReport `json:"report,omitempty"`
-	Modified   bool         `json:"modified,omitempty"`
-	RetryAfter int          `json:"retry_after,omitempty"`
+	Protocol   string                `json:"protocol"`
+	ID         string                `json:"id"`
+	Version    string                `json:"version"`
+	Role       string                `json:"role"`
+	Status     string                `json:"status"`
+	Nonce      string                `json:"nonce"`
+	Report     *fleetReport          `json:"report,omitempty"`
+	Modified   bool                  `json:"modified,omitempty"`
+	RetryAfter int                   `json:"retry_after,omitempty"`
+	Control    *fleetControlResponse `json:"control,omitempty"`
 }
 
 func (q fleetRequest) valid() bool {
 	if q.Protocol != fleetProtocol || !planIDRE.MatchString(q.Nonce) || !lanPeerID.MatchString(q.Source) || !lanPeerID.MatchString(q.Target) || q.Target == q.Source {
 		return false
+	}
+	if q.Op == "control" || q.Control != nil {
+		return q.Op == "control" && q.Control != nil && q.Wake == "" && q.Install == nil && q.Control.valid()
 	}
 	switch q.Op {
 	case "summary", "detail":
@@ -58,6 +63,12 @@ func (q fleetRequest) valid() bool {
 }
 func (v fleetReply) valid(q fleetRequest) bool {
 	if !q.valid() || v.Protocol != fleetProtocol || v.ID != q.Target || v.Nonce != q.Nonce || !releaseVersionRE.MatchString(v.Version) {
+		return false
+	}
+	if q.Control != nil {
+		return v.Report == nil && !v.Modified && v.RetryAfter == 0 && (v.Status == "locked" && v.Role == "none" && v.Control == nil || v.Status == "ready" && v.Role == "admin" && v.Control != nil && v.Control.valid(*q.Control))
+	}
+	if v.Control != nil {
 		return false
 	}
 	if v.Status == "waiting" {
@@ -117,7 +128,7 @@ func (s *Service) fleetVerified(snap M, q fleetRequest, remote, local netip.Addr
 
 func (a *App) serveFleetPeer(r *http.Request) reply {
 	no := jsonReply(404, M{})
-	if a.stopping.Load() || r.Method != "POST" || r.ContentLength <= 0 || r.ContentLength > 1024 || r.URL.RawQuery != "" || r.URL.IsAbs() || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-TailscaleKeen") != fleetProtocol {
+	if a.stopping.Load() || r.Method != "POST" || r.ContentLength <= 0 || r.ContentLength > fleetControlMax || r.URL.RawQuery != "" || r.URL.IsAbs() || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-TailscaleKeen") != fleetProtocol {
 		return no
 	}
 	for _, k := range []string{"Origin", "Sec-Fetch-Site", "Cookie", "Authorization", "X-Forwarded-For", "Forwarded", "X-Real-IP"} {
@@ -130,13 +141,17 @@ func (a *App) serveFleetPeer(r *http.Request) reply {
 		return no
 	}
 	var q fleetRequest
-	if !catalogDecode(r.Body, 1024, &q) || !q.valid() {
+	if !catalogDecode(r.Body, fleetControlMax, &q) || !q.valid() || q.Control == nil && r.ContentLength > 1024 {
 		return no
 	}
 	if auth, e := a.acc.read(); e != nil || gs(auth, "password_hash") == "" {
 		return no
 	}
-	return a.svc.answerFleet(r.Context(), q, remote, local, listCaller)
+	ctx := r.Context()
+	if r.Header.Get("X-Fleet-Features") == "control" {
+		ctx = context.WithValue(ctx, fleetFeaturesKey{}, true)
+	}
+	return a.svc.answerFleet(ctx, q, remote, local, listCaller)
 }
 
 func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, local netip.AddrPort, who func(context.Context, string) string) reply {
@@ -149,7 +164,11 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 	if s.fleet.serving.Add(1) > 3 {
 		return no
 	}
-	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
+	budget := 12 * time.Second
+	if q.Control != nil {
+		budget = fleetControlTimeout
+	}
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	if who(ctx, remote.String()) != q.Source || ctx.Err() != nil {
 		return no
@@ -163,10 +182,10 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 	locked := jsonReply(200, response)
 	acl, e := s.fleetAccess(snap)
 	role := acl.role(q.Source)
-	if e != nil || role == "none" || q.Op == "wake" && !fleetCanWake(role) || q.Install != nil && !fleetCanUpdate(role) {
+	if e != nil || role == "none" || q.Control != nil && role != "admin" || q.Op == "wake" && !fleetCanWake(role) || q.Install != nil && !fleetCanUpdate(role) {
 		return locked
 	}
-	if q.Op != "wake" && q.Install == nil {
+	if q.Op != "wake" && q.Install == nil && q.Control == nil {
 		v, e := s.fleetReport(snap, q.Op == "detail")
 		if e != nil {
 			return no
@@ -175,6 +194,9 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 			for i := range v.Clients {
 				v.Clients[i].Wake = ""
 			}
+		}
+		if ctx.Value(fleetFeaturesKey{}) != true {
+			v.Alerts = 0
 		}
 		response.Report = &v
 		response.Modified = fleetCanUpdate(role) && currentAWG(s) != ""
@@ -188,7 +210,9 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 	if e != nil || lanPeerRealm(after) != realm || !s.fleetVerified(after, q, remote, local) {
 		return no
 	}
-	s.fleet.mu.Lock()
+	if !s.fleet.mu.TryLock() {
+		return jsonReply(429, M{})
+	}
 	defer s.fleet.mu.Unlock()
 	fresh, e := s.fleetAccess(after)
 	if e != nil || fresh.role(q.Source) != role || ctx.Err() != nil {
@@ -196,6 +220,14 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 	}
 	response.Role = role
 	response.Status = "ready"
+	if q.Control != nil {
+		response.Control = s.runFleetControl(ctx, after, q, fresh)
+		rp := jsonReply(200, response)
+		if len(rp.body) > fleetMaxReply {
+			return no
+		}
+		return rp
+	}
 	if q.Install != nil {
 		response.Status, response.RetryAfter = s.fleetReceive(after, q)
 		return jsonReply(200, response)
@@ -249,6 +281,7 @@ func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port in
 		return result, fail
 	}
 	req.Header.Set("X-TailscaleKeen", fleetProtocol)
+	req.Header.Set("X-Fleet-Features", "control")
 	req.Header.Set("Content-Type", "application/json")
 	// RoundTrip never follows redirects and never retries this POST.
 	resp, e := transport.RoundTrip(req)

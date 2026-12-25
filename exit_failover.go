@@ -421,7 +421,7 @@ func (s *Service) tryBackup(ctx context.Context, c, before M) {
 	}
 	defer s.profileGate.Unlock()
 	err := withOpLock(s.state, func() error {
-		if ctx.Err() != nil || s.updateActive() || s.awgPending() || s.checkReboot("exit_failover", false) != nil {
+		if ctx.Err() != nil || s.fleetTrialActive() || s.updateActive() || s.awgPending() || s.checkReboot("exit_failover", false) != nil {
 			return E(exitChanged, 409)
 		}
 		_, pending := os.Lstat(filepath.Join(s.state, "lan-access-pending.json"))

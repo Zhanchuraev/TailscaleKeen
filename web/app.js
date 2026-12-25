@@ -2204,7 +2204,7 @@ function previewChange(c,action,params){
   const list=(label,items)=>items.length>12?routeDetails(label,items):`<div><strong>${E(label)}</strong>${items.map(text=>`<div>${E(text)}</div>`).join('')||E(uiText("Нет"))}</div>`;
   return `<div class="change-row">${title}${list(uiText("До изменения"),lines(c.before))}${list(uiText("После изменения"),lines(c.after))}</div>`;
  }
- if((action==='lan_access'||action==='public_routes'||action==='settings'&&c.name==='Объявляемые подсети')&&
+ if((action==='lan_access'||action==='public_routes'||action==='fleet-control'||action==='settings'&&c.name==='Объявляемые подсети')&&
     Array.isArray(c.before)&&Array.isArray(c.after)&&(c.before.length>12||c.after.length>12)){
   return `<div class="change-row">${title}${routeDetails(uiText("До изменения"),c.before)}${routeDetails(uiText("После изменения"),c.after)}</div>`;
  }
@@ -2226,14 +2226,15 @@ async function plan(action,params={},revision,editor=null){
   if(revision!==undefined)body.lan_revision=revision;
   if((action==='lan_access'||action==='public_routes'||action==='settings'&&params.routes)&&new TextEncoder().encode(JSON.stringify(body)).length>1024*1024)
    throw Error(uiText("Размер запроса превышает 1 МиБ. Уменьшите объём списков."));
-  const preview=await api('/api/actions/plan',body);
+  const preview=await api('/api/actions/plan',body,action==='fleet-control'?AbortSignal.timeout(90000):undefined);
   if(origin!==$('#main').firstElementChild||!session.authenticated||(savedDraft&&savedDraft.snapshot!==savedDraft.editor?.snapshot())){
    await api('/api/actions/cancel',{plan_id:preview.id});
    if(editor&&origin.isConnected)toast(uiText("Настройки изменились. Проверьте их ещё раз."));
    else if(savedDraft?.editor===lanDraft&&lanDraft)toast(uiText("Правила были изменены. Проверьте их ещё раз."));
    return;
   }
-  if((action==='device_egress'&&(!preview?.id||preview.changes?.length!==1||preview.changes[0]?.name!==params.mac))||
+  if((action==='fleet-control'&&(!preview?.id||preview.action!==action||!preview.message||!preview.changes?.length))||
+     (action==='device_egress'&&(!preview?.id||preview.changes?.length!==1||preview.changes[0]?.name!==params.mac))||
      (policyHook.handles(action)&&(!preview?.id||preview.action!==action||!preview.message||!preview.changes?.length))||
      (action==='public_routes'&&!publicRoutes.matches(params,preview))||
      (actionEditor(action)===siteRoutes&&!siteRoutes.matches(action,params,editor,preview))){
@@ -2276,6 +2277,7 @@ async function plan(action,params={},revision,editor=null){
  }finally{preparingPlan=false;}
 }
 function formatValue(x,field,action,params){
+ if(action==='fleet-control'&&typeof x==='string')return panelMessage(x);
  if(policyHook.handles(action)&&typeof x==='string')return panelMessage(x);
  if(action==='lan_access'&&(field.startsWith('Маршруты внешних адресов · ')||field.startsWith('Личные источники · '))&&['Как в режиме доступа','Не принимать'].includes(x))return uiText(x);
  if((field==='Резервный выход'||action==='site_route')&&x==='Выкл.')return uiText(x);
@@ -2336,13 +2338,14 @@ async function showJob(id,savedDraft=null,action=null){
  await pollJob(job);
 }
 async function pollJob(job){
+ const control=job.action==='fleet-control'?job.savedDraft?.editor:null;
  const native=job.action==='native_create';
  const reboot=job.action==='router_reboot';
  const hook=policyHook.handles(job.action)&&session.authenticated;
  const manager=actionEditor(job.action),egress=manager?.pending(job);
  const switching=profileJob===job;
  const clientUpdate=['update_client','update_awg','install_awg','awg','awg_rollback','restore_official'].includes(job.action)&&session.authenticated;
- if(job!==activeJob&&!native&&!clientUpdate&&!switching&&!egress&&!hook)return;
+ if(job!==activeJob&&!native&&!clientUpdate&&!switching&&!egress&&!hook&&!control?.active())return;
  try{
   let j;
   try{
@@ -2371,7 +2374,13 @@ async function pollJob(job){
    if(j.state!=='running')profileJob=null;
   }
   if(native&&j.state!=='running'&&nativeJobId===job.id)nativeJobId=null;
+  const controlTrial=control?.active()&&j?.state==='done'&&j?.result?.pending;
+  if(control){
+   if(!['running','done','interrupted','error'].includes(j?.state))throw Error(uiText("Результат пока неизвестен"));
+   if(j.state!=='running')control.finished(j);
+  }
   if(job!==activeJob||!$('#job-dialog').open){
+   if(control&&j.state==='running'&&control.active())setTimeout(()=>pollJob(job),1200);
    if(egress){
     if(j.state==='running')setTimeout(()=>pollJob(job),1200);
    }else if((switching||hook)&&session.authenticated){
@@ -2427,9 +2436,12 @@ async function pollJob(job){
     renderAWGTrial(j.result.awg_trial);
     $('#awg-trial').scrollIntoView({block:'center'});
    }
-   if(!egress)await refresh(false,{savedDraft:j.state==='done'?job.savedDraft:null,updatedClient:clientUpdate});
+   if(control){
+    if(controlTrial)$('#job-dialog').close();
+   }else if(!egress)await refresh(false,{savedDraft:j.state==='done'?job.savedDraft:null,updatedClient:clientUpdate});
   }
  }catch(e){
+  control?.finished(null);
   if(manager?.pending(job))manager.finish();
   if(profileJob===job){profileJob=null;void refresh(false,{});}
   if(native&&nativeJobId===job.id){nativeJobId=null;void checkNativeConnection();}
@@ -2781,9 +2793,11 @@ $('#confirm-apply').onclick=async()=>{
    return;
   }
   if(reboot)$('#router-reboot').dataset.rebootUntil=String(Date.now()+60000);
+  const control=preview.action==='fleet-control'?preview.savedDraft?.editor:null;
+  control?.started();
   const job=await api('/api/actions/apply',{plan_id:preview.id});
   if(pendingPlan!==preview||!session.authenticated)return;
-  if((reboot||egress||policyHook.handles(preview.action))&&!job?.id)throw Error(uiText("Результат пока неизвестен"));
+  if((reboot||egress||control||policyHook.handles(preview.action))&&!job?.id)throw Error(uiText("Результат пока неизвестен"));
   pendingPlan=null;
   $('#confirm').close();
   await showJob(job.id,preview.savedDraft,preview.action);
@@ -2799,7 +2813,8 @@ $('#confirm-apply').onclick=async()=>{
    $('#confirm .dialog-actions [value=cancel]').focus();
    return;
   }
-  if((egress||policyHook.handles(preview.action)||['wake','exit_failover','fleet-access','fleet-wake','fleet-run','fleet-schedule'].includes(preview.action))&&pendingPlan===preview){
+  if((egress||policyHook.handles(preview.action)||['wake','exit_failover','fleet-access','fleet-wake','fleet-run','fleet-schedule','fleet-control'].includes(preview.action))&&pendingPlan===preview){
+    if(preview.action==='fleet-control')preview.savedDraft?.editor?.finished(null);
     if(egress)void egress.load();
     if(policyHook.handles(preview.action))void policyHook.recheck();
     if(preview.action==='exit_failover')void refresh();

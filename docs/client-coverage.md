@@ -197,6 +197,17 @@ The report displays up to 256 clients, 512 routes and 128 overlaps. A warning in
 
 Expand **Unreachable and offline peers**. Check the panel version, connectivity on the standard port and whether Tailscale allows incoming connections. For **Access required**, grant permission on the router you want to view.
 
+### Remote management
+
+Update both panels to 1.40.0 or later. On the office router, open **My routers → Router access** and grant the home node **Router administrator**. At home, refresh **My routers → Routers** and select **Manage** in the office row. This one-way permission applies to the entire Tailscale node. Revoke it on the office router.
+
+Review the destination and the proposed changes. After applying network settings, verify connectivity and select **Keep changes** within 120 seconds. Select **Undo changes** for an immediate rollback. Without confirmation the remote panel starts recovery automatically.
+
+- Select an exit node, change DNS and route acceptance, advertise private IPv4/IPv6 subnets, toggle existing publication lists or manage access for enrolled LAN clients.
+- Copy selected settings from another router or restore a compatible local backup. The four supported settings are DNS acceptance, route acceptance, SNAT and stateful filtering. Backup files stay on the target.
+- Diagnostics include status and recent events. Administrators can wake clients, run updates, create backups and restart the panel or Tailscale. Restarting Tailscale interrupts connectivity. Backup creation and service restarts run after approval without a rollback timer.
+- If the reply is lost, refresh status before retrying. The target records recovery data before changing settings and resumes recovery after a panel restart. If recovery fails, check connectivity and the active profile on the target.
+
 ### Update multiple routers
 
 **First upgrade from 1.35.0.** Sign in to each router separately and update its panel to 1.36.0 or later under **Client and panel** (`#system`). This page remains available for local updates. For a shared queue, all participating panels must be reachable on TCP port `8092` over Tailscale IPv4. Check both directions and synchronize the clocks. The controlling router sends the job and each recipient verifies that it can reach the controller over Tailscale.

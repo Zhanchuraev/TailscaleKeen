@@ -20,6 +20,7 @@ const (
 )
 
 type fleetReport struct {
+	Alerts          int           `json:"alerts,omitempty"`
 	ClientVersion   string        `json:"client_version"`
 	Uptime          int64         `json:"uptime"`
 	Load1           *float64      `json:"load1"`
@@ -164,6 +165,7 @@ func (s *Service) fleetReport(snap M, detail bool) (fleetReport, error) {
 		return fleetReport{}, E("Недостаточно данных Tailscale для сравнения.", 503)
 	}
 	v := fleetSummary(snap)
+	v.Alerts = s.monitorAlertCount(snap)
 	v.Uptime = s.uptime()
 	load, _ := os.ReadFile("/proc/loadavg")
 	mem, _ := os.ReadFile("/proc/meminfo")
@@ -191,7 +193,7 @@ func (s *Service) fleetReport(snap M, detail bool) (fleetReport, error) {
 
 func (v fleetReport) valid(detail bool) bool {
 	if v.ClientVersion != "" && !releaseVersionRE.MatchString(v.ClientVersion) ||
-		v.Uptime < 0 || v.Uptime > 1<<40 ||
+		v.Alerts < 0 || v.Alerts > 1<<20 || v.Uptime < 0 || v.Uptime > 1<<40 ||
 		v.Load1 != nil && (math.IsNaN(*v.Load1) || *v.Load1 < 0 || *v.Load1 > 1e6) ||
 		v.MemoryTotal < 0 || v.MemoryTotal > 1<<50 || v.MemoryAvailable < 0 || v.MemoryAvailable > v.MemoryTotal ||
 		v.Routes == nil || v.RouteCount < 0 || v.RouteCount > 1<<20 || len(v.Routes) != min(v.RouteCount, fleetRouteLimit) {

@@ -71,6 +71,9 @@ func stopListener(server *http.Server) {
 func (p *Ports) begin(port int) (M, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.app != nil && p.app.svc != nil && p.app.svc.fleetTrialActive() {
+		return nil, E(fleetTrialWait, 409)
+	}
 	if time.Now().Before(p.rebootUntil) {
 		return nil, E(rebootWait, 409)
 	}

@@ -705,6 +705,10 @@ func (a *App) doPost(r *http.Request) reply {
 		result, err = svc.fetchListView(r.Context(), data)
 	case path == "/api/lan-service-check":
 		result, err = svc.checkLANService(r.Context(), data)
+	case path == "/api/fleet-control":
+		result, err = svc.fleetControlView(r.Context(), data)
+	case path == "/api/fleet-decision":
+		result, err = svc.fleetDecision(r.Context(), data)
 	case path == "/api/fleet-read":
 		if len(data) != 2 {
 			return errReply(E(fleetStale, 409), generic)

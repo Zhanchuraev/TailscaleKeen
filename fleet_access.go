@@ -29,6 +29,7 @@ const (
 )
 
 type fleetRuntime struct {
+	control   fleetControlRuntime
 	queue     fleetQueue
 	installMu sync.Mutex
 	mu        sync.Mutex
@@ -108,7 +109,7 @@ func (s *Service) fleetChange(p, snap M) (fleetAccess, fleetAccess, error) {
 	for _, g := range next.Grants {
 		// Preserve the ability to revoke offline, expired and absent peers.
 		prior := old.role(g.ID)
-		if prior == g.Role || prior == "manage" || prior != "none" && g.Role == "view" {
+		if prior == g.Role || prior == "admin" || prior == "manage" && g.Role != "admin" || prior != "none" && g.Role == "view" {
 			continue
 		}
 		if !s.catalogOnline(snap) || !lanServiceReady(snap) || known[g.ID] == "" {
@@ -125,7 +126,8 @@ func (s *Service) planFleetAccess(p, snap, preview M) error {
 	}
 	_, known := lanServicePeerRows(snap)
 	changes := []M{}
-	roles := map[string]string{"none": "Нет доступа", "view": "Просмотр", "wake": "Просмотр и пробуждение", "update": "Просмотр и обновления", "manage": "Просмотр, пробуждение и обновления"}
+	roles := map[string]string{"admin": "Администратор роутера", "none": "Нет доступа", "view": "Просмотр", "wake": "Просмотр и пробуждение", "update": "Просмотр и обновления", "manage": "Просмотр, пробуждение и обновления"}
+	addedAdmin := false
 	addedUpdate := false
 	for _, g := range append(slices.Clone(old.Grants), next.Grants...) {
 		before, after := old.role(g.ID), next.role(g.ID)
@@ -137,12 +139,16 @@ func (s *Service) planFleetAccess(p, snap, preview M) error {
 			name = g.ID
 		}
 		changes = append(changes, M{"name": name, "before": roles[before], "after": roles[after]})
+		addedAdmin = addedAdmin || after == "admin"
 		addedUpdate = addedUpdate || fleetCanUpdate(after) && !fleetCanUpdate(before)
 	}
 	preview["changes"] = changes
 	preview["message"] = fleetGrantNotice
 	if addedUpdate {
 		preview["message"] = fleetUpdateNotice
+	}
+	if addedAdmin {
+		preview["message"] = fleetAdminNotice
 	}
 	if len(next.Grants) == 0 {
 		preview["message"] = fleetGrantStop
@@ -167,6 +173,8 @@ func (s *Service) applyFleetAccess(record M) (any, error) {
 	} else {
 		e = writeJSON(path, next)
 	}
+	// Revoking and re-granting access must not revive an old plan.
+	s.fleet.control.ticket = nil
 	saved, err := s.fleetAccess(snap)
 	if e != nil || err != nil || saved.revision() != next.revision() {
 		return nil, E(fleetSaveError, 500)

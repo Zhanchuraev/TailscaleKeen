@@ -27,7 +27,7 @@ func TestFleetAccessFormat(t *testing.T) {
 		"self":            {realm, []fleetGrant{{"123", "view"}}},
 		"duplicate":       {realm, []fleetGrant{{"a", "view"}, {"a", "wake"}}},
 		"order":           {realm, []fleetGrant{{"z", "view"}, {"a", "wake"}}},
-		"role":            {realm, []fleetGrant{{"a", "admin"}}},
+		"role":            {realm, []fleetGrant{{"a", "root"}}},
 		"implicit denial": {realm, []fleetGrant{{"a", "none"}}},
 	} {
 		if bad.valid("123") {
@@ -128,7 +128,7 @@ func TestFleetAccessCorruption(t *testing.T) {
 		"trailing":      data + "{}",
 		"wrong scope":   strings.Replace(data, realm, strings.Repeat("b", 64), 1),
 		"unknown field": strings.Replace(data, "{", `{"extra":true,`, 1),
-		"invalid role":  strings.Replace(data, "wake", "admin", 1),
+		"invalid role":  strings.Replace(data, "wake", "root", 1),
 		"oversize":      data + strings.Repeat(" ", 16<<10),
 	} {
 		if err := os.WriteFile(path, []byte(bad), 0600); err != nil {

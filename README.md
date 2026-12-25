@@ -14,6 +14,12 @@ To view your office router from home, open **My routers → Router access** on t
 
 Access is off by default. **A grant covers the entire node**, including every local process that can connect over Tailscale. Choose only trusted devices. Panels do not forward passwords, login sessions or administrator tokens to each other.
 
+### Remote management
+
+Update both panels to 1.40.0 or later. On the office router, open **My routers → Router access** and grant the home node **Router administrator**. At home, refresh **My routers → Routers** and select **Manage** in the office row. This one-way permission applies to the entire Tailscale node. Revoke it on the office router.
+
+Review the destination and the proposed changes. After applying network settings, verify connectivity and select **Keep changes** within 120 seconds. Select **Undo changes** for an immediate rollback. Without confirmation the remote panel starts recovery automatically.
+
 ### Update multiple routers
 
 When upgrading from 1.35.0, open **Client and panel** on each router and update the panel itself to 1.36.0 or later. On the office router, grant the home router **View and update**. Check that TCP port `8092` is reachable over Tailscale IPv4 in both directions. Existing permissions stay unchanged.

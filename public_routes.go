@@ -551,7 +551,7 @@ func (s *Service) refreshPublic(ctx context.Context) error {
 	}
 	defer s.profileGate.Unlock()
 	return withOpLock(s.state, func() error {
-		if ctx.Err() != nil || s.updateActive() || s.awgPending() || s.checkReboot("public_routes", false) != nil || fileExists(filepath.Join(s.state, "lan-access-pending.json")) {
+		if ctx.Err() != nil || s.fleetTrialActive() || s.updateActive() || s.awgPending() || s.checkReboot("public_routes", false) != nil || fileExists(filepath.Join(s.state, "lan-access-pending.json")) {
 			return nil
 		}
 		if unchanged {

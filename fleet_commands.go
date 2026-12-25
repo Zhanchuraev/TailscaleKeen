@@ -9,8 +9,8 @@ import (
 
 const fleetCooldown = 125
 
-func fleetCanUpdate(role string) bool { return role == "update" || role == "manage" }
-func fleetCanWake(role string) bool   { return role == "wake" || role == "manage" }
+func fleetCanUpdate(role string) bool { return role == "update" || role == "manage" || role == "admin" }
+func fleetCanWake(role string) bool   { return role == "wake" || role == "manage" || role == "admin" }
 func fleetRole(role string) bool      { return role == "view" || fleetCanWake(role) || fleetCanUpdate(role) }
 
 type fleetCommand struct {
@@ -136,7 +136,7 @@ func (s *Service) fleetSubmit(snap M, owner string, c fleetCommand, poll bool) (
 	if !newer(c.Version, installed) {
 		return "current", 0
 	}
-	if s.checkReboot("fleet-run", false) != nil || s.updateActive() {
+	if s.checkReboot("fleet-run", false) != nil || s.fleetTrialActive() || s.updateActive() {
 		return "busy", 0
 	}
 	if last.Started > 0 {
@@ -170,7 +170,7 @@ func (s *Service) fleetSubmit(snap M, owner string, c fleetCommand, poll bool) (
 			return nil, err
 		}
 		fresh, e := s.ts.snapshot(true)
-		if e != nil || !s.catalogOnline(fresh) || lanPeerRealm(fresh) != realm || s.updateActive() {
+		if e != nil || !s.catalogOnline(fresh) || lanPeerRealm(fresh) != realm || s.fleetTrialActive() || s.updateActive() {
 			return nil, E(fleetStale, 409)
 		}
 		if owner != idOf(gm(fresh, "self")) {
@@ -237,7 +237,7 @@ func (q *fleetQueue) dispatch(ctx context.Context, id string, unit time.Duration
 }
 
 func (s *Service) fleetAttempt(ctx context.Context, realm, id, kind, version, transaction string) (string, int) {
-	if s.checkReboot("fleet-run", false) != nil || s.updateActive() {
+	if s.checkReboot("fleet-run", false) != nil || s.fleetTrialActive() || s.updateActive() {
 		return "busy", 0
 	}
 	if !s.profileGate.TryRLock() {

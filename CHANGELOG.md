@@ -1,5 +1,19 @@
 # Изменения
 
+## 1.40.0
+
+**Русский**
+
+- **Мои роутеры → Управление**. Меняйте настройки сети, Exit Node, частные подсети, сохранённые списки публикаций и доступ добавленных LAN-клиентов. Новую роль **Администратор роутера** выдают на каждом получателе отдельно. Прежние разрешения сохраняются.
+- Проверяйте изменения перед применением. Если за 120 секунд не подтвердить новые параметры сети, удалённая панель начнёт откат. Данные для восстановления сохраняются и при перезапуске.
+- Диагностика, события, создание резервных копий и раздельный перезапуск панели и клиента. Копирование и восстановление поддерживают приём DNS и маршрутов, SNAT и фильтрацию соединений. Пароли и ключи остаются на своих устройствах.
+
+**English**
+
+- **My routers → Manage** supports network preferences, exit nodes, private subnets, existing publication lists and enrolled LAN clients. Grant **Router administrator** on each target separately. Existing grants stay unchanged.
+- Review network changes before applying them. The target starts rollback unless you confirm within 120 seconds. Recovery survives panel restarts.
+- View diagnostics and recent events, create backups and restart either service. Copy or restore DNS and route acceptance, SNAT and stateful filtering. Passwords and keys stay on their devices.
+
 ## 1.39.0
 
 **Русский**

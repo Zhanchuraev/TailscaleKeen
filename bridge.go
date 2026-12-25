@@ -22,6 +22,7 @@ var actionLabels = map[string]string{
 	"lan-service":        "Сервис устройства LAN",
 	"service-domains":    "Домены и nginx",
 	"service-catalog":    "Каталог сети",
+	"fleet-control":      "Управление роутером",
 	"fleet-access":       "Доступ к роутеру",
 	"fleet-wake":         "Пробуждение через роутер",
 	"fleet-run":          "Обновление роутеров",
@@ -120,6 +121,9 @@ func (s *Service) plan(fields M) (M, error) {
 	if _, ok := actionLabels[action]; !ok {
 		return nil, E("Недопустимое действие")
 	}
+	if action != "fleet-access" && s.fleetTrialActive() {
+		return nil, E(fleetTrialWait, 409)
+	}
 	if s.awgPending() {
 		return nil, E(awgWait, 409)
 	}
@@ -212,6 +216,10 @@ func (s *Service) plan(fields M) (M, error) {
 			}
 		case "service-domains":
 			if err = s.planServiceDomains(params, snap, record, preview); err != nil {
+				return nil, err
+			}
+		case "fleet-control":
+			if err = s.planFleetControl(params, snap, record, preview); err != nil {
 				return nil, err
 			}
 		case "fleet-access":
@@ -427,6 +435,9 @@ func prepareConnection(p, snap, preview, record M) error {
 
 func (s *Service) validatePlan(r M) error {
 	action := gs(r, "action")
+	if action != "fleet-access" && s.fleetTrialActive() {
+		return E(fleetTrialWait, 409)
+	}
 	if s.awgPending() {
 		return E(awgWait, 409)
 	}
@@ -525,6 +536,8 @@ func (s *Service) executePlan(r M, log func(string)) (any, error) {
 		return s.applyLANService(r)
 	case "service-domains":
 		return s.applyServiceDomains(r)
+	case "fleet-control":
+		return s.applyFleetControl(r)
 	case "fleet-access":
 		return s.applyFleetAccess(r)
 	case "fleet-run", "fleet-schedule":

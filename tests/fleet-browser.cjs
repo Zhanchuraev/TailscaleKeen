@@ -383,3 +383,5 @@ test('A late response to a release check after leaving Updates cannot re-enable 
  assert.equal(await page.textContent('[data-fleet-latest]'),'');
  assert.deepEqual(plans,[]);
 });
+
+require('./fleet-control.cjs');

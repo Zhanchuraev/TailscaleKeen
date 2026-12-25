@@ -26,7 +26,7 @@ func TestFleetUpdatePermissions(t *testing.T) {
 		}
 		return v
 	}
-	for _, role := range []string{"view", "wake", "update", "manage"} {
+	for _, role := range []string{"view", "wake", "update", "manage", "admin"} {
 		acl := fleetAccess{lanPeerRealm(snap), []fleetGrant{{"node9", role}}}
 		if e := writeJSON(s.fleetPath(acl.Realm), acl); e != nil {
 			t.Fatal(e)

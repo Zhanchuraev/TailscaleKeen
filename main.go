@@ -121,6 +121,7 @@ func main() {
 	sharesDone := make(chan struct{})
 	go func() { defer close(sharesDone); svc.watchShares(exitCtx) }()
 	go svc.watchListDNS(exitCtx)
+	go svc.watchFleetTrials(exitCtx)
 	go svc.watchFleet(exitCtx)
 	go svc.watchMonitor(exitCtx)
 	exitDone := make(chan struct{})
