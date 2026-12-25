@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -10,25 +11,43 @@ import (
 	"time"
 )
 
-func (s *Service) listCatalog(snap, cfg M, scope string) []peerfeed.List {
+// A DNS request needs only its exact named list. The configuration is
+// validated by publicConfig and includes unique normalized names. Materialize
+// a complete catalog only for enumeration, never for a single lookup.
+func (s *Service) listCatalog(snap, cfg M, scope, key string) ([]peerfeed.List, error) {
 	addresses := s.publicDNS.forPublication(cfg)
 	rows, _ := cfg["catalog"].([]any)
 	merged, _ := s.learnedCatalog(cfg, scope)
 	var result []peerfeed.List
 	live := routeSet(publicLive(snap))
 	owned := slices.DeleteFunc(slices.Clone(strList(cfg["owned"])), func(v string) bool { return !live[v] })
+	routes := peerfeed.Index(owned, listPrefix)
+	remaining := peerfeed.MaxCatalogBytes - 1
 	for i, item := range rows {
 		row, _ := item.(M)
 		if !gb(row, "enabled") || gs(row, "kind") != "list" {
 			continue
 		}
+		if key != "" && key != peerfeed.Key(gs(row, "name")) {
+			continue
+		}
+		if len(result) >= peerfeed.MaxLists {
+			return nil, peerfeed.Err
+		}
 		roots := routeSet(strList(row["entries"]))
-		l := peerfeed.NewList(gs(row, "name"), strList(merged[i].(M)["entries"]), addresses, owned, listPrefix)
+		l := routes.NewList(gs(row, "name"), strList(merged[i].(M)["entries"]), addresses)
 		// Never publish other readers' query history.
 		l.Domains = slices.DeleteFunc(l.Domains, func(host string) bool { return !roots[host] })
+		// Shared, wide prefixes can expand to thousands of narrower primary
+		// routes. Stop at the aggregate budget before retaining more lists.
+		encoded, err := json.Marshal(l)
+		remaining -= len(encoded) + 1
+		if err != nil || remaining < 0 {
+			return nil, peerfeed.Err
+		}
 		result = append(result, l)
 	}
-	return result
+	return result, nil
 }
 
 func (s *Service) listReply(ctx context.Context, realm string, remote net.Addr, q peerfeed.Request) (peerfeed.Reply, error) {
@@ -54,7 +73,10 @@ func (s *Service) listReply(ctx context.Context, realm string, remote net.Addr, 
 		return none, peerfeed.Err
 	}
 	scope := listScope(cfg, ids)
-	lists := s.listCatalog(snap, cfg, scope)
+	lists, e := s.listCatalog(snap, cfg, scope, q.Key)
+	if e != nil || ctx.Err() != nil {
+		return none, peerfeed.Err
+	}
 	reply, e := peerfeed.Respond(ctx, q, q.Target, lists, listPrefix, listDomain, func(ctx context.Context, d string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip4", d)
 	}, func(k, d string) {

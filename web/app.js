@@ -2511,15 +2511,38 @@ function bindBackups(){
   },uiText("Копия импортирована. Для применения выберите «Восстановить»."));
  };
 }
-async function loadBackups(){
+function backupRow(b){
+ const id=typeof b?.id==='string'&&/^[a-f0-9]{24}$/.test(b.id)?b.id:'';
+ const dateCell=`<td role="cell" class="backup-date">${E(date(Number(b?.created_at)))}</td>`;
+ if(!id||b.damaged||!b.settings||typeof b.settings!=='object'||Array.isArray(b.settings)){
+  return `<tr role="row">${dateCell}<td role="cell" class="backup-name"><span class="status-badge warn">${uiText("Не удалось прочитать копию настроек")}</span>${id?`<small>${E(id)}</small>`:''}</td><td role="cell">—</td></tr>`;
+ }
+ const name=typeof b.settings.hostname==='string'&&b.settings.hostname||uiText("Настройки клиента");
+ return `<tr role="row">${dateCell}<td role="cell" class="backup-name">${E(name)}</td>
+  <td role="cell" class="backup-actions"><div class="actions">
+   <a href="/api/backups/${id}" download>${uiText("Скачать")}</a>
+   <button class="text-link" data-restore="${id}">${uiText("Восстановить")}</button>
+   <button class="text-link" data-delete="${id}">${uiText("Удалить")}</button>
+  </div></td></tr>`;
+}
+async function loadBackups(pageNumber=1){
  const root=$('#backup-list');
  if(!root)return;
  const request=++backupsRequest;
  const current=()=>root.isConnected&&request===backupsRequest;
  try{
-  const list=await api('/api/backups');
+  const result=await api('/api/backups?page='+pageNumber);
   if(!current())return;
-  root.innerHTML=list.length?`<table class="table backup-table" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">${uiText("Создана")}</th><th role="columnheader" scope="col">${uiText("Копия настроек")}</th><th role="columnheader" scope="col">${uiText("Действия")}</th></tr></thead><tbody role="rowgroup">${list.map(b=>`<tr role="row"><td role="cell" class="backup-date">${E(date(b.created_at))}</td><td role="cell" class="backup-name">${E(b.settings.hostname||uiText("Настройки клиента"))}</td><td role="cell" class="backup-actions"><div class="actions"><a href="/api/backups/${E(b.id)}" download>${uiText("Скачать")}</a><button class="text-link" data-restore="${E(b.id)}">${uiText("Восстановить")}</button><button class="text-link" data-delete="${E(b.id)}">${uiText("Удалить")}</button></div></td></tr>`).join('')}</tbody></table>`:`<div class="empty">${uiText("Сохранённых копий пока нет.")}</div>`;$$('[data-restore]',root).forEach(b=>b.onclick=()=>plan('restore',{backup:b.dataset.restore}));
+  const list=Array.isArray(result)?result:result.items;
+  const {page=1,pages=1}=result;
+  const pager=pages>1?`<div class="form-actions">
+   ${page>1?`<button data-backup-page="${page-1}">${uiText("Назад")}</button>`:''}
+   <span role="status">${E(page)} / ${E(pages)}</span>
+   ${page<pages?`<button data-backup-page="${+page+1}">${uiText("Далее")}</button>`:''}
+  </div>`:'';
+  root.innerHTML=list.length?`<table class="table backup-table" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">${uiText("Создана")}</th><th role="columnheader" scope="col">${uiText("Копия настроек")}</th><th role="columnheader" scope="col">${uiText("Действия")}</th></tr></thead><tbody role="rowgroup">${list.map(backupRow).join('')}</tbody></table>${pager}`:`<div class="empty">${uiText("Сохранённых копий пока нет.")}</div>`;
+  $$('[data-backup-page]',root).forEach(b=>b.onclick=()=>loadBackups(Number(b.dataset.backupPage)));
+  $$('[data-restore]',root).forEach(b=>b.onclick=()=>plan('restore',{backup:b.dataset.restore}));
   $$('[data-delete]',root).forEach(b=>b.onclick=()=>{
    if(window.confirm(uiText("Удалить выбранную копию настроек?")))void changeBackups(()=>api('/api/backups/delete',{backup:b.dataset.delete}));
   });

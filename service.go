@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -366,7 +365,7 @@ func (s *Service) backupSettings() (M, error) {
 
 func (s *Service) importBackup(item M) (M, error) {
 	settings := gm(item, "settings")
-	if f, _ := item["schema"].(float64); f != 1 || settings == nil {
+	if f, _ := item["schema"].(float64); f != 1 || len(settings) == 0 {
 		return nil, E("Неверный формат копии")
 	}
 	snap, err := s.ts.snapshot(true)
@@ -382,40 +381,6 @@ func (s *Service) importBackup(item M) (M, error) {
 		return nil, E("Не удалось сохранить копию", 500)
 	}
 	return rec, nil
-}
-
-func (s *Service) backups() []M {
-	files, _ := filepath.Glob(filepath.Join(s.state, "backups", "*.json"))
-	type fm struct {
-		path string
-		mod  time.Time
-	}
-	var list []fm
-	for _, f := range files {
-		if !backupFileRE.MatchString(filepath.Base(f)) {
-			continue
-		}
-		if st, err := os.Stat(f); err == nil {
-			list = append(list, fm{f, st.ModTime()})
-		}
-	}
-	sort.SliceStable(list, func(i, j int) bool { return list[i].mod.After(list[j].mod) })
-	out := []M{}
-	for _, f := range list {
-		out = append(out, readJSON(f.path))
-	}
-	return out
-}
-
-func (s *Service) getBackup(id string) (M, error) {
-	if !backupIDRE.MatchString(id) {
-		return nil, E("Копия не найдена", 404)
-	}
-	m := readJSON(filepath.Join(s.state, "backups", id+".json"))
-	if f, _ := m["schema"].(float64); len(m) == 0 || f != 1 {
-		return nil, E("Копия не найдена", 404)
-	}
-	return m, nil
 }
 
 func (s *Service) deleteBackup(id string) error {

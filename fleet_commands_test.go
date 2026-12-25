@@ -136,16 +136,60 @@ func TestFleetPollNoReplay(t *testing.T) {
 		t.Fatal("cancelled result")
 	}
 }
+func TestFleetQueueCooldownReceipt(t *testing.T) {
+	s := NewService(t.TempDir())
+	snap := peerLANSnapshot("node9")
+	gm(snap, "self")["TailscaleIPs"] = []string{"100.65.0.17"}
+	now := time.Now().Unix()
+	last := fleetExecution{Command: fleetCommand{"panel", "3.4.5", randHex(12), now - 30}, Realm: lanPeerRealm(snap), Owner: "node9", Job: randHex(12), Started: now - 30}
+	if e := writeJSON(s.fleetExecutionPath(), last); e != nil {
+		t.Fatal(e)
+	}
+	c := fleetCommand{"panel", "999.99.1", randHex(12), now}
+	q := fleetRequest{Protocol: fleetProtocol, Source: "node9", Target: "self", Op: "install", Nonce: randHex(16), Install: &c}
+	status, delay := s.fleetReceive(snap, q)
+	if status != "waiting" || delay > 95 || delay < 90 || s.fleetLast() != last || len(s.jobs.list()) != 0 {
+		t.Fatal("cooldown", status, delay)
+	}
+	v := fleetReply{Protocol: fleetProtocol, ID: "self", Version: Version, Role: "update", Status: status, Nonce: q.Nonce, RetryAfter: delay}
+	if !v.valid(q) {
+		t.Fatal("cooldown not understood")
+	}
+	for _, n := range []int{-1, 0, 126} {
+		v.RetryAfter = n
+		if v.valid(q) {
+			t.Fatal("invalid cooldown", n)
+		}
+	}
+	v.RetryAfter = delay
+	v.Status = "done"
+	if v.valid(q) {
+		t.Fatal("cooldown accepted on completed job")
+	}
+	v.Status = "waiting"
+	q.Op = "install-status"
+	if v.valid(q) {
+		t.Fatal("poll suggested retry")
+	}
+	if status, _ := s.fleetReceive(snap, q); status != "denied" {
+		t.Fatal("missing receipt on poll", status)
+	}
+	q.Op = "install"
+	c.Transaction = last.Command.Transaction
+	if status, _ := s.fleetReceive(snap, q); status != "denied" {
+		t.Fatal("reused transaction", status)
+	}
+}
 
 func TestFleetUpdateReceiptIsolation(t *testing.T) {
 	s := NewService(t.TempDir())
 	snap := shareTestCLI(t, s)
 	c := fleetCommand{Kind: "panel", Version: "999.99.1", Transaction: randHex(12), Issued: time.Now().Add(-3 * time.Minute).Unix()}
-	if s.fleetSubmit(snap, "node9", c, false) != "denied" {
+	if status, _ := s.fleetSubmit(snap, "node9", c, false); status != "denied" {
 		t.Fatal("old command")
 	}
 	c.Issued = time.Now().Unix()
-	if s.fleetSubmit(snap, "node9", c, true) != "denied" {
+	if status, _ := s.fleetSubmit(snap, "node9", c, true); status != "denied" {
 		t.Fatal("status created installation")
 	}
 	v := fleetExecution{Command: c, Owner: "node9", Realm: lanPeerRealm(snap), Started: c.Issued, Job: randHex(12)}
@@ -157,10 +201,10 @@ func TestFleetUpdateReceiptIsolation(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, poll := range []bool{true, false} {
-		if s.fleetSubmit(snap, "node9", c, poll) != "rolled_back" {
+		if status, _ := s.fleetSubmit(snap, "node9", c, poll); status != "rolled_back" {
 			t.Fatal("receipt mismatch")
 		}
-		if s.fleetSubmit(snap, "other", c, poll) != "denied" {
+		if status, _ := s.fleetSubmit(snap, "other", c, poll); status != "denied" {
 			t.Fatal("wrong controller")
 		}
 	}

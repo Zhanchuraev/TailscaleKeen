@@ -93,6 +93,116 @@ func TestFleetQueueDurableClaim(t *testing.T) {
 		t.Fatal("missing next slot")
 	}
 }
+func TestFleetScheduleRetainedWhilePaused(t *testing.T) {
+	for _, scheduled := range []bool{false, true} {
+		s, b, when := fleetQueueFixture(t)
+		original, revision := b.Schedule, b.revision()
+		if scheduled {
+			b.claim("", "", nil, when)
+		} else {
+			b.claim("client", "3.4.5", []string{"other"}, when)
+		}
+		s.fleet.queue.active = b.Realm
+		s.driveFleet(t.Context(), b, func(string, string) (string, error) { return "", E(fleetOffline, 409) }, func(context.Context, string, string, string, string) string {
+			if scheduled {
+				t.Fatal("attempt after failed release lookup")
+			}
+			return "interrupted"
+		})
+		next := NewService(s.state)
+		paused, e := next.readFleetJournal(b.Realm)
+		if e != nil || !paused.Paused || paused.Schedule.Enabled || paused.revision() == revision ||
+			next.fleetDue(when.AddDate(0, 0, 1)) || paused.claim("", "", nil, when.AddDate(0, 0, 1)) {
+			t.Fatal("automatic retry or invalid schedule", e)
+		}
+		resume := paused.Schedule
+		resume.Enabled = true
+		if !slices.Equal(resume.IDs, original.IDs) || !slices.Equal(resume.Days, original.Days) || resume.Kind != original.Kind || resume.Time != original.Time {
+			t.Fatal("lost schedule", resume)
+		}
+		if next.fleetSetSchedule(b.Realm, revision, resume) == nil {
+			t.Fatal("accepted obsolete revision")
+		}
+		if e := next.fleetSetSchedule(b.Realm, paused.revision(), resume); e != nil {
+			t.Fatal(e)
+		}
+		if next.fleetSetSchedule(b.Realm, paused.revision(), resume) == nil {
+			t.Fatal("replayed resume")
+		}
+		resumed, e := next.readFleetJournal(b.Realm)
+		if e != nil || resumed.Paused || !resumed.Schedule.Enabled || resumed.running() || len(resumed.History) != 1 || !next.fleetDue(when.AddDate(0, 0, 1)) {
+			t.Fatal("resume did not restore timer", e)
+		}
+	}
+}
+func TestFleetScheduleLegacyPauseAndMalformedPlan(t *testing.T) {
+	_, b, _ := fleetQueueFixture(t)
+	b.Paused = true
+	if b.valid(b.Realm) {
+		t.Fatal("armed paused plan")
+	}
+	b.Schedule.Enabled = false
+	b.Schedule.Days = []int{9}
+	if b.valid(b.Realm) {
+		t.Fatal("malformed paused plan")
+	}
+	b.Schedule = emptyFleetSchedule()
+	if !b.valid(b.Realm) {
+		t.Fatal("unreadable legacy paused plan")
+	}
+}
+func TestFleetQueueWaitWindow(t *testing.T) {
+	s, b, _ := fleetQueueFixture(t)
+	q := &s.fleet.queue
+	q.active = b.Realm
+	q.waitID = "a"
+	q.until = time.Now().Add(60 * time.Second)
+	v, e := s.fleetQueueView(b.Realm)
+	if e != nil || v["waiting_id"] != "a" || v["retry_after"].(int) < 55 || v["retry_after"].(int) > 60 {
+		t.Fatal("missing wait", e)
+	}
+	other, e := s.fleetQueueView(strings.Repeat("a", 64))
+	if e != nil || other["waiting_id"] != nil || other["retry_after"] != nil {
+		t.Fatal("wait leaked across profiles")
+	}
+	q.until = time.Now().Add(-time.Second)
+	v, e = s.fleetQueueView(b.Realm)
+	if e != nil || v["waiting_id"] != nil || v["retry_after"] != nil {
+		t.Fatal("expired wait")
+	}
+	for _, tc := range []struct {
+		first        string
+		seconds      int
+		second, want string
+		calls        int
+	}{
+		{"waiting", 1, "done", "done", 2},
+		{"waiting", 1, "waiting", "busy", 2},
+		{"waiting", 126, "", "failed", 1},
+		{"waiting", 0, "", "failed", 1},
+		{"denied", 0, "", "denied", 1},
+		{"offline", 0, "", "offline", 1},
+		{"interrupted", 0, "", "interrupted", 1},
+		{"busy", 0, "", "busy", 1},
+	} {
+		calls := 0
+		got := q.dispatch(t.Context(), "a", time.Millisecond, func() (string, int) {
+			calls++
+			if calls == 1 {
+				return tc.first, tc.seconds
+			}
+			return tc.second, 0
+		})
+		if got != tc.want || calls != tc.calls {
+			t.Fatal(tc, got, calls)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	got := q.dispatch(ctx, "a", time.Second, func() (string, int) { cancel(); return "waiting", 125 })
+	if got != "interrupted" || q.waitID != "" || !q.until.IsZero() {
+		t.Fatal("cancelled wait")
+	}
+}
 func TestFleetQueueSequential(t *testing.T) {
 	s, b, when := fleetQueueFixture(t)
 	if !b.claim("client", "1.2.3", b.Schedule.IDs, when) {

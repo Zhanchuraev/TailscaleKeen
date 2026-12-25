@@ -87,6 +87,41 @@ func TestRouterRebootRequiresConfirmedPlan(t *testing.T) {
 		t.Fatal("unexpected commands", *calls)
 	}
 }
+func TestFleetQueueExcludesPendingRouterReboot(t *testing.T) {
+	s, b, when := fleetQueueFixture(t)
+	s.reboot = &routerReboot{ports: &Ports{}, available: func() bool { return true }}
+	s.fleet.queue.active = b.Realm
+	if e := s.checkReboot("router_reboot", true); e == nil || errMsg(e) != fleetQueueBusy || !s.reboot.ports.rebootUntil.IsZero() {
+		t.Fatal("reboot during queue", e)
+	}
+	s.fleet.queue.active = ""
+	if e := s.checkReboot("router_reboot", true); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.startFleetRun(b.Realm, "", "", nil, when); e == nil || errMsg(e) != rebootWait {
+		t.Fatal("timer", e)
+	}
+	if e := s.fleetStartQueue(b.Realm, "panel", "3.4.5", []string{"a"}); e == nil || errMsg(e) != rebootWait {
+		t.Fatal("manual", e)
+	}
+	snap := peerLANSnapshot("node9")
+	gm(snap, "self")["TailscaleIPs"] = []string{"100.65.0.17"}
+	c := fleetCommand{"panel", "999.99.1", randHex(12), time.Now().Unix()}
+	if status, _ := s.fleetSubmit(snap, "node9", c, false); status != "busy" || fileExists(s.fleetExecutionPath()) || len(s.jobs.list()) != 0 {
+		t.Fatal("received an install during pending reboot", status)
+	}
+	if _, e := s.fleetInstall("panel", c.Version, c.Transaction, b.Realm, "node9"); e == nil || errMsg(e) != rebootWait {
+		t.Fatal("worker", e)
+	}
+	f, e := s.readFleetJournal(b.Realm)
+	if e != nil || len(f.History) != 0 || !f.Schedule.Enabled {
+		t.Fatal("reboot consumed a slot", e)
+	}
+	s.reboot.ports.rebootUntil = time.Now().Add(-time.Second)
+	if e := s.checkReboot("fleet-run", false); e != nil {
+		t.Fatal("expired reboot lock", e)
+	}
+}
 
 func TestRouterRebootRechecksBeforeDispatch(t *testing.T) {
 	for _, state := range []string{"missing-ndmc", "port", "update", "awg", "busy"} {

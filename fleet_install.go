@@ -34,6 +34,9 @@ func fleetRolledBack(err error) bool {
 // The job owns the operation lock and the current profile. Never accept an
 // asset path, executable, destination URL or extra client flags from a peer.
 func (s *Service) fleetInstall(kind, version, transaction, realm, controllerID string) (M, error) {
+	if e := s.checkReboot("fleet-run", false); e != nil {
+		return nil, e
+	}
 	if (kind != "panel" && kind != "client") || !releaseVersionRE.MatchString(version) || !jobIDRE.MatchString(transaction) ||
 		!serviceScopeRE.MatchString(realm) || !lanPeerID.MatchString(controllerID) || s.state != liveState || s.ts.bin != "/opt/bin/tailscale" ||
 		s.updateActive() || s.awgPending() {

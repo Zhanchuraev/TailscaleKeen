@@ -65,6 +65,25 @@ test('Native Taildrive requires a separate confirmation and keeps other shares r
  assert.deepEqual(plans,[{action:'taildrive',params:{operation:'add',revision:'native1',name:'gallery',volume,path:'Media',confirm:true}}]);
  assert.deepEqual(applied,[]);
 });
+for(const lang of ['ru','en'])test('Orphaned Taildrive reservation can only be cleared through a review · '+lang,async t=>{
+ const pending={name:'photos',path:'Docs/<img src=u>'+('a'.repeat(140)),mark:'b'.repeat(64)};
+ const {page,plans,applied}=await panel(t,lang,{native:{ready:true,revision:'native1',shares:[],pending:[pending]}});
+ await page.getByRole('heading',{name:lang==='ru'?'Требуется сверка':'Review required'}).waitFor();
+ assert.equal(await page.locator('.drive-native img, [data-drive=native-remove]').count(),0);
+ for(const width of [320,390,1024,1440]){
+  await page.setViewportSize({width,height:800});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ }
+ await page.click('[data-drive=native-reconcile]');
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans,[{action:'taildrive',params:{operation:'reconcile',revision:'native1',name:'photos',mark:pending.mark}}]);
+ await page.click('#confirm [value=cancel]');
+ assert.deepEqual(applied,[]);
+ await page.click('[data-drive=native-reconcile]');
+ await page.click('#confirm-apply');
+ await page.waitForSelector('#confirm[open]',{state:'hidden'});
+ assert.deepEqual(applied,[{plan_id:'review'}]);
+});
 test('WebDAV removal and disable refer to the current revision and preserve files',async t=>{
  const rule={id:'r1',kind:'webdav',name:'Photos',port:18091,volume,path:'Media',peers:['p1','p2'],writers:['p2'],enabled:true};
  const {page,plans,applied}=await panel(t,'en',{rules:[{rule,active:true}]});

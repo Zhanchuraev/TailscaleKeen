@@ -591,7 +591,16 @@ func (a *App) doGet(r *http.Request) reply {
 		}
 		data, err = svc.logs(kind)
 	case path == "/api/backups":
-		data = svc.backups()
+		if query.Has("page") {
+			n, e := strconv.Atoi(query.Get("page"))
+			if e != nil || n < 1 {
+				err = E("Неверная страница архива")
+			} else {
+				data = svc.backupPage(n)
+			}
+		} else {
+			data = svc.backups()
+		}
 	case strings.HasPrefix(path, "/api/backups/"):
 		id := path[strings.LastIndex(path, "/")+1:]
 		var b M

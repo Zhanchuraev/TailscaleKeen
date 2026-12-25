@@ -6,9 +6,11 @@ const fileQueue=(()=>{
  const t=(ru,en)=>panelLanguage==='en'?en:ru;
  const busy=job=>job.status==='waiting'||job.status==='active';
  const owns=job=>jobs.includes(job);
- const retryable=job=>job.status==='error'||job.status==='cancelled';
+ const retryable=job=>job.status==='error'||job.status==='cancelled'||job.status==='paused';
+ const profileUnknown=()=>t('Не удалось проверить профиль Tailscale. Обновите список.','Could not verify the Tailscale profile. Refresh the list.');
+ const profileChanged=()=>t('Профиль Tailscale изменился. Выберите получателя и файлы заново.','The Tailscale profile changed. Select the recipient and files again.');
  let tab='taildrop',revision=null,target='',selection=[],tracked=null,jobs=[],sequence=0;
- let refreshForm,disposePicker,ready=false;
+ let refreshForm,disposePicker,ready=false,scopeEpoch=0;
 
  function view(){
   return intro(uiText("Файлы"),t('Передавайте файлы между устройствами или откройте доступ к папкам роутера.','Send files between devices or share folders on the router.'))+
@@ -43,11 +45,19 @@ const fileQueue=(()=>{
   if(pane){pane.hidden=true;pane.replaceChildren()}
  }
  function clearJobs(){
+  scopeEpoch++;
   const old=jobs;
   jobs=[];selection=[];tracked=null;target='';revision=null;ready=false;
   window.removeEventListener('beforeunload',leave);
   for(const job of old)job.xhr?.abort();
   closePicker();
+ }
+ // Keep in-flight requests bound to their original profile. Only the server
+ // can report the outcome. Queued work needs explicit consent after a gap.
+ function pauseJobs(){
+  scopeEpoch++;
+  ready=false;
+  for(const job of jobs)if(job.status==='waiting')job.status='paused';
  }
  function reset(){
   refreshForm=null;
@@ -89,6 +99,7 @@ const fileQueue=(()=>{
     <h2 id="drop-queue-title">${t('Очередь передач','Transfer queue')} <span class="pill" id="drop-total"></span></h2>
     <button type="button" id="drop-clean">${t('Убрать завершённые','Clear completed')}</button>
    </div>
+   <p id="drop-pause" class="note warn" role="status" hidden></p>
    <div id="drop-jobs" role="list"></div>
    <div id="drop-summary" class="muted small" role="status"></div>
   </section>`;
@@ -121,7 +132,10 @@ const fileQueue=(()=>{
   const list=$('#drop-jobs');
   const active=list.contains(document.activeElement)?document.activeElement:null;
   const focused=active?.closest('[data-drop-job]');
-  const labels={waiting:t('В очереди','Queued'),done:t('Готово','Completed'),error:t('Ошибка','Failed'),cancelled:t('Отменено','Cancelled')};
+  const notice=$('#drop-pause');
+  notice.hidden=!jobs.some(job=>job.status==='paused');
+  if(!notice.hidden)notice.textContent=ready?t('Профиль подтверждён. Продолжите нужные передачи по одной.','Profile verified. Resume the transfers you want individually.'):t('Очередь на паузе. Обновите входящие для проверки профиля.','Queue paused. Refresh the inbox to verify the profile.');
+  const labels={waiting:t('В очереди','Queued'),paused:t('На паузе','Paused'),done:t('Готово','Completed'),error:t('Ошибка','Failed'),cancelled:t('Отменено','Cancelled')};
   const rows=new Map([...list.children].map(row=>[Number(row.dataset.dropJob),row]));
   for(const j of jobs){
    let row=rows.get(j.id);
@@ -146,7 +160,7 @@ const fileQueue=(()=>{
     <div>${j.status==='active'?`<progress max="100" aria-label="${uiText("Ход передачи")} · ${E(j.name)}"></progress><small data-progress></small>`:
       `<span>${labels[j.status]}</span>${showError?`<small>${E(j.error)}</small>`:''}`}</div>
     <div class="actions" role="group" aria-label="${E(j.name)} · ${E(j.label)}">${busy(j)?`<button type="button" data-cancel>${uiText("Отменить передачу")}</button>`:
-      `${retryable(j)?`<button type="button" data-retry ${ready?'':'disabled'}>${t('Повторить','Retry')}</button>`:''}
+      `${retryable(j)?`<button type="button" data-retry ${ready?'':'disabled'}>${j.status==='paused'?t('Продолжить','Resume'):t('Повторить','Retry')}</button>`:''}
        <button type="button" data-remove>${t('Убрать','Remove')}</button>`}</div>`;
    if(j.status==='active')paintProgress(j);
   }
@@ -167,14 +181,14 @@ const fileQueue=(()=>{
  function pump(){
   const running=jobs.filter(j=>j.status==='active');
   for(const j of jobs){
-   if(running.length>=2)break;
+   if(!ready||running.length>=2)break;
    if(j.status!=='waiting'||j.revision!==revision||!session.authenticated)continue;
    if(j.save&&running.some(other=>other.save))continue;
    if(running.some(other=>other.target===j.target&&other.name.toLowerCase()===j.name.toLowerCase()))continue;
    running.push(j);
    transmit(j);
   }
-  if(jobs.some(busy))window.addEventListener('beforeunload',leave);
+  if(jobs.some(job=>busy(job)||job.status==='paused'))window.addEventListener('beforeunload',leave);
   else window.removeEventListener('beforeunload',leave);
   paint();
  }
@@ -205,11 +219,22 @@ const fileQueue=(()=>{
     return;
    }
    const error=xhr.response?.error;
-   if(xhr.status===409&&error==='Профиль Tailscale изменился. Обновите список файлов и заново выберите получателя.'){
+   if(xhr.status===409&&xhr.response?.scope==='changed'){
     clearJobs();
     $('#drop-refresh')?.click();
     paint();
-    report(panelMessage(error),true);
+    report(profileChanged(),true);
+    return;
+   }
+   // Older panels also returned 409 for a failed profile lookup. Require a
+   // fresh listing to distinguish that from an actual change of account.
+   const legacyMismatch=xhr.status===409&&error==='Профиль Tailscale изменился. Обновите список файлов и заново выберите получателя.';
+   if(xhr.response?.scope==='unavailable'||legacyMismatch){
+    pauseJobs();
+    job.xhr=null;
+    job.status='paused';
+    pump();
+    if(legacyMismatch)$('#drop-refresh')?.click();
     return;
    }
    finish(xhr.status===200&&xhr.response?.ok===true?'':panelMessage(error)||failure);
@@ -302,6 +327,7 @@ const fileQueue=(()=>{
    list.append(row);
   }
   async function load(){
+   const epoch=scopeEpoch;
    ready=false;
    closePicker();
    refresh.disabled=true;
@@ -311,11 +337,13 @@ const fileQueue=(()=>{
    try{
     const info=await api('/api/taildrop');
     if(!form.isConnected)return;
+    if(epoch!==scopeEpoch){list.textContent=profileUnknown();return}
     const legacy=info.revision===undefined&&/^v?1\.([0-9]|[12][0-9]|3[0-3])\./.test(session.version);
     const next=legacy?'':info.revision;
+    if(!legacy&&(typeof next!=='string'||!/^[a-f0-9]{64}$/.test(next)))throw Error(profileUnknown());
     if(revision!==null&&revision!==next){
      clearJobs();
-     report(t('Профиль Tailscale изменился. Выберите получателя и файлы заново.','The Tailscale profile changed. Select the recipient and files again.'),true);
+     report(profileChanged(),true);
     }
     const targets=info.targets||[],files=info.files||[];
     limit=info.limit||2**31;
@@ -324,7 +352,6 @@ const fileQueue=(()=>{
     if(!targets.some(p=>String(p.id)===target))target='';
     select.value=target;
     note.textContent=info.targets_error?uiText("Не удалось обновить список получателей."):targets.length?uiText("В списке только ваши устройства в сети с поддержкой Taildrop."):uiText("Нет доступных получателей. Подключите второе устройство к Tailscale.");
-    if(!legacy&&!next)throw Error(t('Не удалось проверить профиль Tailscale. Обновите список.','Could not verify the Tailscale profile. Refresh the list.'));
     revision=next;ready=true;
     dir.hidden=!info.path;
     $('code',dir).textContent=info.path||'';
@@ -338,7 +365,10 @@ const fileQueue=(()=>{
      report(uiText("Файл изменился или отсутствует. Обновите входящие."),true);
     }
    }catch(e){
-    if(form.isConnected)list.textContent=e.message;
+    if(form.isConnected){
+     if(epoch===scopeEpoch)pauseJobs();
+     list.textContent=e.message||profileUnknown();
+    }
    }finally{
     if(form.isConnected){refresh.disabled=false;pump()}
    }

@@ -90,6 +90,9 @@ func accessRev(snap M, ids []string) string {
 }
 func (s *Service) accessView(snap, view M) {
 	ids := s.listReaders(snap)
+	view["reader_page_size"] = peerfeed.PageSize
+	view["reader_list_limit"] = peerfeed.MaxLists
+	view["reader_byte_limit"] = peerfeed.MaxCatalogBytes
 	view["readers"] = ids
 	view["reader_revision"] = accessRev(snap, ids)
 	view["list_realm"] = lanPeerRealm(snap)

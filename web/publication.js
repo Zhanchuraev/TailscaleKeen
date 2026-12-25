@@ -281,6 +281,9 @@ const publicationPanel=(()=>{
     });
   };
  }
+ function widePublic(prefix){
+  return typeof prefix==='string'&&/^[\d.]+\/(1[4-9]|2[0-3])$/.test(prefix)&&!!entry(prefix);
+ }
  function sourceMenus(form,available,chosen){
   function activate(el){
    const id=available[Number(el.dataset.named)],box=$('[data-choices]',el);
@@ -291,14 +294,31 @@ const publicationPanel=(()=>{
     all.checked=!chosen.has(id);
     box.hidden=all.checked;
     refresh.hidden=all.checked;
+    $('[data-skipped]',el).hidden=all.checked;
+    $('[data-wide]',el).hidden=!all.checked;
     if(all.checked)return;
-    const missing=keys.filter(k=>!rows.some(x=>x.key===k));
-    box.innerHTML=rows.map((x,i)=>`<div><label><input type="checkbox" value="${E(x.key)}" ${keys.includes(x.key)?'checked':''}>
-     <span>${E(x.name)}<small>${E(x.key.slice(0,6))} · ${tr('Домены')} · ${x.domains.length} · IPv4 · ${x.routes.length}</small></span></label>
-     <details><summary>${tr('Домены и сети')}</summary><div class="pub-addresses">${[...x.domains,...x.routes].map(E).join('<br>')}</div></details></div>`).join('')+
-     missing.map(k=>`<label><input type="checkbox" checked value="${E(k)}">${tr('Сохранённый список')} · ${E(k.slice(0,6))}</label>`).join('')+
-     `<p role="status" class="muted small">${E(loading?tr('Загрузка…'):error||(!rows.length?tr('Нет доступных списков') : ''))}</p>`;
-    $$('input',box).forEach(item=>item.onchange=()=>chosen.set(id,$$('input:checked',box).map(c=>c.value).sort()));
+    const indexed=new Map(rows.map(x=>[x.key,x]));
+    const selected=new Set(keys);
+    for(const key of keys)if(!indexed.has(key))indexed.set(key,null);
+    const names=new Map([...indexed].map(([key,x])=>[key,x?.name||tr('Сохранённый список')]));
+    const skipped=new Set();
+    for(const x of rows)for(const prefix of x.routes)if(widePublic(prefix))skipped.add(prefix);
+    const note=$('[data-skipped]',el);
+    note.hidden=!skipped.size;
+    note.textContent=tr('Сетей /14–/23 в каталоге')+' · '+skipped.size;
+    box.innerHTML=`<div data-list-pages></div><p role="status" class="muted small">${E(loading?tr('Загрузка…'):error||(!rows.length?tr('Нет доступных списков') : ''))}</p>`;
+    routePages($('[data-list-pages]',box),[...indexed.keys()],(out,pageKeys)=>{
+     out.innerHTML=pageKeys.map(key=>{
+      const x=indexed.get(key);
+      return `<div><label><input type="checkbox" value="${E(key)}" ${selected.has(key)?'checked':''}>
+       <span>${E(names.get(key))}<small>${E(key.slice(0,6))}${x?' · '+tr('Домены')+' · '+x.domains.length+' · IPv4 · '+x.routes.length:''}</small></span></label>
+       ${x?`<details><summary>${tr('Домены и сети')}</summary><div class="pub-addresses">${[...x.domains,...x.routes].map(E).join('<br>')}</div></details>`:''}</div>`;
+     }).join('');
+     $$('input[type=checkbox]',out).forEach(item=>item.onchange=()=>{
+      if(item.checked)selected.add(item.value);else selected.delete(item.value);
+      chosen.set(id,[...selected].sort());
+     });
+    },names);
    }
    async function load(){
     if(loading||all.checked)return;
@@ -373,6 +393,7 @@ const publicationPanel=(()=>{
   root.innerHTML=`<form id="public-routes-form">
    <section role="tabpanel" id="panel-dns" aria-labelledby="pub-dns"></section>
    <p class="pub-count muted small" role="status"></p>
+   <p id="pub-share-size" class="muted small" role="status" hidden></p>
    ${warnings.length?`<div class="note warn">${warnings.join(' ')}</div>`:''}
    <div class="form-actions"><button type="submit" class="primary">${tr('Проверить и применить')}</button>
    <button type="button" class="text-link" id="pub-reset">${tr('Отменить изменения')}</button></div>
@@ -464,6 +485,14 @@ const publicationPanel=(()=>{
    $('#pub-reset').hidden=!changed();
    $('[type=submit]',form).disabled=!changed()&&!state.drift&&!state.degraded&&!state.pending;
    const section=$('#panel-dns',form);
+   const count=list.filter(r=>r.kind==='list'&&r.enabled).length;
+   const limit=state.reader_list_limit,legacy=state.reader_page_size;
+   const notice=count>limit?tr('Слишком много списков для обмена. Приём каталога будет недоступен.'):
+    count>legacy?tr('Для получения такого каталога нужна панель 1.36.2 или новее. Старые клиенты не смогут загрузить списки.'):'';
+   const share=$('#pub-share-size',form);
+   share.hidden=!limit;
+   if(limit)share.textContent=tr('Активных списков для обмена')+' · '+count+' / '+limit+' · '+tr('Размер ответа до')+' '+Math.floor(state.reader_byte_limit/1024)+' '+tr('КиБ')+(notice?' · '+notice:'');
+   share.classList.toggle('warn',!!notice);
    let rules='';
    const rows=list.map((r,i)=>{
     const title=E(titleOf(r)),policy=policyOf(r);
@@ -566,6 +595,7 @@ const publicationPanel=(()=>{
      <option value="all">${tr('Все из списка')}</option>
      <option value="except">${tr('Все из списка, кроме выбранных')}</option>
     </select></label>
+    <p id="pub-static-group" class="muted small" hidden>${tr('Только устройства из текущего списка. Новые устройства автоматически не добавляются.')}</p>
     <div class="pub-options" id="pub-clients">${devices.map((row,i)=>
      `<label><input type="checkbox" name="client" value="${i}" ${single===row?'checked':''}><span>${E(row.split(' ')[0])}<small>${E(row.split(' ')[1])}</small></span></label>`).join('')}</div>
     <label>${tr('Принимать внешние маршруты')}<select name="source">
@@ -574,10 +604,16 @@ const publicationPanel=(()=>{
      <option value="off">${tr('Не принимать')}</option>
      <option value="follow">${tr('Как в режиме доступа')}</option>
     </select></label>
+    <div id="pub-limits" hidden>
+     <p class="muted small">${tr('Без выбора списков принимаются внешние сети /24–/32. В выбранных списках доступны /14–/32.')}</p>
+     <p class="muted small" role="status" id="pub-budget"></p>
+    </div>
     <div class="pub-options" id="pub-sources">${available.map((id,i)=>`<div><label>
       <input type="checkbox" name="peer" value="${E(id)}" ${ids.includes(id)?'checked':''}>
       <span>${E(name(id))}<small>${E(address(peers.get(id)))}${peers.get(id)?.Online?'':' · '+tr('Не в сети')}</small></span></label>
       ${data.list_realm?`<div class="pub-named" data-named="${i}" hidden><label><input type="checkbox" name="allRoutes" checked>${tr('Все маршруты источника')}</label>
+      <small data-wide>${tr('Сетей /14–/23, пропущенных без выбора списков')} · ${new Set((peers.get(id)?.PrimaryRoutes||[]).filter(widePublic)).size}</small>
+      <small data-skipped hidden></small>
       <div data-choices hidden></div><button type="button" class="text-link">${tr('Обновить списки')}</button></div>`:''}</div>`).join('')||tr('Нет доступных устройств')}</div>
     <div id="pub-extra-dns" hidden>
     <label><input type="checkbox" name="listDNS" ${dns.has(single)?'checked':''}> ${tr('Отвечать на DNS-запросы для выбранных списков')}</label>
@@ -589,7 +625,10 @@ const publicationPanel=(()=>{
     const picked=$$('[name=peer]:checked',form).map(c=>c.value).sort();
     if(mode==='peers'&&(!picked.length||picked.length>64))return 'Выберите от 1 до 64 источников.';
     const restricted=mode==='peers'?picked.filter(id=>chosen.has(id)):[];
-    if(restricted.length>8||restricted.some(id=>!chosen.get(id).length))return 'Отметьте хотя бы один список для каждого выбранного источника.';
+    const used=budget();
+    if(used.sources>8)return 'Можно выбрать списки не более чем у 8 источников для всех устройств вместе.';
+    if(used.keys>2048)return 'Сократите выбор до 2048 назначений списков с учётом всех устройств.';
+    if(restricted.some(id=>!chosen.get(id).length))return 'Отметьте хотя бы один список для каждого выбранного источника.';
     const next=Object.fromEntries(restricted.map(id=>[id,chosen.get(id)]));
     for(const row of clients){
      if(restricted.length)filters.set(row,next);else filters.delete(row);
@@ -607,7 +646,24 @@ const publicationPanel=(()=>{
     const choices=new Set($$('[name=client]:checked',f).map(c=>devices[c.value]));
     return devices.filter(row=>scope.value==='all'||choices.has(row)===(scope.value==='selected'));
    }
+   function budget(){
+    const affected=new Set(targets()),ids=new Set();
+    let keys=0;
+    for(const [client,byPeer] of filters)if(!affected.has(client)){
+     for(const [id,list] of Object.entries(byPeer)){ids.add(id);keys+=list.length}
+    }
+    if(mode.value==='peers'&&affected.size)for(const item of $$('[name=peer]:checked',f)){
+     const selected=chosen.get(item.value);
+     if(selected){ids.add(item.value);keys+=selected.length*affected.size}
+    }
+    return {sources:ids.size,keys};
+   }
    function update(){
+    $('#pub-static-group',f).hidden=scope.value==='selected';
+    $('#pub-limits',f).hidden=mode.value!=='peers'||!data.list_realm;
+    const used=budget(),line=$('#pub-budget',f);
+    line.textContent=tr('Источники с выбором списков во всей конфигурации')+' · '+used.sources+' / 8 · '+tr('Назначений списков')+' · '+used.keys+' / 2048';
+    line.classList.toggle('warn',used.sources>8||used.keys>2048);
     $('#pub-clients').hidden=scope.value==='all';
     $('#pub-sources').hidden=mode.value!=='peers';
     $$('[data-named]',f).forEach(el=>{el.hidden=!$('[name=peer]',el.parentElement).checked});

@@ -17,6 +17,7 @@ Object.assign(enMessages,{
  'Состояние Taildrive изменилось. Обновите список папок.':'Taildrive changed. Refresh shared folders.',
  'Не удалось подтвердить изменение. Проверьте общие папки в Taildrive перед повтором.':'Could not verify the change. Check Taildrive shares before retrying.',
  'Доступ определяют правила сервера, включая ранее выданные права на запись и удаление. Откроется вся папка с вложенными файлами.':'Server policy applies, including previous grants to write and delete files. The entire folder and its contents will be shared.',
+ 'Клиент не публикует эту папку. Панель снимет только свою отметку о публикации. Файлы и права доступа не изменятся.':'The client is not sharing this folder. The panel will clear its local reservation only. Files and access permissions will stay unchanged.',
  'Доступ через Taildrive будет закрыт. Файлы останутся на накопителе.':'Taildrive access will be removed. Files will stay on the drive.'
 });
 
@@ -38,7 +39,12 @@ const taildrive=(()=>{
   }
   return `<section><h2>Taildrive</h2><p>${info} <a href="https://tailscale.com/docs/features/taildrive" target="_blank" rel="noopener noreferrer">${t('Инструкция','Setup guide')}</a></p>
   ${native.ready?`<div class="actions">${btn('native-add',t('Добавить в Taildrive','Add to Taildrive'))}</div>`:''}
-  <div id="drive-native-edit"></div>${(native.shares||[]).map((item,i)=>`<div class="drive-native"><strong>${E(item.name)}</strong>
+  <div id="drive-native-edit"></div>
+  ${native.pending?.length?`<h3>${t('Требуется сверка','Review required')}</h3>
+   <p>${t('Проверьте папку на исходном USB-накопителе. Если клиент её не публикует, можно снять отметку в панели и повторить настройку.','Check the folder on the original USB drive. If the client is not sharing it, you can clear the reservation and set it up again.')}</p>
+   ${native.pending.map((item,i)=>`<div class="drive-native"><div><strong>${E(item.name)}</strong> · <bdi>${E(item.path)}</bdi></div>
+    ${btn('native-reconcile',t('Сверить','Review'),i)}</div>`).join('')}`:''}
+  ${(native.shares||[]).map((item,i)=>`<div class="drive-native"><strong>${E(item.name)}</strong>
    ${item.owned?btn('native-remove',t('Закрыть доступ','Stop sharing'),i):`<span>${t('Настроено вне панели','Managed externally')}</span>`}</div>`).join('')}</section>`;
  }
  function webdav(s){
@@ -125,6 +131,10 @@ const taildrive=(()=>{
     if(op==='reload'){parent.innerHTML=render();return void bind(parent)}
     if(op==='new'||op==='edit'||op==='native-add')return edit(root,s,op==='edit'?r:null,op==='native-add',close);
     if(op==='native-remove')return void plan('taildrive',{operation:'remove',revision:s.native.revision,name:s.native.shares[i].name});
+    if(op==='native-reconcile'){
+     const {name,mark}=s.native.pending[i];
+     return void plan('taildrive',{operation:'reconcile',revision:s.native.revision,name,mark});
+    }
     if(r)void plan('service-share',{operation:op==='toggle'?(r.enabled?'disable':'enable'):op,id:r.id,revision:s.revision});
    };
   }catch(e){

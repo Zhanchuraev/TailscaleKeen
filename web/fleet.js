@@ -201,7 +201,8 @@ const fleetPanel=(()=>{
  const updateStatuses={
   queued:t('В очереди','Queued'),running:t('Обновление','Updating'),done:t('Готово','Completed'),
   current:t('Уже актуально','Up to date'),failed:t('Ошибка','Failed'),rolled_back:t('Предыдущая версия восстановлена','Rolled back'),
-  denied:t('Нет доступа','Access denied'),offline:t('Не в сети','Offline'),skipped:t('Пропущено','Skipped'),interrupted:t('Прервано','Interrupted')
+  denied:t('Нет доступа','Access denied'),offline:t('Не в сети','Offline'),skipped:t('Пропущено','Skipped'),interrupted:t('Прервано','Interrupted'),
+  busy:t('Роутер занят','Router busy')
  };
  function statusBadge(status){
   const theme=['done','current'].includes(status)?'good':['failed','denied','interrupted'].includes(status)?'bad':'warn';
@@ -211,12 +212,14 @@ const fleetPanel=(()=>{
   const root=$('[data-fleet-history]',state.body);
   const names=new Map(peerList(state.s).map(row=>[row.id,label(row)]));
   const expanded=new Map($$('details',root).map(d=>[d.dataset.run,d.open]));
+  const badge=(item,i)=>i===0&&queue.busy&&item.status==='running'&&queue.waiting_id===item.id&&Number.isInteger(queue.retry_after)&&queue.retry_after>0?
+   `<span class="status-badge warn" data-fleet-wait>${t('Ожидание','Waiting')} · ${queue.retry_after} ${t('с','s')}</span>`:statusBadge(item.status);
   const rows=queue.history.map((run,i)=>{
    const when=new Date(run.started*1000).toLocaleString(panelLocale,{dateStyle:'short',timeStyle:'short'});
    const trigger=run.scheduled?t('По расписанию','Scheduled'):t('Вручную','Manual');
    const open=expanded.get(String(run.started))??i===0;
    return `<details data-run="${E(run.started)}" ${open?'open':''}><summary>${statusBadge(run.status)} ${E(product(run.kind))} ${E(run.version)} · ${E(when)} · ${trigger}</summary>
-    <ul>${run.items.map(item=>`<li><span>${E(names.get(item.id)||item.id)}</span>${statusBadge(item.status)}</li>`).join('')}</ul></details>`;
+    <ul>${run.items.map(item=>`<li><span>${E(names.get(item.id)||item.id)}</span>${badge(item,i)}</li>`).join('')}</ul></details>`;
   });
   root.innerHTML=`<h3>${t('Журнал обновлений','Update history')}</h3>${rows.join('')||`<p class="muted">${t('Обновлений ещё не было.','No updates yet.')}</p>`}`;
   if(queue.busy)$('form',state.body).before(root);
@@ -241,15 +244,17 @@ const fleetPanel=(()=>{
   const {body,s}=state,queue=scope.queue,rule=queue.schedule;
   const active=()=>alive(state)&&scope===state.updates;
   const peerByID=new Map(peerList(s).map(r=>[r.id,r]));
-  const existing=rule.enabled?rule.ids.map(id=>label(peerByID.get(id)||{id})):[];
-  const scheduleInfo=rule.enabled?`<div class="fleet-schedule">
+  const retained=queue.paused&&rule.ids?.length>0,hasPlan=rule.enabled||retained;
+  const existing=hasPlan?rule.ids.map(id=>label(peerByID.get(id)||{id})):[];
+  const scheduleInfo=hasPlan?`<div class="fleet-schedule">
    <div><strong>${product(rule.kind)} · ${E(rule.time)} UTC · ${E(rule.days.map(d=>weekdays[d-1]).join(', '))}</strong>
     <div>${E(existing.join(', '))}</div><small class="muted" data-fleet-next></small></div>
+   ${retained?`<button type="button" data-fleet-resume>${t('Возобновить','Resume')}</button>`:''}
    <button type="button" data-fleet-edit>${t('Изменить','Edit')}</button>
-   <button type="button" data-fleet-stop>${t('Отключить расписание','Disable schedule')}</button></div>`:'';
+   <button type="button" data-fleet-stop>${retained?t('Удалить расписание','Delete schedule'):t('Отключить расписание','Disable schedule')}</button></div>`:'';
   body.innerHTML=`<div class="section-heading"><h2>${t('Обновление роутеров','Router updates')}</h2><a href="#system">${t('Клиент и панель','Client and panel')}</a></div>
    <p class="muted">${t('Роутеры обновляются по очереди с проверкой связи. При ошибке очередь остановится. Текущий роутер обновится последним, после перезапуска может потребоваться вход.','Routers update one at a time with connectivity checks. A failure stops the queue. This router updates last and may require signing in again after it restarts.')}</p>
-   ${queue.paused?`<p class="note warn">${t('Расписание отключено после сбоя. Проверьте журнал и задайте расписание заново.','Scheduling was disabled after a failure. Review the history and set up scheduling again.')}</p>`:''}
+   ${queue.paused?`<p class="note warn">${retained?t('Расписание на паузе после сбоя. Проверьте журнал перед возобновлением. Прерванное задание не повторится.','Schedule paused after a failure. Check the history before resuming. The interrupted run will not be retried.'):t('Расписание отключено после сбоя. Проверьте журнал и задайте расписание заново.','Scheduling was disabled after a failure. Review the history and set up scheduling again.')}</p>`:''}
    ${scheduleInfo}
    <p class="note" data-fleet-progress role="status" hidden>${t('Идёт обновление. Ход установки виден в журнале.','Update in progress. See the history for progress.')}</p>
    <p class="note warn" data-fleet-stale role="status" hidden>${t('Расписание изменилось. Обновите данные перед продолжением.','The schedule changed. Refresh before proceeding.')}</p>
@@ -277,7 +282,7 @@ const fleetPanel=(()=>{
   const form=$('#fleet-updates',body),mode=$('[data-fleet-mode]',form),kind=$('[data-fleet-kind]',form);
   const time=$('[data-fleet-time]',form),days=$$('[data-fleet-day]',form),check=$('[data-fleet-check]',form);
   const latest=$('[data-fleet-latest]',form),selectAll=$('[data-fleet-all]',form),submit=$('[type=submit]',form);
-  const stopping=$('[data-fleet-stop]',body),editing=$('[data-fleet-edit]',body);
+  const stopping=$('[data-fleet-stop]',body),editing=$('[data-fleet-edit]',body),resuming=$('[data-fleet-resume]',body);
   const scheduled=()=>mode.value==='schedule';
   const at=()=>days.filter(x=>x.checked).map(x=>Number(x.value));
   const buttons=()=>$$('[data-fleet-target]',form);
@@ -305,6 +310,7 @@ const fleetPanel=(()=>{
    local.textContent=onTimer?nextLocal(at(),time.value):'';
    local.hidden=!local.textContent;
    if(stopping)stopping.disabled=stale||sending||busy;
+   if(resuming)resuming.disabled=lock||editor.changed();
    if(editing)editing.disabled=lock;
    for(const el of [kind,mode,check])el.disabled=lock;
    for(const el of [time,...days])el.disabled=lock||!onTimer;
@@ -348,7 +354,7 @@ const fleetPanel=(()=>{
    refresh();
   }
   function chooseMode(){
-   const enabled=scheduled(),restore=enabled&&rule.enabled;
+   const enabled=scheduled(),restore=enabled&&hasPlan;
    const checked=enabled?selected():[];
    $('[data-fleet-automatic]',form).hidden=!enabled;
    $('.fleet-clock',form).hidden=!enabled;
@@ -358,7 +364,7 @@ const fleetPanel=(()=>{
     kind.value=rule.kind;
     scope.version='';latest.textContent='';
    }
-   targets(restore?rule.ids:rule.enabled?[]:checked);
+   targets(restore?rule.ids:hasPlan?[]:checked);
    baseline=JSON.stringify(params());
    refresh();
   }
@@ -397,11 +403,11 @@ const fleetPanel=(()=>{
    }
   };
   if(editing)editing.onclick=()=>{if(!scheduled()){mode.value='schedule';chooseMode()}time.focus()};
-  if(stopping)stopping.onclick=()=>{
-   if(!active()||stopping.disabled||preparingPlan||pendingPlan)return;
-   const stopParams={realm:s.realm,revision:queue.revision,schedule:{enabled:false}};
-   const snap=()=>active()&&stopping.isConnected&&scope.queue.revision===queue.revision&&!scope.queue.busy?queue.revision:'';
-   void plan('fleet-schedule',stopParams,undefined,{snapshot:snap,saved:()=>saved(JSON.stringify(params()))});
+  for(const button of [stopping,resuming])if(button)button.onclick=()=>{
+   if(!active()||button.disabled||preparingPlan||pendingPlan)return;
+   const schedule=button===resuming?{...rule,enabled:true}:{enabled:false};
+   const snap=()=>active()&&button.isConnected&&!button.disabled&&scope.queue.revision===queue.revision&&!scope.queue.busy?queue.revision:'';
+   void plan('fleet-schedule',{realm:s.realm,revision:queue.revision,schedule},undefined,{snapshot:snap,saved:()=>saved(JSON.stringify(params()))});
   };
   form.onsubmit=async e=>{
    e.preventDefault();

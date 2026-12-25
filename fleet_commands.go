@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const fleetCooldown = 125
+
 func fleetCanUpdate(role string) bool { return role == "update" || role == "manage" }
 func fleetCanWake(role string) bool   { return role == "wake" || role == "manage" }
 func fleetRole(role string) bool      { return role == "view" || fleetCanWake(role) || fleetCanUpdate(role) }
@@ -23,7 +25,7 @@ func (c fleetCommand) valid() bool {
 }
 func fleetInstallStatus(status string) bool {
 	switch status {
-	case "running", "done", "failed", "rolled_back", "denied", "current", "interrupted":
+	case "running", "done", "failed", "rolled_back", "denied", "current", "interrupted", "busy":
 		return true
 	}
 	return false
@@ -104,39 +106,55 @@ func fleetInstalled(snap M, kind string) string {
 
 // Called after both Tailscale identity checks and a fresh grant lookup.
 // Local operations are subject to the same version, backup and health guards.
-func (s *Service) fleetReceive(snap M, q fleetRequest) string {
+func (s *Service) fleetReceive(snap M, q fleetRequest) (string, int) {
 	if !q.valid() || q.Install == nil || q.Target != idOf(gm(snap, "self")) {
-		return "denied"
+		return "denied", 0
 	}
 	return s.fleetSubmit(snap, q.Source, *q.Install, q.Op == "install-status")
 }
-func (s *Service) fleetSubmit(snap M, owner string, c fleetCommand, poll bool) string {
+func (s *Service) fleetSubmit(snap M, owner string, c fleetCommand, poll bool) (string, int) {
 	s.fleet.installMu.Lock()
 	defer s.fleet.installMu.Unlock()
 	realm := lanPeerRealm(snap)
 	last := s.fleetLast()
 	if last.Command == c && last.Owner == owner && last.Realm == realm {
-		return s.fleetProgress(last)
+		return s.fleetProgress(last), 0
 	}
 	if poll || !c.valid() || !lanPeerID.MatchString(owner) || !s.catalogOnline(snap) {
-		return "denied"
+		return "denied", 0
 	}
 	now := time.Now().Unix()
 	// An install is one-shot. Even delayed requests cannot supersede a newer
 	// transaction. Status polls never initiate or retry an installation.
-	if c.Issued < now-60 || c.Issued > now+60 || last.Started > 0 && (last.Started > now-125 || last.Command.Transaction == c.Transaction || s.fleetProgress(last) == "running") {
-		return "denied"
+	if c.Issued < now-60 || c.Issued > now+60 || last.Command.Transaction == c.Transaction {
+		return "denied", 0
 	}
 	installed := fleetInstalled(snap, c.Kind)
 	if !releaseVersionRE.MatchString(installed) || c.Kind == "client" && currentAWG(s) != "" {
-		return "denied"
+		return "denied", 0
 	}
 	if !newer(c.Version, installed) {
-		return "current"
+		return "current", 0
+	}
+	if s.checkReboot("fleet-run", false) != nil || s.updateActive() {
+		return "busy", 0
+	}
+	if last.Started > 0 {
+		// A waiting response is sent only before a job or receipt is created.
+		// The coordinator may then wait and recheck this specific target.
+		if last.Started > now {
+			return "busy", 0
+		}
+		if elapsed := now - last.Started; elapsed < fleetCooldown {
+			return "waiting", fleetCooldown - int(elapsed)
+		}
+		if s.fleetProgress(last) == "running" {
+			return "busy", 0
+		}
 	}
 	v := fleetExecution{Command: c, Owner: owner, Realm: realm, Job: randHex(12), Started: now}
 	if e := writeJSON(s.fleetExecutionPath(), v); e != nil {
-		return "failed"
+		return "failed", 0
 	}
 	panelVersion := ""
 	if c.Kind == "panel" {
@@ -148,6 +166,9 @@ func (s *Service) fleetSubmit(snap M, owner string, c fleetCommand, poll bool) s
 		}
 		defer s.profileGate.RUnlock()
 		defer s.ts.invalidate()
+		if err := s.checkReboot("fleet-run", false); err != nil {
+			return nil, err
+		}
 		fresh, e := s.ts.snapshot(true)
 		if e != nil || !s.catalogOnline(fresh) || lanPeerRealm(fresh) != realm || s.updateActive() {
 			return nil, E(fleetStale, 409)
@@ -171,60 +192,108 @@ func (s *Service) fleetSubmit(snap M, owner string, c fleetCommand, poll bool) s
 		return result, e
 	})
 	if e != nil {
-		return "failed"
+		return "failed", 0
 	}
-	return "running"
+	return "running", 0
 }
 
 func (s *Service) fleetQueuePeer(ctx context.Context, realm, id, kind, version string) string {
-	if !s.profileGate.TryRLock() {
+	transaction := randHex(12)
+	return s.fleet.queue.dispatch(ctx, id, time.Second, func() (string, int) {
+		return s.fleetAttempt(ctx, realm, id, kind, version, transaction)
+	})
+}
+
+// Only a verified, explicit refusal before submission permits a second attempt.
+// Keep the transaction ID. An ambiguous reply always goes through fleetPoll,
+// which can query the original receipt but cannot start another installation.
+func (q *fleetQueue) dispatch(ctx context.Context, id string, unit time.Duration, attempt func() (string, int)) string {
+	status, wait := attempt()
+	if status != "waiting" {
+		return status
+	}
+	if wait < 1 || wait > fleetCooldown {
 		return "failed"
+	}
+	delay := time.Duration(wait) * unit
+	q.mu.Lock()
+	q.waitID, q.until = id, time.Now().Add(delay)
+	q.mu.Unlock()
+	select {
+	case <-ctx.Done():
+	case <-time.After(delay):
+	}
+	q.mu.Lock()
+	q.waitID, q.until = "", time.Time{}
+	q.mu.Unlock()
+	if ctx.Err() != nil {
+		return "interrupted"
+	}
+	status, _ = attempt()
+	if status == "waiting" {
+		return "busy"
+	}
+	return status
+}
+
+func (s *Service) fleetAttempt(ctx context.Context, realm, id, kind, version, transaction string) (string, int) {
+	if s.checkReboot("fleet-run", false) != nil || s.updateActive() {
+		return "busy", 0
+	}
+	if !s.profileGate.TryRLock() {
+		return "failed", 0
 	}
 	defer s.profileGate.RUnlock()
 	snap, e := s.ts.snapshot(true)
 	if e != nil || !s.catalogOnline(snap) || lanPeerRealm(snap) != realm || ctx.Err() != nil {
-		return "offline"
+		return "offline", 0
 	}
 	local := idOf(gm(snap, "self")) == id
 	ip := catalogPeer(snap, id)
 	if !local && (!lanServiceReady(snap) || !ip.IsValid()) {
-		return "offline"
+		return "offline", 0
 	}
-	c := fleetCommand{Kind: kind, Version: version, Transaction: randHex(12), Issued: time.Now().Unix()}
+	c := fleetCommand{Kind: kind, Version: version, Transaction: transaction, Issued: time.Now().Unix()}
 	if !c.valid() {
-		return "failed"
+		return "failed", 0
 	}
 	if !local {
 		row := M{"id": id, "online": true}
 		s.fleetRead(ctx, snap, row, fleetSummary(snap), false)
 		if gs(row, "status") == "" {
-			return "offline"
+			return "offline", 0
 		}
 		if !gb(row, "updates") || kind == "client" && !gb(row, "official") {
-			return "denied"
+			return "denied", 0
 		}
 		if current, ok := fleetRowVersion(row, kind); !ok {
-			return "failed"
+			return "failed", 0
 		} else if !newer(version, current) {
-			return "current"
+			return "current", 0
 		}
 	}
+	var wait int
 	call := func(poll bool) string {
 		if ctx.Err() != nil {
 			return "interrupted"
 		}
 		if local {
-			return s.fleetSubmit(snap, id, c, poll)
+			var status string
+			status, wait = s.fleetSubmit(snap, id, c, poll)
+			return status
 		}
 		fresh, e := s.ts.snapshot(true)
 		if e != nil || lanPeerRealm(fresh) != realm || !s.catalogOnline(fresh) || !lanServiceReady(fresh) || catalogPeer(fresh, id) != ip {
 			return "offline"
 		}
-		return s.fleetSend(ctx, fresh, id, ip, c, poll)
+		var status string
+		status, wait = s.fleetSend(ctx, fresh, id, ip, c, poll)
+		return status
 	}
-	return fleetAwait(ctx, call)
+	status := fleetAwait(ctx, call)
+	return status, wait
 }
-func (s *Service) fleetSend(ctx context.Context, snap M, id string, ip netip.Addr, c fleetCommand, poll bool) string {
+func (s *Service) fleetSend(ctx context.Context, snap M, id string, ip netip.Addr, c fleetCommand, poll bool) (string, int) {
 	op := "install"
 	if poll {
 		op = "install-status"
@@ -235,15 +304,15 @@ func (s *Service) fleetSend(ctx context.Context, snap M, id string, ip netip.Add
 	defer cancel()
 	v, e := fleetHTTP(child, snap, s.tun, ip, fleetPort, q)
 	if e != nil {
-		return "offline"
+		return "offline", 0
 	}
 	if v.Status == "locked" {
-		return "denied"
+		return "denied", 0
 	}
 	if (v.Status == "done" || v.Status == "current") && c.Kind == "panel" && newer(c.Version, v.Version) {
-		return "failed"
+		return "failed", 0
 	}
-	return v.Status
+	return v.Status, v.RetryAfter
 }
 
 func fleetAwait(ctx context.Context, call func(bool) string) string {

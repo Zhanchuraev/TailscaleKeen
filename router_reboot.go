@@ -37,6 +37,16 @@ func (s *Service) checkReboot(action string, reserve bool) error {
 	if r == nil {
 		return nil
 	}
+	// Serialize the reservation with startFleetRun, including scheduled runs.
+	// The coordinator may be waiting for a peer without holding the job lock.
+	if action == "router_reboot" {
+		q := &s.fleet.queue
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		if q.active != "" {
+			return E(fleetQueueBusy, 409)
+		}
+	}
 	p := r.ports
 	p.mu.Lock()
 	defer p.mu.Unlock()

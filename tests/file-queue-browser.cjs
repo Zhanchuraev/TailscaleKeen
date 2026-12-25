@@ -51,6 +51,7 @@ async function fixture(t,width=1200){
     const save=url.pathname.endsWith('/save');
     state.calls.push({method:req.method(),csrf:req.headers()['x-csrf-token'],path:url.pathname,query:Object.fromEntries(url.searchParams),data:save?req.postDataJSON():req.postData(),release:resolve});
     const error=state.hold?await promise:null;
+    if(error?.scope)return reply(error,error.scope==='unavailable'?503:409);
     return error?reply({error},409):reply({ok:true});
    }
    default:return reply({},404);
@@ -129,7 +130,86 @@ test('Cancellation releases a slot and names differing only in case are serializ
  assert.equal(await page.locator('[data-state=cancelled]').count(),1);
 });
 
-test('Logout and a changed or unavailable profile never carry over queued files',async t=>{
+test('A transient profile lookup failure keeps active transfers and pauses queued files until manual resume',async t=>{
+ const {page,state,send,received}=await fixture(t,320);
+ const rev=state.revision;
+ state.hold=true;
+ await send(['first','second','third']);
+ await received(2);
+ state.revision='';
+ await page.locator('#drop-refresh').click();
+ await page.getByText('Could not verify the Tailscale profile.',{exact:false}).waitFor();
+ assert.equal(await page.locator('[data-state=active]').count(),2);
+ assert.equal(await page.locator('[data-drop-job]').count(),3);
+ const resume=page.locator('[data-state=paused] [data-retry]');
+ assert.equal(await resume.isDisabled(),true);
+ assert.equal(await page.locator('#drop-target').isDisabled(),true);
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ state.calls.forEach(c=>c.release());
+ await page.locator('[data-state=done]').nth(1).waitFor();
+ assert.equal(state.calls.length,2);
+ state.revision=rev;
+ state.hold=false;
+ await page.locator('#drop-refresh').click();
+ await page.getByText('Profile verified.',{exact:false}).waitFor();
+ assert.equal(await resume.isEnabled(),true);
+ assert.equal(state.calls.length,2);
+ await page.locator('#drop-target').selectOption('52');
+ await resume.click();
+ await page.locator('[data-state=done]').nth(2).waitFor();
+ await received(3);
+ assert.equal(state.calls[2].query.target,'51');
+ assert.equal(state.calls[2].query.revision,rev);
+ assert.equal(state.calls[2].data,'third');
+});
+
+test('Unavailable scope during upload holds the original jobs until a verified profile change clears them',async t=>{
+ const {page,state,send,received}=await fixture(t);
+ state.hold=true;
+ await send(['first','second','third']);
+ await received(2);
+ state.calls[0].release({scope:'unavailable',error:'Check the profile'});
+ await page.locator('[data-state=paused]').nth(1).waitFor();
+ state.calls[1].release();
+ await page.locator('[data-state=done]').waitFor();
+ assert.equal(state.calls.length,2);
+ state.revision='broken';
+ await page.locator('#drop-refresh').click();
+ await page.getByText('Could not verify the Tailscale profile.',{exact:false}).waitFor();
+ assert.equal(await page.locator('[data-state=paused]').count(),2);
+ state.revision='2'.repeat(64);
+ await page.locator('#drop-refresh').click();
+ await page.locator('#drop-queue').waitFor({state:'hidden'});
+ assert.equal(await page.locator('#drop-target').inputValue(),'');
+ assert.equal(state.calls.length,2);
+});
+
+test('A delayed listing cannot override a newer failure or restart a paused transfer',async t=>{
+ const {page,state,send,received}=await fixture(t);
+ state.hold=true;
+ await send(['first','second','third']);
+ await received(2);
+ let release;
+ const delayed=new Promise(resolve=>{release=resolve});
+ await page.route('**/api/taildrop',async route=>{
+  await delayed;
+  return route.fulfill({json:{revision:state.revision,targets:state.targets,files:[state.file]}});
+ },{times:1});
+ await Promise.all([page.waitForRequest('**/api/taildrop'),page.click('#drop-refresh')]);
+ state.calls[0].release({scope:'unavailable',error:'Try later'});
+ await page.locator('[data-state=paused]').nth(1).waitFor();
+ release();
+ await page.getByText('Could not verify the Tailscale profile.',{exact:false}).waitFor();
+ assert.equal(await page.locator('[data-state=paused] [data-retry]:disabled').count(),2);
+ assert.equal(state.calls.length,2);
+ state.revision='8'.repeat(64);
+ state.calls[1].release({scope:'changed',error:'Other network'});
+ await page.locator('#drop-queue').waitFor({state:'hidden'});
+ await page.getByText('The Tailscale profile changed.',{exact:false}).waitFor();
+ assert.equal(state.calls.length,2);
+});
+
+test('Logout and a changed profile never carry over queued files',async t=>{
  const {page,state,send,received}=await fixture(t);
  state.hold=true;
  await send(['first','second','third']);

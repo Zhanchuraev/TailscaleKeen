@@ -31,14 +31,15 @@ type fleetRequest struct {
 	Install  *fleetCommand `json:"install,omitempty"`
 }
 type fleetReply struct {
-	Protocol string       `json:"protocol"`
-	ID       string       `json:"id"`
-	Version  string       `json:"version"`
-	Role     string       `json:"role"`
-	Status   string       `json:"status"`
-	Nonce    string       `json:"nonce"`
-	Report   *fleetReport `json:"report,omitempty"`
-	Modified bool         `json:"modified,omitempty"`
+	Protocol   string       `json:"protocol"`
+	ID         string       `json:"id"`
+	Version    string       `json:"version"`
+	Role       string       `json:"role"`
+	Status     string       `json:"status"`
+	Nonce      string       `json:"nonce"`
+	Report     *fleetReport `json:"report,omitempty"`
+	Modified   bool         `json:"modified,omitempty"`
+	RetryAfter int          `json:"retry_after,omitempty"`
 }
 
 func (q fleetRequest) valid() bool {
@@ -57,6 +58,13 @@ func (q fleetRequest) valid() bool {
 }
 func (v fleetReply) valid(q fleetRequest) bool {
 	if !q.valid() || v.Protocol != fleetProtocol || v.ID != q.Target || v.Nonce != q.Nonce || !releaseVersionRE.MatchString(v.Version) {
+		return false
+	}
+	if v.Status == "waiting" {
+		return q.Op == "install" && fleetCanUpdate(v.Role) && v.Report == nil && !v.Modified &&
+			v.RetryAfter > 0 && v.RetryAfter <= fleetCooldown
+	}
+	if v.RetryAfter != 0 {
 		return false
 	}
 	if v.Status == "locked" {
@@ -189,7 +197,7 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 	response.Role = role
 	response.Status = "ready"
 	if q.Install != nil {
-		response.Status = s.fleetReceive(after, q)
+		response.Status, response.RetryAfter = s.fleetReceive(after, q)
 		return jsonReply(200, response)
 	}
 	if q.Op == "wake" {

@@ -217,6 +217,7 @@ func (td *taildropAPI) list(ctx context.Context) reply {
 }
 
 const dropProfileChanged = "Профиль Tailscale изменился. Обновите список файлов и заново выберите получателя."
+const dropProfileUnknown = "Не удалось проверить профиль Tailscale. Обновите список."
 
 func dropRevision(st dropStatus) string {
 	if !dropID.MatchString(st.Self.ID) || st.Self.UserID == 0 {
@@ -226,7 +227,13 @@ func dropRevision(st dropStatus) string {
 }
 func (td *taildropAPI) verifyScope(ctx context.Context, revision string) error {
 	var st dropStatus
-	if !serviceScopeRE.MatchString(revision) || td.metadata(ctx, "status", &st) != nil || dropRevision(st) != revision {
+	if !serviceScopeRE.MatchString(revision) {
+		return E(dropProfileChanged, 409)
+	}
+	if td.metadata(ctx, "status", &st) != nil || dropRevision(st) == "" {
+		return E(dropProfileUnknown, 503)
+	}
+	if dropRevision(st) != revision {
 		return E(dropProfileChanged, 409)
 	}
 	return nil
@@ -303,6 +310,14 @@ func (td *taildropAPI) send(ctx context.Context, target, name string, size int64
 
 func (a *App) serveTaildrop(w http.ResponseWriter, r *http.Request) {
 	fail := func(err error) {
+		if e, ok := asError(err); ok && (e.Msg == dropProfileUnknown || e.Msg == profileBusy || e.Msg == dropProfileChanged) {
+			scope := "unavailable"
+			if e.Msg == dropProfileChanged {
+				scope = "changed"
+			}
+			a.write(w, r, jsonReply(e.Status, M{"error": e.Msg, "scope": scope}))
+			return
+		}
 		a.write(w, r, errReply(err, "Не удалось выполнить передачу."))
 	}
 	op := r.URL.Path
@@ -434,7 +449,7 @@ func (a *App) serveTaildrop(w http.ResponseWriter, r *http.Request) {
 	defer finish()
 	var st dropStatus
 	if td.metadata(ctx, "status", &st) != nil || dropRevision(st) == "" {
-		fail(E("Не удалось обновить список получателей.", 503))
+		fail(E(dropProfileUnknown, 503))
 		return
 	}
 	if rev := q.Get("revision"); rev != "" && rev != dropRevision(st) {

@@ -202,7 +202,7 @@ Expand **Unreachable and offline peers**. Check the panel version, connectivity 
 
 **If connectivity fails.** Each recipient saves a settings backup and the previous version's files before installation. It checks the original network, settings and return connection to the controlling router after installation. If that check fails, the recipient attempts to restore the previous version. An error stops the queue. Routers that already completed their updates keep their new versions.
 
-**Update history** retains the last 20 runs. Expand a run to see each router's status. **Rolled back** confirms recovery. For **Failed** or **Interrupted**, check the installed version, connectivity and access on the router. Verify that installation has finished before retrying. Set up scheduling again after an installation failure, interruption or rollback. If the router was offline before installation or denied access, check the configuration before the next scheduled run.
+**Update history** retains the last 20 runs. Expand a run to see each router's status. **Rolled back** confirms recovery. For **Failed** or **Interrupted**, check the installed version, connectivity and access on the router. Verify that installation has finished before retrying. Starting with 1.36.2 an installation failure, interruption or rollback pauses the saved schedule. Review its settings and confirm before resuming. Missed runs are not replayed. Recreate schedules already cleared by an older version. Updated peers show the remaining cooldown. Installs wait for the pending reboot window to clear. If the router was offline before installation or denied access, check the configuration before the next scheduled run.
 
 ## Other client features
 
@@ -212,7 +212,7 @@ Expand **Unreachable and offline peers**. Check the panel version, connectivity 
 | View status, devices, addresses and traffic | **System monitor** and **Devices**. The router stores notes and links locally. |
 | Compare routers or wake a computer at another site | **Management → [My routers](#my-routers)**. Grant access on each router individually. |
 | Advertise or accept subnets, configure SNAT, filtering and DNS acceptance | **Subnets and DNS**. The controller approves announced routes. **Device access** controls which LAN devices behind the router can reach remote subnets. |
-| Share selected public destinations and set sources per LAN device | **Network rules → Route publishing**. Choose an uplink or Keenetic policy, then publish manual destinations. Set sources on the receiver. [Setup](../README.md#public-routes-without-an-exit-node). |
+| Share selected public destinations and set sources per LAN device | **Network rules → Route publishing**. Select a Keenetic policy per list or use normal routing. Named lists accept public IPv4 prefixes /14–/32. Unfiltered reception uses /24–/32. IPv6 entries are stored and exported only. Group assignments cover the devices listed at save time. [Setup](../README.md#public-routes-without-an-exit-node). |
 | Choose an exit node or offer this router as one | In **Internet access**, click **Suggest an exit node** when nodes are online. Recommendations depend on the network and client. Confirm your selection before switching. |
 | Configure SSH, the web client, device name and netfilter | **Client and panel → Advanced settings**. Tailscale SSH also uses its own access rules. |
 | Send files or save an incoming file to USB | **[Files → Taildrop](../README.md#files-with-taildrop)**. Both devices must support Taildrop and belong to the same account. |

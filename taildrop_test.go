@@ -101,7 +101,10 @@ func TestTaildropStreams(t *testing.T) {
 	request("GET", "", "", false, false, 401)
 	request("POST", "/save", "{}", false, false, 401)
 	request("POST", "/save", "{}", true, false, 403)
-	request("POST", "/save", `{"revision":"`+strings.Repeat("a", 64)+`"}`, true, true, 409)
+	stale := request("POST", "/save", `{"revision":"`+strings.Repeat("a", 64)+`"}`, true, true, 409)
+	if !strings.Contains(stale.Body.String(), `"scope":"changed"`) {
+		t.Fatal("missing explicit profile change")
+	}
 	request("GET", "/download"+query+"&revision="+strings.Repeat("a", 64), "", true, false, 409)
 	request("POST", "/forward"+query+"&revision="+strings.Repeat("a", 64), "", true, true, 409)
 	request("POST", "/send"+query+"&revision="+strings.Repeat("a", 64), data, true, true, 409)
@@ -153,7 +156,15 @@ func TestTaildropStreams(t *testing.T) {
 	request("POST", "/send"+query, "test", true, true, 429)
 	done()
 	unavailable = true
-	request("POST", "/send"+query, "test", true, true, 503)
+	for _, response := range []*httptest.ResponseRecorder{
+		request("POST", "/send"+query, "test", true, true, 503),
+		request("POST", "/save", `{"revision":"`+index.Revision+`"}`, true, true, 503),
+		request("GET", "/download"+query, "", true, false, 503),
+	} {
+		if !strings.Contains(response.Body.String(), `"scope":"unavailable"`) || strings.Contains(response.Body.String(), dropProfileChanged) {
+			t.Fatal("failed profile lookup reported as an account change")
+		}
+	}
 	w = request("GET", "", "", true, false, 200)
 	if !strings.Contains(w.Body.String(), `"targets_error":true`) {
 		t.Error("no partial error flag")

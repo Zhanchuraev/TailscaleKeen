@@ -292,5 +292,96 @@ func TestTaildriveUncertainWrite(t *testing.T) {
 		if writes != 1 || ok != (code != 403) {
 			t.Fatalf("PUT %d: writes=%d marker=%v", code, writes, ok)
 		}
+		if pending := nativeMaps(s.nativeView(snap, td)["pending"]); ok != (len(pending) == 1) {
+			t.Fatalf("PUT %d: unexpected pending list %v", code, pending)
+		}
+	}
+}
+
+func TestTaildriveReconcile(t *testing.T) {
+	s := &Service{state: t.TempDir()}
+	v := usbFixture(t)
+	usbTestWrite(t, v.root, "Photos/a.jpg", "ok")
+	snap := taildriveSnap()
+	g := driveGrant{Realm: lanPeerRealm(snap), Name: "photos", Volume: v.ID, Path: "Photos", Absolute: filepath.Join(v.root, "Photos")}
+	marker := s.driveMarker(g.Realm, g.Name)
+	save := func(grant driveGrant) {
+		t.Helper()
+		if err := writeJSON(marker, grant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(g) // also handle markers from previous releases
+	status, body := 200, "[]"
+	td := taildriveMock(t, func(method, data string) (int, string) {
+		if method != "GET" {
+			t.Fatal("reconciliation must never modify daemon shares")
+		}
+		return status, body
+	})
+	view := s.nativeView(snap, td)
+	rows := nativeMaps(view["pending"])
+	if len(rows) != 1 || gs(rows[0], "name") != g.Name || gs(rows[0], "path") != g.Path || strings.Contains(string(jsonBytes(view)), v.root) {
+		t.Fatal("wrong pending reservation", view)
+	}
+	p := M{"operation": "reconcile", "name": g.Name, "mark": gs(rows[0], "mark"), "revision": gs(view, "revision")}
+	disks := func() ([]usbVolume, error) { return []usbVolume{v}, nil }
+	candidate, err := s.driveChange(p, snap, td, disks)
+	if err != nil || candidate != g {
+		t.Fatal("unable to review old reservation", candidate, err)
+	}
+	plan := M{"params": p, "drive_check": policyRevision(M{"change": candidate})}
+	refuse := func(reason string, find func() ([]usbVolume, error)) {
+		t.Helper()
+		if _, e := s.commitDrive(plan, snap, td, find); e == nil || !s.dropUSBConflict(v.ID, "Photos/a.jpg") {
+			t.Fatal("lost reservation after "+reason, e)
+		}
+	}
+	gm(snap, "self")["ID"] = "router-b"
+	if other := nativeMaps(s.nativeView(snap, td)["pending"]); len(other) != 0 {
+		t.Fatal("leaked another profile's reservation")
+	}
+	refuse("profile switch", disks)
+	gm(snap, "self")["ID"] = "router-a"
+	snap["online"] = false
+	refuse("offline", disks)
+	snap["online"] = true
+	refuse("missing drive", func() ([]usbVolume, error) { return nil, nil })
+	refuse("moved folder", func() ([]usbVolume, error) {
+		other := usbFixture(t)
+		usbTestWrite(t, other.root, "Photos/a.jpg", "another")
+		return []usbVolume{other}, nil
+	})
+	reused := g
+	reused.Attempt = randHex(12)
+	save(reused)
+	refuse("another attempt", disks)
+	save(g)
+	for _, status = range []int{0, 403, 404, 500} {
+		refuse("unavailable daemon", disks)
+	}
+	status = 200
+	refuse("late share", func() ([]usbVolume, error) {
+		body = string(jsonBytes([]driveShare{{Name: g.Name, Path: g.Absolute}}))
+		return disks()
+	})
+	if len(nativeMaps(s.nativeView(snap, td)["pending"])) != 0 {
+		t.Fatal("still pending after share appeared")
+	}
+	for _, item := range []driveShare{{Name: "PHOTOS", Path: "/other"}, {Name: "external", Path: g.Absolute + "/nested"}} {
+		body = string(jsonBytes([]driveShare{item}))
+		p["revision"] = gs(s.nativeView(snap, td), "revision")
+		refuse("overlapping share", disks)
+	}
+	body = "[]"
+	p["revision"] = gs(view, "revision")
+	if _, e := s.commitDrive(plan, snap, td, disks); e != nil || s.dropUSBConflict(v.ID, "Photos/a.jpg") {
+		t.Fatal("matching orphan not released", e)
+	}
+	if data, err := os.ReadFile(filepath.Join(g.Absolute, "a.jpg")); err != nil || string(data) != "ok" {
+		t.Fatal("reconciliation changed files", err)
+	}
+	if _, e := s.commitDrive(plan, snap, td, disks); e == nil {
+		t.Fatal("duplicate reconciliation accepted")
 	}
 }

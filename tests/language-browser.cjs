@@ -622,7 +622,7 @@ test('double-clicking create backup issues only one request and unlocks the butt
     const page = await fixture(t, true);
     let release, posts = 0;
     const pending = new Promise(resolve => release = resolve);
-    await page.route('**/api/backups', async route => {
+    await page.route('**/api/backups*', async route => {
         if (route.request().method() === 'POST') {
             posts++;
             await pending;
@@ -635,7 +635,7 @@ test('double-clicking create backup issues only one request and unlocks the butt
     const requested = page.waitForRequest(r => r.url().endsWith('/api/backups') && r.method() === 'POST');
     await create.dblclick();
     await requested;
-    const refreshed = page.waitForResponse(r => r.url().endsWith('/api/backups') && r.request().method() === 'GET');
+    const refreshed = page.waitForResponse(r => r.url().endsWith('/api/backups?page=1') && r.request().method() === 'GET');
     release();
     await refreshed;
     await page.locator('#create-backup:enabled').waitFor();
@@ -817,4 +817,27 @@ test('appearance menu styles apply to new selectors, long options and forced col
     assert.equal(await field.inputValue(),'2');
     await p.emulateMedia({forcedColors:'active'});
     assert.notEqual(await field.evaluate(e=>getComputedStyle(e).appearance),'base-select');
+});
+
+for(const lang of ['ru','en'])test('damaged backup cannot hide valid items and archive pages · '+lang,async t=>{
+ const page=await fixture(t,true);
+ await page.setViewportSize({width:lang==='ru'?320:1024,height:780});
+ const good={id:'a'.repeat(24),created_at:1700000000,settings:{hostname:'First'}};
+ const broken={id:'b'.repeat(24),damaged:true,settings:{}};
+ await page.route('**/api/backups?*',route=>{
+  const n=Number(new URL(route.request().url()).searchParams.get('page'));
+  return route.fulfill({json:{page:n,pages:2,total:26,items:n===1?[{},broken,good,null]:[{...good,settings:{hostname:'Last'}}]}});
+ });
+ await page.goto(origin+'/?lang='+lang+'#backups');
+ const table=page.locator('#backup-list');
+ await table.getByText('First').waitFor();
+ assert.equal(await table.locator('.warn').count(),3);
+ assert.equal(await table.locator('[data-restore],[data-delete],a[download]').count(),3);
+ assert.equal(await table.locator('a[download]').getAttribute('href'),'/api/backups/'+good.id);
+ assert.ok((await table.innerText()).includes(lang==='ru'?'Не удалось прочитать':'Could not read'));
+ await table.locator('[data-backup-page="2"]').click();
+ await table.getByText('Last').waitFor();
+ assert.equal(await table.locator('.warn').count(),0);
+ await table.locator('[data-backup-page="1"]').click();
+ await table.getByText('First').waitFor();
 });

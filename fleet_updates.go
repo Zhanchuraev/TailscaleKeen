@@ -16,6 +16,7 @@ const (
 	fleetClientNotice   = "Обновление официального клиента временно прервёт VPN. Устройства обновятся по очереди, этот роутер последним. При ошибке очередь остановится."
 	fleetAutoNotice     = "В выбранные дни установка новых стабильных версий начнётся автоматически. Время указано в UTC. При обновлении клиента VPN временно отключится."
 	fleetAutoStop       = "Новые установки по расписанию будут отключены."
+	fleetAutoRemove     = "Сохранённые дни, время и список роутеров будут удалены."
 	fleetVersionChanged = "Версия релиза изменилась. Проверьте обновления ещё раз."
 	fleetNoTargets      = "На выбранных роутерах уже установлена актуальная или более новая версия."
 )
@@ -198,6 +199,11 @@ func (s *Service) planFleetUpdates(action string, p, snap, record, preview M) er
 			return E(fleetStale, 409)
 		}
 		if !schedule.Enabled {
+			if gb(v, "paused") && v["schedule"].(fleetSchedule).Kind != "" {
+				preview["message"] = fleetAutoRemove
+				preview["changes"] = []M{{"name": "Расписание обновлений", "before": "На паузе", "after": "Удалено"}}
+				return nil
+			}
 			preview["message"] = fleetAutoStop
 			preview["changes"] = []M{{"name": "Расписание обновлений", "before": "Включено", "after": "Выключено"}}
 			return nil

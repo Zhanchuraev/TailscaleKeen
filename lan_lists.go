@@ -126,9 +126,14 @@ func lanListRoutes(c, out M, owners map[netip.Prefix]string, excluded []netip.Pr
 				owned = append(owned, candidate.prefix.String())
 			}
 		}
+		routes := peerfeed.Index(owned, listPrefix)
+		byKey := make(map[string][]string, len(catalogs[id]))
+		for _, l := range catalogs[id] {
+			byKey[l.Key] = l.Routes
+		}
 		for _, key := range wanted[id] {
 			dst := listRouteKey(id, key)
-			approved := peerfeed.Intersect(catalogs[id], []string{key}, owned, listPrefix)
+			approved := routes.Intersect(byKey[key])
 			grant := []string{}
 			for _, raw := range netPrefixSort(approved) {
 				p, _ := netip.ParsePrefix(raw)

@@ -39,7 +39,10 @@ func TestListPublicationLearningDoesNotExposeHistory(t *testing.T) {
 	s.sharing.discovered.Learn(scope, peerfeed.Key("Test"), "live.video.example")
 	s.sharing.discovered.Learn(scope, peerfeed.Key("Test"), "wrong.example")
 	s.publicDNS.update(cfg, publicAnswers{"video.example": {"8.8.8.8"}, "live.video.example": {"9.9.9.9"}})
-	lists := s.listCatalog(snap, cfg, scope)
+	lists, err := s.listCatalog(snap, cfg, scope, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(lists) != 1 || !slices.Equal(lists[0].Domains, []string{"video.example"}) || !slices.Equal(lists[0].Routes, []string{"8.8.8.8/32", "9.9.9.9/32"}) {
 		t.Fatal(lists)
 	}

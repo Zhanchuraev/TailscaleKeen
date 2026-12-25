@@ -166,7 +166,7 @@ func TestFleetIdentityGrantRevocation(t *testing.T) {
 
 func TestFleetReplyValidation(t *testing.T) {
 	q := fleetRequest{fleetProtocol, "node9", "123", "detail", randHex(16), "", nil}
-	v := fleetReply{fleetProtocol, "123", Version, "view", "ready", q.Nonce, &fleetReport{Routes: []string{}, ClientCount: 1, Clients: []fleetClient{{MAC: "02:11:22:33:44:55", Name: "PC", Wake: strings.Repeat("c", 64)}}}, false}
+	v := fleetReply{fleetProtocol, "123", Version, "view", "ready", q.Nonce, &fleetReport{Routes: []string{}, ClientCount: 1, Clients: []fleetClient{{MAC: "02:11:22:33:44:55", Name: "PC", Wake: strings.Repeat("c", 64)}}}, false, 0}
 	if v.valid(q) {
 		t.Fatal("wake data for viewer")
 	}

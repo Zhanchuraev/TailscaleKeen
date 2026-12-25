@@ -272,6 +272,43 @@ test('Only the manage role can combine updates and remote Wake. Incoming update 
  assert.deepEqual(plans,[{action:'fleet-access',params:{revision:'rev1',grants:[{id:'peer1',role:'update'},{id:'peer2',role:'manage'}]}}]);
 });
 const historyItem={kind:'panel',version:'1.36.1',started:1716966810,scheduled:true,status:'running',items:[{id:'peer1',status:'done'},{id:'peer4',status:'running'},{id:'missing',status:'queued'}]};
+test('A paused plan retains the schedule and resumes only through confirmation',async t=>{
+ const {page,plans,applied}=await updates(t,'en',{},{paused:true,schedule:{...activeSchedule,enabled:false}});
+ assert.match(await page.textContent('#fleet-content'),/Schedule paused/);
+ assert.match(await page.textContent('.fleet-schedule'),/01:50 UTC · Mon, Fri/);
+ assert.match(await page.textContent('.fleet-schedule'),/Office/);
+ assert.equal(await page.textContent('[data-fleet-next]'),'');
+ assert.equal(await page.textContent('[data-fleet-stop]'),'Delete schedule');
+ await fits(page,'fleet-paused');
+ await page.click('[data-fleet-resume]');
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans,[{action:'fleet-schedule',params:{realm:'scope1',revision:'journal1',schedule:activeSchedule}}]);
+ assert.deepEqual(applied,[]);
+});
+test('Editing a paused schedule keeps saved fields and disables stale resume',async t=>{
+ const {page,plans}=await updates(t,'ru',{},{paused:true,schedule:{...activeSchedule,enabled:false}});
+ await page.click('[data-fleet-edit]');
+ assert.equal(await page.isChecked(pick('peer1')),true);
+ assert.equal(await page.inputValue('[data-fleet-time]'),'01:50');
+ assert.equal(await page.isDisabled('[data-fleet-resume]'),false);
+ await page.fill('[data-fleet-time]','02:55');
+ assert.equal(await page.isDisabled('[data-fleet-resume]'),true);
+ assert.equal(await page.isDisabled(reviewUpdates),false);
+ assert.deepEqual(plans,[]);
+});
+test('The cooldown shows a wait instead of a permission error only on the current target',async t=>{
+ const {page,plans,queue}=await updates(t,'en',{},{busy:true,history:[historyItem],waiting_id:'peer4',retry_after:98});
+ assert.match(await page.textContent('[data-fleet-wait]'),/Waiting · 98 s/);
+ assert.equal(await page.locator('[data-fleet-wait]').count(),1);
+ assert.equal(await page.isDisabled(checkButton),true);
+ queue.retry_after=91;
+ await poll(page);
+ await page.waitForFunction(()=>document.querySelector('[data-fleet-wait]')?.textContent.includes('91 s'));
+ queue.retry_after=0;
+ await poll(page);
+ await page.waitForSelector('[data-fleet-wait]',{state:'detached'});
+ assert.deepEqual(plans,[]);
+});
 async function poll(page){
  await page.evaluate(()=>{
   const before=Date.now;

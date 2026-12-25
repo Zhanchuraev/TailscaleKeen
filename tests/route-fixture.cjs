@@ -11,7 +11,7 @@ let browser;
 before(async()=>{browser=await chromium.launch({channel:process.env.TSK_CHROMIUM_CHANNEL})});
 after(async()=>{await browser?.close()});
 
-async function fixture(t,{width=1280,lang='en',version='1.17.0',overrides={},status=200,publish=false,catalog=false}={}){
+async function fixture(t,{width=1280,lang='en',version='1.17.0',overrides={},status=200,publish=false,catalog=false,peerIDs=["home","office"],peerLists,filters}={}){
  const page=await browser.newPage({viewport:{width,height:820}});
  page.setDefaultTimeout(5000);
  const state={network:'self',reads:0,egress:0,plans:[],applies:[],cancels:[],polls:0,status};
@@ -25,6 +25,10 @@ async function fixture(t,{width=1280,lang='en',version='1.17.0',overrides={},sta
    mode:'selected',devices:[row],bridges:['br0'],device_modes:{[row]:'manual'},
    grants:{[row]:['192.168.7.0/24']},subnets:['192.168.7.0/24']}}:{};
  if(catalog){
+  if(filters){
+   extra.lan_access.public_lists=filters;
+   extra.lan_access.public_sources=Object.fromEntries(Object.entries(filters).map(([row,byPeer])=>[row,Object.keys(byPeer)]));
+  }
   extra.route_catalog=true;
   extra.list_realm=revision;
   view.reader_revision=revision;
@@ -50,7 +54,7 @@ async function fixture(t,{width=1280,lang='en',version='1.17.0',overrides={},sta
   switch(url.pathname){
    case '/api/session':return send({configured:true,authenticated:true,user:'fixture',csrf:'fixture',version});
    case '/api/dashboard':return send({...extra,...(publish&&state.capacityWarning?{lan_access:{...extra.lan_access,capacity_warning:true}}:{}),panel_version:version,config:{auth_source:'Local',tun:'opkgtun8',port:8092},system:{},devices:{},jobs:[],
-    tailscale:{backend_state:'Running',online:true,version:'1.106.6',health:[],self:{ID:state.network},prefs,peers:publish?['home','office'].map((ID,i)=>({ID,HostName:ID,TailscaleIPs:['100.64.0.'+(i+2)],Online:true})):[]}});
+    tailscale:{backend_state:'Running',online:true,version:'1.106.6',health:[],self:{ID:state.network},prefs,peers:publish?peerIDs.map((ID,i)=>({ID,PrimaryRoutes:['8.8.0.0/16','8.8.8.8/32','192.168.0.0/16'],HostName:ID,TailscaleIPs:['100.64.0.'+(i+2)],Online:true})):[]}});
    case '/api/update-notices':return send({client:{status:'ok'},panel:{status:'ok'}});
    case '/api/egress':
     state.egress++;
@@ -66,6 +70,7 @@ async function fixture(t,{width=1280,lang='en',version='1.17.0',overrides={},sta
    case '/api/peer-lists':{
     const msg=req.postDataJSON();
     assert.equal(msg.realm,revision);
+    if(peerLists)return send({lists:peerLists});
     const k=msg.source==='home'?'a':'b';
     return send({lists:[{name:'Video <'+msg.source+'>',key:k.repeat(32),domains:['video.example'],routes:['8.8.8.8/32']}]});
    }

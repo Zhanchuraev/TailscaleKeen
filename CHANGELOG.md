@@ -1,5 +1,29 @@
 # Изменения
 
+## 1.36.2
+
+**Русский**
+
+- Обновлённые панели обмениваются каталогами до 2 048 активных списков страницами по 256, в пределах 1 МиБ на каталог. При поиске и смене страниц выбор сохраняется. Старые клиенты принимают до 256 списков. Для большего каталога обновите обе стороны.
+- В приёме маршрутов видны ограничения по длине префикса, число пропущенных крупных сетей и расход общего лимита источников. Группы сохраняют текущий состав устройств.
+- Архив настроек загружается по 25 копий. Ошибка чтения одной записи не мешает восстановить остальные.
+- В Taildrive появилась сверка неподтверждённой публикации. Снять локальную отметку можно после проверки папки, накопителя, сети и состояния клиента. Файлы остаются на месте.
+- При временной ошибке проверки профиля Taildrop сохраняет очередь. Проверьте получателя и продолжите вручную. При смене сети очередь по-прежнему очищается.
+- После сбоя установки расписание ставится на паузу с сохранением параметров. Перед возобновлением проверьте журнал.
+- В очереди обновлений видно оставшееся время ожидания между установками на одном роутере. Для этого нужны обновлённые панели с обеих сторон. После потери ответа повторный запуск исключён.
+- Запланированные и входящие установки проверяют, нет ли отложенной перезагрузки. Во время активной очереди панель блокирует перезагрузку.
+
+**English**
+
+- Updated panels exchange up to 2,048 active lists per catalog in pages of 256 within a 1 MiB budget. Search and paging retain selections. Update both sides for more than 256 lists.
+- The receiver shows prefix limits, skipped broad networks and source usage across LAN devices. Groups capture the current selection.
+- Settings backups load 25 at a time. An unreadable record no longer blocks access to healthy backups.
+- Review uncertain Taildrive publications against the profile, USB volume, folder and live shares before releasing a local reservation. Files are untouched.
+- Taildrop preserves the queue on temporary profile lookup errors. Verify the recipient before resuming. Switching networks still clears the queue.
+- Failed installations pause scheduled updates while keeping the plan. Review the history before resuming.
+- Updated peers report how long to wait between installations. A lost response never triggers another installation.
+- Scheduled and incoming installations check for pending reboots. The panel blocks reboot during active update runs.
+
 ## 1.36.1
 
 **Русский**

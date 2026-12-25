@@ -23,6 +23,7 @@ const (
 	driveUncertain = "Не удалось подтвердить изменение. Проверьте общие папки в Taildrive перед повтором."
 	driveNotice    = "Доступ определяют правила сервера, включая ранее выданные права на запись и удаление. Откроется вся папка с вложенными файлами."
 	driveRemove    = "Доступ через Taildrive будет закрыт. Файлы останутся на накопителе."
+	driveReconcile = "Клиент не публикует эту папку. Панель снимет только свою отметку о публикации. Файлы и права доступа не изменятся."
 )
 
 var driveNameRE = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,62}$")
@@ -34,6 +35,7 @@ type driveShare struct {
 }
 type driveGrant struct {
 	Realm, Name, Volume, Path, Absolute string
+	Attempt                             string `json:",omitempty"`
 }
 
 func (g driveGrant) rule() shareRule {
@@ -43,6 +45,10 @@ func (s *Service) driveMarker(realm, name string) string {
 	return filepath.Join(s.state, "drive-owned-"+policyRevision(M{"realm": realm, "name": name})+".json")
 }
 func (s *Service) readDriveGrant(file string) (g driveGrant, ok bool) {
+	fi, err := os.Lstat(file)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 16<<10 {
+		return g, false
+	}
 	b, err := os.ReadFile(file)
 	if err != nil || len(b) > 16<<10 || json.Unmarshal(b, &g) != nil {
 		return g, false
@@ -158,6 +164,35 @@ func (s *Service) ownedDrive(realm string, it driveShare) bool {
 	g, ok := s.readDriveGrant(s.driveMarker(realm, it.Name))
 	return ok && it.Path == g.Absolute && g.Name == it.Name && realm == g.Realm
 }
+func driveOverlapWith(items []driveShare, g driveGrant, entware bool) bool {
+	for _, it := range items {
+		if strings.EqualFold(g.Name, it.Name) || pathIntersects(it.Path, g.Absolute) ||
+			entware && pathIntersects(it.Path, filepath.Join("/opt", g.Path)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Keep orphaned reservations until an operator reviews the same attempt.
+// Only expose this profile's relative USB paths, never the daemon's paths.
+func (s *Service) pendingDrive(realm string, items []driveShare) []M {
+	var pending []M
+	files, _ := filepath.Glob(filepath.Join(s.state, "drive-owned-*.json"))
+	live := make(map[string]string, len(items))
+	for _, it := range items {
+		live[it.Name] = it.Path
+	}
+	for _, file := range files {
+		g, ok := s.readDriveGrant(file)
+		if !ok || g.Realm != realm || live[g.Name] == g.Absolute {
+			continue
+		}
+		pending = append(pending, M{"name": g.Name, "path": g.Path, "mark": policyRevision(M{"change": g})})
+	}
+	return pending
+}
+
 func (s *Service) nativeView(snap M, td *taildropAPI) M {
 	realm := lanPeerRealm(snap)
 	status, items := td.driveCall(http.MethodGet, nil)
@@ -174,7 +209,11 @@ func (s *Service) nativeView(snap M, td *taildropAPI) M {
 	for _, it := range items {
 		rows = append(rows, M{"name": it.Name, "owned": s.ownedDrive(realm, it)})
 	}
-	return M{"ready": lanServiceReady(snap) && len(items) < shareLimit, "revision": driveRevision(realm, items), "shares": rows}
+	view := M{"ready": lanServiceReady(snap) && len(items) < shareLimit, "revision": driveRevision(realm, items), "shares": rows}
+	if lanServiceReady(snap) {
+		view["pending"] = s.pendingDrive(realm, items)
+	}
+	return view
 }
 
 func (s *Service) driveChange(p, snap M, td *taildropAPI, disks func() ([]usbVolume, error)) (driveGrant, error) {
@@ -196,11 +235,23 @@ func (s *Service) driveChange(p, snap M, td *taildropAPI, disks func() ([]usbVol
 		}
 		return g, E(driveChanged, 409)
 	}
-	if gs(p, "operation") != "add" || len(p) != 6 || p["confirm"] != true || !lanServiceReady(snap) || len(items) >= shareLimit {
+	reconcile := gs(p, "operation") == "reconcile"
+	if !lanServiceReady(snap) {
 		return g, E(driveBad)
 	}
-	g.Volume = gs(p, "volume")
-	g.Path = gs(p, "path")
+	if reconcile {
+		grant, ok := s.readDriveGrant(s.driveMarker(g.Realm, g.Name))
+		if len(p) != 4 || !ok || grant.Name != g.Name || grant.Realm != g.Realm || gs(p, "mark") != policyRevision(M{"change": grant}) {
+			return g, E(driveChanged, 409)
+		}
+		g = grant
+	} else {
+		if gs(p, "operation") != "add" || len(p) != 6 || p["confirm"] != true || len(items) >= shareLimit {
+			return g, E(driveBad)
+		}
+		g.Volume = gs(p, "volume")
+		g.Path = gs(p, "path")
+	}
 	vols, e := disks()
 	if e != nil {
 		return g, e
@@ -212,11 +263,16 @@ func (s *Service) driveChange(p, snap M, td *taildropAPI, disks func() ([]usbVol
 	if v.Base == g.Path || v.validate(g.rule()) != nil {
 		return g, E(driveBad)
 	}
-	g.Absolute = filepath.Join(v.root, g.Path)
-	for _, it := range items {
-		if strings.EqualFold(g.Name, it.Name) || pathIntersects(it.Path, g.Absolute) || v.Base != "" && pathIntersects(it.Path, filepath.Join("/opt", g.Path)) {
-			return g, E(driveOverlap, 409)
-		}
+	absolute := filepath.Join(v.root, g.Path)
+	if reconcile && g.Absolute != absolute {
+		return g, E(driveChanged, 409)
+	}
+	g.Absolute = absolute
+	if driveOverlapWith(items, g, v.Base != "") {
+		return g, E(driveOverlap, 409)
+	}
+	if reconcile {
+		return g, nil
 	}
 	if s.dropUSBConflict(g.Volume, g.Path) {
 		return g, E(driveOverlap, 409)
@@ -238,11 +294,18 @@ func (s *Service) planTaildrive(p, snap, record, preview M) error {
 		change["before"] = "—"
 		change["after"] = g.Name + " · USB " + g.Volume[:8] + "/" + g.Path
 		preview["message"] = driveNotice
+	} else if gs(p, "operation") == "reconcile" {
+		change["before"] = g.Name + " · USB " + g.Volume[:8] + "/" + g.Path
+		preview["message"] = driveReconcile
 	}
 	preview["changes"] = []M{change}
 	return nil
 }
 func (s *Service) applyTaildrive(record M) (any, error) {
+	if !s.profileGate.TryRLock() {
+		return nil, E(profileBusy, 409)
+	}
+	defer s.profileGate.RUnlock()
 	s.shares.mu.Lock()
 	defer s.shares.mu.Unlock()
 	snap, e := s.ts.snapshot(true)
@@ -264,6 +327,19 @@ func (s *Service) commitDrive(record, snap M, td *taildropAPI, disks func() ([]u
 		return nil, E(driveChanged, 409)
 	}
 	marker := s.driveMarker(g.Realm, g.Name)
+	if gs(p, "operation") == "reconcile" {
+		// Check once more after USB validation. A delayed PUT must not be
+		// mistaken for an orphan. Never send DELETE for an absent share.
+		status, items := td.driveCall(http.MethodGet, nil)
+		current, ok := s.readDriveGrant(marker)
+		if status != 200 || driveRevision(g.Realm, items) != gs(p, "revision") || !ok || current != g {
+			return nil, E(driveChanged, 409)
+		}
+		if os.Remove(marker) != nil {
+			return nil, E(driveUncertain, 409)
+		}
+		return M{"ok": true}, nil
+	}
 	removing := gs(p, "operation") == "remove"
 	if removing {
 		if code, _ := td.driveCall(http.MethodDelete, []byte(g.Name)); code != 204 {
@@ -272,6 +348,7 @@ func (s *Service) commitDrive(record, snap M, td *taildropAPI, disks func() ([]u
 	} else {
 		// Write ownership before exposing a directory. Retain the record on
 		// ambiguous transport errors so that a successful share can be revoked.
+		g.Attempt = randHex(12)
 		if writeJSON(marker, g) != nil {
 			return nil, E(shareError, 500)
 		}

@@ -25,6 +25,8 @@ type fleetQueue struct {
 	mu      sync.Mutex
 	ctx     context.Context
 	active  string
+	waitID  string
+	until   time.Time
 	scanned bool
 	armed   map[string]fleetClock
 }
@@ -102,14 +104,20 @@ func (b *fleetJournal) revision() string {
 }
 func fleetQueueTerminal(v string) bool {
 	switch v {
-	case "done", "current", "failed", "rolled_back", "denied", "offline", "interrupted":
+	case "done", "current", "failed", "rolled_back", "denied", "offline", "interrupted", "busy":
 		return true
 	}
 	return false
 }
 func (b *fleetJournal) running() bool { return len(b.History) > 0 && b.History[0].Status == "running" }
 func (b *fleetJournal) valid(realm string) bool {
-	if b.Realm != realm || !planIDRE.MatchString(b.Generation) || !b.Schedule.valid() ||
+	// Older journals lost the plan on failure. Accept their empty paused
+	// record, but validate a retained plan as strictly as an enabled one.
+	plan := b.Schedule
+	if b.Paused && plan.Kind != "" {
+		plan.Enabled = true
+	}
+	if b.Realm != realm || !planIDRE.MatchString(b.Generation) || !plan.valid() ||
 		b.Paused && b.Schedule.Enabled || b.LastMinute < 0 || b.History == nil || len(b.History) > fleetHistoryLimit {
 		return false
 	}
@@ -214,7 +222,7 @@ func (b *fleetJournal) finish(status string) {
 	}
 	if b.Schedule.Enabled && (status == "interrupted" || status == "failed" || status == "rolled_back") {
 		b.Paused = true
-		b.Schedule = emptyFleetSchedule()
+		b.Schedule.Enabled = false
 		b.Generation = randHex(16)
 	}
 }
@@ -226,7 +234,12 @@ func (s *Service) fleetQueueView(realm string) (M, error) {
 	if e != nil {
 		return nil, e
 	}
-	return M{"realm": realm, "revision": b.revision(), "schedule": b.Schedule, "paused": b.Paused, "history": b.History, "busy": q.active != "" || b.running()}, nil
+	view := M{"realm": realm, "revision": b.revision(), "schedule": b.Schedule, "paused": b.Paused, "history": b.History, "busy": q.active != "" || b.running()}
+	if left := time.Until(q.until); q.active == realm && left > 0 {
+		view["waiting_id"] = q.waitID
+		view["retry_after"] = int((left + time.Second - 1) / time.Second)
+	}
+	return view, nil
 }
 func (s *Service) fleetSetSchedule(realm, revision string, c fleetSchedule) error {
 	q := &s.fleet.queue
@@ -265,6 +278,9 @@ func (s *Service) startFleetRun(realm, kind, version string, ids []string, now t
 	q := &s.fleet.queue
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if e := s.checkReboot("fleet-run", false); e != nil {
+		return e
+	}
 	if q.active != "" || q.ctx == nil || q.ctx.Err() != nil || s.updateActive() {
 		return E(fleetQueueBusy, 409)
 	}
@@ -422,7 +438,7 @@ func (s *Service) fleetDue(now time.Time) bool {
 	return false
 }
 func (s *Service) tickFleet(now time.Time) {
-	if !s.fleetDue(now) || !s.profileGate.TryRLock() {
+	if s.checkReboot("fleet-run", false) != nil || !s.fleetDue(now) || !s.profileGate.TryRLock() {
 		return
 	}
 	defer s.profileGate.RUnlock()
