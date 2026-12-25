@@ -198,7 +198,7 @@ Open **Network rules → Route publishing**. A home router and an office router 
    For individual policies, leave global egress on the router default. The panel checks the router’s mark and routing table. The `TSK_PUB4` chain marks packets and connections arriving from Tailscale for the selected networks. Overlapping destinations across different policies prevent application. Native static routes and **Subnets and DNS** remain separate.
    List capacity depends on the compact JSON size. The catalog can occupy up to 512 KiB and the full request including the active projection up to 1 MiB. Check the size below the lists. Search live routes and browse them in pages of 50. Use public IPv4 network masks from `/14` to `/32`. Public IPv6 entries are retained for editing and export. These rules publish IPv4 only. Receivers may impose stricter limits on prefix sizes and route counts.
 3. Check route approval and access rules on the controller, including newly resolved addresses. Avoid duplicate prefixes across sources. Tailscale treats them as alternative paths to the same address.
-4. On the receiver, allow LAN clients under **Device access**. In **Receive routes**, choose clients and one or more sources. Select individual devices, everyone currently listed or everyone except selected devices. Repeat for other groups, save reception and review the result. The last selection replaces previous sources for the selected clients. Include new clients separately. Choose **Do not accept** to exclude public routes or **Follow access mode** to restore normal access rules. Local grants and advertisements stay separate.
+4. Add clients under **Device access** on the receiving router. In **Receive routes**, choose **Add group** for a persistent rule or **Select devices** for a one-time assignment. Pick the sources, save reception and review the changes. Existing one-time assignments keep their scope.
 5. On iPhone, use [ZHeadscale 0.19.0](https://github.com/Zhanchuraev/ZHeadscale/releases/tag/v0.19.0) or later. To publish from the phone, keep the tunnel connected and check which network the phone is using.
 
 #### Named lists and split DNS
@@ -209,7 +209,16 @@ The optional LAN DNS listener accepts only selected IP/MAC pairs on their bridge
 
 **List exchange in 1.36.2.** Two updated panels can exchange up to 2,048 active named lists in pages of 256 within a 1 MiB catalog. Earlier readers cannot load catalogs larger than 256 lists. Upgrade both panels or keep at most 256 lists active. These limits are independent of the number of IP routes advertised. List access does not grant route access.
 
-The receiving configuration supports eight filtered sources and 2,048 list assignments across all devices. One list assigned to three clients counts three times. Both all-device options capture the current device list. Add future clients separately. Unfiltered external routes support /24–/32. A named list supports /14–/32.
+### Public route groups
+
+1. Under **Device access**, select **Per device** and add clients. Joining Wi-Fi or plugging in a cable grants no group access.
+2. Go to **Route publishing → Receive routes → Add group**. Name it and choose **All devices**, **Selected devices** or **All except selected**. The first and last options include future entries in **Device access**. Membership and exceptions use MAC addresses. Update the IP/MAC pair under **Device access** after an address change.
+3. Choose sources, optional named lists and optional DNS on port 42588. DNS also requires client configuration. Save the group, save reception, review and apply.
+4. Move specific groups above general ones with the arrows. For example, assign TVs to the home router first and all other clients to the office router second. Denied devices never participate.
+
+**First match wins.** Exceptions continue to the next group. When no group matches, individual settings apply. To turn off automatic reception for certain devices, put a **Do not accept** group first. An unavailable source never triggers fallback to a lower group. Fixed permissions, private subnets, port limits, schedules, advertisements and Exit Node remain independent.
+
+Up to 16 groups cover the 16 entries in **Device access**, with up to 64 sources per group. The eight filtered sources and 2,048 list assignments are checked separately for individual choices, group definitions and effective assignments. A list applied to three clients costs three assignments. Exceeding capacity rejects the edit. Switching off device access or removing the last device rule also clears groups after confirmation. Unfiltered external routes support /24–/32. A named list supports /14–/32.
 
 As of 1.36.1, optional LAN split DNS considers all names in the received lists, including entries beyond 1,024. The most specific suffix wins. If sources conflict on that suffix, the panel does not fall back to a broader domain. An incomplete refresh pauses that client's split DNS until all selected lists are available. List filtering still supports up to eight sources and a response of up to 1 MiB per source.
 

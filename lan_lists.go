@@ -45,6 +45,8 @@ func lanListSelectors(c M, raw any) error {
 					return E(listChoiceInvalid)
 				}
 			}
+			// A group and multiple devices can share the input slice.
+			keys = slices.Clone(keys)
 			slices.Sort(keys)
 			saved[id] = slices.Compact(keys)
 		}

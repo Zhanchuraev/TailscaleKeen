@@ -526,7 +526,7 @@ func (n *networkRuntime) changeLAN(p M) (M, error) {
 	if e = netUnlink(n.path("lan-access-pending.json")); e != nil {
 		return nil, e
 	}
-	return M{"message": "Правила доступа сохранены", "lan_access": c}, nil
+	return M{"message": "Правила доступа сохранены", "lan_access": lanEditorPolicy(c)}, nil
 }
 func (n *networkRuntime) reconcileLAN(recoverOnly bool) error {
 	if e := n.pendingLAN(); e != nil {

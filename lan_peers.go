@@ -81,13 +81,8 @@ func lanBindPeers(c, snap, prior M, local []netip.Prefix, tun string) error {
 			}
 		}
 	}
-	for row, raw := range gm(c, "public_sources") {
-		self := idOf(gm(snap, "self"))
-		for _, id := range strList(raw) {
-			if self == "" || gs(gm(snap, "prefs"), "ControlURL") == "" || id == self || (!known[id] && !slices.Contains(strList(gm(prior, "public_sources")[row]), id)) {
-				return E(lanInvalidExternal, 409)
-			}
-		}
+	if err := lanBindPublicSources(c, prior, snap, known); err != nil {
+		return err
 	}
 	c["peer_realm"] = realm
 	c["peer_routes"] = lanResolvePeers(c, snap, local, tun)

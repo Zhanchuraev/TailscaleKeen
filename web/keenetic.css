@@ -992,6 +992,21 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 .pub-named details{margin:0 0 8px 8px}
 .pub-addresses{margin:6px 0;font-size:13px;max-height:140px;overflow:auto}
 .pub-dialog #pub-sources:has(.pub-named:not([hidden])){max-height:38vh}
+#receiver-form .pub-tools h3{margin:0 auto 0 0}
+#pub-groups{margin:18px 0 28px}
+#receiver-form .pub-tools+p{margin:8px 0 14px}
+#pub-groups .pub-table td:last-child{width:26%}
+#pub-groups .pub-tools>span:has([data-move]){white-space:nowrap}
+#pub-groups [data-move="-1"] .icon{transform:rotate(90deg)}
+#pub-groups [data-move="1"] .icon{transform:rotate(-90deg)}
+#pub-groups [data-move]:disabled{color:var(--muted);opacity:.45}
+#pub-members-hint,.pub-group-name{margin:12px 0;overflow-wrap:anywhere}
+@container publication (max-width:720px) {
+ #pub-groups .pub-table td:last-child{width:100%;margin-left:0}
+ #pub-groups .pub-tools>button,#pub-assign{min-height:40px}
+ #pub-groups td .pub-tools{justify-content:space-between}
+ #pub-groups .icon-button{min-width:40px;height:40px}
+}
 
 /* One choice field throughout the panel. Keep native form semantics and
    the platform picker where customizable select is unavailable. */

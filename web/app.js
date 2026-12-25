@@ -755,7 +755,8 @@ const publicRoutes=(()=>{
   if(!root)return;
   const state=data.lan_access||{},revision=data.lan_access_revision;
   const devices=state.mode==='selected'?(state.devices||[]).filter(row=>state.device_modes?.[row]!=='deny'):[];
-  if(!data.route_sources||!devices.length||!state.bridges||!state.grants||!state.device_modes||!revision){
+  const groups=data.route_groups===true&&state.mode==='selected'?(state.public_groups||[]):undefined;
+  if(!data.route_sources||(!devices.length&&!groups)||!state.bridges||!state.grants||!state.device_modes||!revision){
    root.innerHTML=`<a class="button-link" href="#lan-access">${uiText("Принимать внешние маршруты")}</a><p class="muted small">${uiText("В разделе «Доступ устройств» добавьте устройство и выберите источники внешних маршрутов.")}</p>`;
    root.nextElementSibling.hidden=true;
    return;
@@ -764,7 +765,7 @@ const publicRoutes=(()=>{
   const name=id=>peers.get(id)?.HostName||'#'+id;
   const draft=new Map(Object.entries(state.public_sources||{}));
   if(data.route_catalog){
-   publicationPanel.receive(root,state,revision,devices,peers,name);
+   publicationPanel.receive(root,state,revision,devices,peers,name,groups,state.group_matches||{});
    return;
   }
   const rows=devices.map((row,i)=>`<option value="${i}">${E(row.split(' ')[0])}</option>`).join('');
@@ -1558,6 +1559,8 @@ function bindLanAccess(){
  const grants=new Map((state.devices||[]).map(device=>[device,new Set(state.grants?.[device]??state.subnets)]));
  const peerGrants=new Map((state.devices||[]).map(device=>[device,new Set(state.peer_grants?.[device]||[])]));
  const externalSupported=data.route_sources===true;
+ const groups=data.route_groups===true?state.public_groups||[]:[];
+ const groupFor=row=>groups.length&&deviceModes.get(row)!=='deny'?publicationPanel.groupAssignments([row],groups).get(row):undefined;
  // Missing = follow the existing access mode, empty = no automatic public routes.
  const externalSources=new Map(Object.entries(externalSupported?state.public_sources||{}:{}));
  const deviceModes=new Map((state.devices||[]).map(device=>[device,state.device_modes?.[device]||
@@ -1628,6 +1631,14 @@ function bindLanAccess(){
  }
 
  function externalField(){
+  const group=groupFor(active);
+  if(group){
+   const sources=group.sources.map(id=>E(peerName(id))).join(', ')||uiText("Не принимать");
+   return `<section class="lan-mode-info"><strong>${uiText("Группа приёма")} · ${E(group.name)}</strong>
+    <p>${sources}${group.dns?' · DNS 42588':''}</p>
+    <a href="#publish" data-receive-group>${uiText("Приём маршрутов")}</a>
+    <p class="muted small">${uiText("Пока действует группа, индивидуальные настройки приёма сохраняются в резерве.")}</p></section>`;
+  }
   const follow=!externalSources.has(active);
   return publicRoutes.sourceControls(active,follow&&(hasPeers(active)||deviceModes.get(active)==='all'),follow,externalSources.get(active)||[],peers,peerName);
  }
@@ -1638,7 +1649,7 @@ function bindLanAccess(){
    `<button type="button" class="quiet" data-lan-peer-remove="${E(id)}" aria-label="${E(uiText("Убрать источник")+' '+peerName(id))}">${uiText("Убрать")}</button></div>`).join('');
   const choices=peerOptions();
   return `<section class="lan-peer-section"><h3>${uiText("Подсети от устройств Tailscale")}</h3>`+
-   `<p class="muted small">${externalSources.has(active)?uiText("Ниже показаны все подсети источников до фильтрации внешних адресов. Доступ уточняется при проверке изменений."):uiText("Клиент получит доступ к текущим и новым IPv4-подсетям выбранных устройств. Выход в интернет останется прежним.")}</p>`+
+   `<p class="muted small">${(externalSources.has(active)||groupFor(active))?uiText("Ниже показаны все подсети источников до фильтрации внешних адресов. Доступ уточняется при проверке изменений."):uiText("Клиент получит доступ к текущим и новым IPv4-подсетям выбранных устройств. Выход в интернет останется прежним.")}</p>`+
    `<div data-lan-peer-rows>${rows}</div>`+
    `<div class="lan-peer-picker" ${choices?'':'hidden'}><select data-lan-peer aria-label="${uiText("Источник подсетей")}"><option value="">${uiText("Выберите устройство Tailscale")}</option>${choices}</select>`+
    `<button type="button" data-lan-peer-add disabled>${uiText("Добавить")}</button></div>`+
@@ -1656,12 +1667,12 @@ function bindLanAccess(){
    focusPeer();
   };
   $$('[data-lan-peer-remove]',editor).forEach(button=>button.onclick=()=>{
-   if(peerGrants.get(active).size===1&&!routes().length&&grants.size===1&&state.mode==='selected'&&!externalSources.has(active)){
+   if(peerGrants.get(active).size===1&&!routes().length&&grants.size===1&&state.mode==='selected'&&!externalSources.has(active)&&!groupFor(active)){
     removeDevice();
     return;
    }
    peerGrants.get(active).delete(button.dataset.lanPeerRemove);
-   if(!peerGrants.get(active).size&&(deviceModes.get(active)==='mixed'||externalSources.has(active)))deviceModes.set(active,'manual');
+   if(!peerGrants.get(active).size&&(deviceModes.get(active)==='mixed'||externalSources.has(active)||groupFor(active)))deviceModes.set(active,'manual');
    render();
    focusPeer();
   });
@@ -1769,7 +1780,7 @@ function bindLanAccess(){
    '</select></label>'+
    (access!=='deny'&&externalSupported?externalField():'')+
    (access==='deny'?'':lanLimitView(limits.get(active),expandedLimits.has(active)))+
-   (access==='all'?`<section class="lan-mode-info"><p>${externalSources.has(active)?uiText("Ниже показаны все подсети источников до фильтрации внешних адресов. Доступ уточняется при проверке изменений."):uiText("Все подходящие IPv4-подсети этой сети Tailscale, включая новые. Локальные сети и маршрут выхода в интернет исключены.")}</p>`+
+   (access==='all'?`<section class="lan-mode-info"><p>${(externalSources.has(active)||groupFor(active))?uiText("Ниже показаны все подсети источников до фильтрации внешних адресов. Доступ уточняется при проверке изменений."):uiText("Все подходящие IPv4-подсети этой сети Tailscale, включая новые. Локальные сети и маршрут выхода в интернет исключены.")}</p>`+
     `<div class="muted small" data-lan-automatic>${automaticDetail()}</div></section>`:'')+
    (access==='deny'?`<p class="lan-mode-info">${uiText("Роутер заблокирует IPv4-трафик этого устройства через Tailscale, включая Exit Node. Обычный выход через WAN сохранится.")}</p>`:'')+
    (hasPeers(active)?peerRows()+
@@ -1789,8 +1800,14 @@ function bindLanAccess(){
    render();
    $('[data-lan-mode]',editor).focus();
   };
+  const groupLink=$('[data-receive-group]',editor);
+  if(groupLink)groupLink.onclick=e=>{
+   if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+   e.preventDefault();
+   settingsSearch.choose({page:'publish',selector:'#route-receive'});
+  };
   if(access!=='deny')bindLimits(active);
-  if(access!=='deny'&&externalSupported)publicRoutes.bindSourceControls(editor,active,externalSources,()=>{
+  if(access!=='deny'&&externalSupported&&!groupFor(active))publicRoutes.bindSourceControls(editor,active,externalSources,()=>{
    if(externalSources.has(active)&&hasPeers(active)&&!peerGrants.get(active).size)deviceModes.set(active,'manual');
    render();
   },peers);
@@ -1848,7 +1865,8 @@ function bindLanAccess(){
    '<span class="lan-device-count">'+(hasManual(device)?available.filter(route=>grants.get(device).has(route)).length+` ${uiText("из")} `+available.length:'')+
    (hasPeers(device)?`<small>${uiText("Источники")} · ${peerGrants.get(device).size}</small>`:'')+
    (deviceModes.get(device)==='all'?`<small>${uiText("Все сети")}</small>`:'')+
-   (deviceModes.get(device)!=='deny'&&externalSources.get(device)?.length?`<small>${uiText("Внешние маршруты")}</small>`:'')+
+   (groupFor(device)?`<small>${uiText("Группа приёма")} · ${E(groupFor(device).name)}</small>`:
+    deviceModes.get(device)!=='deny'&&externalSources.get(device)?.length?`<small>${uiText("Внешние маршруты")}</small>`:'')+
    (deviceModes.get(device)!=='deny'&&limits.has(device)?`<small>${uiText("Ограничения")}</small>`:'')+
    (deviceModes.get(device)==='deny'?uiText("Запрещено"):'')+'</span></button>').join('');
   $$('[data-lan-index]',devices).forEach(button=>button.onclick=()=>{
@@ -1942,7 +1960,14 @@ function bindLanAccess(){
   if(grants.size>=16&&!grants.has(device)){toast(uiText("Можно добавить до 16 устройств."),true);return;}
   if(!grants.has(device))grants.set(device,new Set());
   if(!peerGrants.has(device))peerGrants.set(device,new Set());
-  if(!deviceModes.has(device))deviceModes.set(device,routes().length?'manual':'peers');
+  if(!deviceModes.has(device)){
+   // A group alone can make a new client useful. Removing it must never
+   // turn a group-only choice into an inherited wildcard subscription.
+   if(groupFor(device)){
+    deviceModes.set(device,'manual');
+    externalSources.set(device,[]);
+   }else deviceModes.set(device,routes().length?'manual':'peers');
+  }
   deviceBridges.set(device,bridge);
   active=device;
   render();
@@ -2007,6 +2032,7 @@ function bindLanAccess(){
     params.peer_grants=Object.fromEntries(params.devices.map(device=>[device,hasPeers(device)?[...peerGrants.get(device)].sort():[]]));
    }
   }else if(state.limits)params.limits={};
+  if(groups.length)params.public_groups=mode.value==='selected'?groups:[];
   if(externalSupported){
    const explicit=params.devices.filter(device=>deviceModes.get(device)!=='deny'&&externalSources.has(device));
    if(explicit.length||state.public_sources)params.public_sources=Object.fromEntries(explicit.map(device=>[device,externalSources.get(device)]));
@@ -2071,7 +2097,7 @@ function bindLanAccess(){
     return;
    }
    const missing=params.devices.find(device=>(hasPeers(device)&&!peerGrants.get(device).size)||
-    (deviceModes.get(device)==='manual'&&!params.subnets.length&&!externalSources.has(device)));
+    (deviceModes.get(device)==='manual'&&!params.subnets.length&&!externalSources.has(device)&&!groupFor(device)));
    if(missing){
     active=missing;
     render();
@@ -2167,6 +2193,12 @@ function routeDetails(label,values){
 }
 function previewChange(c,action,params){
  const title=`<strong>${E(labels[c.name]||panelMessage(c.name))}</strong>`;
+ if(action==='lan_access'&&c.name==='Группы внешних маршрутов'&&Array.isArray(c.before)&&Array.isArray(c.after)){
+  const lines=items=>items.map(line=>line.replace(/^(Все устройства|Все, кроме выбранных|Выбранные устройства)(?= · )/,uiText)
+   .replace(/Не принимать(?= · DNS [–+]$)/,uiText("Не принимать")));
+  const list=(label,items)=>items.length>12?routeDetails(label,items):`<div><strong>${E(label)}</strong>${items.map(text=>`<div>${E(text)}</div>`).join('')||E(uiText("Нет"))}</div>`;
+  return `<div class="change-row">${title}${list(uiText("До изменения"),lines(c.before))}${list(uiText("После изменения"),lines(c.after))}</div>`;
+ }
  if((action==='lan_access'||action==='public_routes'||action==='settings'&&c.name==='Объявляемые подсети')&&
     Array.isArray(c.before)&&Array.isArray(c.after)&&(c.before.length>12||c.after.length>12)){
   return `<div class="change-row">${title}${routeDetails(uiText("До изменения"),c.before)}${routeDetails(uiText("После изменения"),c.after)}</div>`;
@@ -2187,7 +2219,7 @@ async function plan(action,params={},revision,editor=null){
  try{
   const body={action,params};
   if(revision!==undefined)body.lan_revision=revision;
-  if((action==='public_routes'||action==='settings'&&params.routes)&&new TextEncoder().encode(JSON.stringify(body)).length>1024*1024)
+  if((action==='lan_access'||action==='public_routes'||action==='settings'&&params.routes)&&new TextEncoder().encode(JSON.stringify(body)).length>1024*1024)
    throw Error(uiText("Размер запроса превышает 1 МиБ. Уменьшите объём списков."));
   const preview=await api('/api/actions/plan',body);
   if(origin!==$('#main').firstElementChild||!session.authenticated||(savedDraft&&savedDraft.snapshot!==savedDraft.editor?.snapshot())){
@@ -2240,7 +2272,7 @@ async function plan(action,params={},revision,editor=null){
 }
 function formatValue(x,field,action,params){
  if(policyHook.handles(action)&&typeof x==='string')return panelMessage(x);
- if(action==='lan_access'&&field.startsWith('Маршруты внешних адресов · ')&&['Как в режиме доступа','Не принимать'].includes(x))return uiText(x);
+ if(action==='lan_access'&&(field.startsWith('Маршруты внешних адресов · ')||field.startsWith('Личные источники · '))&&['Как в режиме доступа','Не принимать'].includes(x))return uiText(x);
  if((field==='Резервный выход'||action==='site_route')&&x==='Выкл.')return uiText(x);
  if(action==='egress'&&['Как настроено в роутере','Основной провайдер — напрямую'].includes(x))return uiText(x);
  if(typeof x==='string'&&field.startsWith('Ограничения IPv4 · ')){

@@ -221,7 +221,7 @@ func (s *Service) dashboard() (M, error) {
 		"tailscale":      snap,
 		"exit_failover":  s.exitInfo(snap),
 		"devices":        devs,
-		"lan_access":     lan, "public_grants": lanPublicGrants(lan), "route_sources": true, "route_catalog": true, "list_realm": lanPeerRealm(snap),
+		"lan_access":     lanEditorPolicy(lan), "route_groups": true, "public_grants": lanPublicGrants(lan), "route_sources": true, "route_catalog": true, "list_realm": lanPeerRealm(snap),
 		"lan_access_revision": lanRevision(lan),
 		"awg_trial":           s.awgPublicTrial(),
 		"jobs":                jobs,

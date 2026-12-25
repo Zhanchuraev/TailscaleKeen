@@ -60,6 +60,17 @@ Use only for applications intended for the public internet. Select a local HTTP 
 
 Availability requires an official Tailscale network, MagicDNS, HTTPS and permitted Funnel ports (443, 8443, 10000). Tailscale manages public links and can keep them running while the panel is stopped. If the result is uncertain, check `tailscale funnel status`.
 
+## Public route groups
+
+1. Under **Device access**, select **Per device** and add clients. Joining Wi-Fi or plugging in a cable grants no group access.
+2. Go to **Route publishing → Receive routes → Add group**. Name it and choose **All devices**, **Selected devices** or **All except selected**. The first and last options include future entries in **Device access**. Membership and exceptions use MAC addresses. Update the IP/MAC pair under **Device access** after an address change.
+3. Choose sources, optional named lists and optional DNS on port 42588. DNS also requires client configuration. Save the group, save reception, review and apply.
+4. Move specific groups above general ones with the arrows. For example, assign TVs to the home router first and all other clients to the office router second. Denied devices never participate.
+
+**First match wins.** Exceptions continue to the next group. When no group matches, individual settings apply. To turn off automatic reception for certain devices, put a **Do not accept** group first. An unavailable source never triggers fallback to a lower group. Fixed permissions, private subnets, port limits, schedules, advertisements and Exit Node remain independent.
+
+Up to 16 groups cover the 16 entries in **Device access**, with up to 64 sources per group. The eight filtered sources and 2,048 list assignments are checked separately for individual choices, group definitions and effective assignments. A list applied to three clients costs three assignments. Exceeding capacity rejects the edit. Switching off device access or removing the last device rule also clears groups after confirmation.
+
 ## Access a LAN device
 
 1. Open **Ports and services → LAN devices → Add rule**. Only connected clients with an unambiguous IPv4, MAC and local segment are offered. Reserve the NAS address in Keenetic if it changes frequently.

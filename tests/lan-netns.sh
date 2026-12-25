@@ -104,7 +104,26 @@ fi
 device_mode() {
     TSK_PACKET_NAMESPACE=1 TSK_PACKET_MODE="$1" "$TSK_PACKET_TEST" -test.run '^TestLANPeerPacketNamespace$'
 }
+# This address exists only on the isolated remote loopback. A lower
+# priority guard prevents probes from succeeding via the default exit.
+ip -n remote addr add 8.8.8.8/32 dev lo
+ip route add 8.8.8.8/32 via 203.0.113.2 dev opkgtun0 onlink table 52
+ip rule add pref 108 to 8.8.8.8/32 unreachable
+device_mode group
+probe home 8.8.8.8
+if probe guest 8.8.8.8; then
+    echo 'Group included an unlisted LAN client' >&2
+    exit 1
+fi
+device_mode except
+if probe home 8.8.8.8; then
+    echo 'Group exception did not withdraw the route' >&2
+    exit 1
+fi
 device_mode all
+ip rule del pref 108 to 8.8.8.8/32 unreachable
+ip route del 8.8.8.8/32 table 52
+ip -n remote addr del 8.8.8.8/32 dev lo
 probe home 198.51.100.38
 probe guest 198.51.100.38
 # Two listening ports, one permitted. Test through the real forwarding path.

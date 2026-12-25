@@ -1,5 +1,21 @@
 # Изменения
 
+## 1.37.0
+
+**Русский**
+
+- В **Публикации маршрутов → Приём маршрутов** появились постоянные группы. Выберите все устройства, отмеченные устройства или все, кроме отмеченных. Новые клиенты учитываются после добавления в **Доступ устройств**.
+- Для каждой группы можно указать несколько источников, выбрать списки, настроить DNS на порту 42588 или отключить приём внешних маршрутов. Срабатывает первая подходящая группа. Порядок меняется стрелками.
+- В карточке устройства видна его группа. Индивидуальные настройки возвращаются при выходе из всех групп. Запрет доступа, ограничения по портам, расписания и ручные разрешения сохраняются.
+- Обновление не создаёт групп. Ранее сделанные массовые назначения остаются индивидуальными.
+
+**English**
+
+- **Route publishing → Receive routes** now supports persistent groups for all listed devices, selected devices or all except selected devices. New clients become eligible when added to **Device access**.
+- Choose multiple sources, named lists and optional DNS on port 42588 for each group, or disable public route reception. The first matching group wins. Use the arrows to change priority.
+- Device access shows the matching group. Individual settings resume when no group matches. Denied devices, port limits, schedules and fixed permissions remain in effect.
+- Upgrading creates no groups. Earlier bulk assignments remain individual settings.
+
 ## 1.36.2
 
 **Русский**

@@ -55,7 +55,7 @@ func lanNormalize(p M) (M, error) {
 		bkey = "bridges"
 	}
 	for key := range p {
-		if key != bkey && key != "mode" && key != "devices" && key != "subnets" && key != "grants" && key != "public_sources" && key != "public_lists" && key != "public_dns" && key != "peer_grants" && key != "device_modes" && key != "limits" {
+		if key != bkey && key != "mode" && key != "devices" && key != "subnets" && key != "grants" && key != "public_groups" && key != "public_sources" && key != "public_lists" && key != "public_dns" && key != "peer_grants" && key != "device_modes" && key != "limits" {
 			return nil, E("Укажите режим, сегменты LAN, устройства и подсети")
 		}
 	}
@@ -193,6 +193,13 @@ func lanNormalize(p M) (M, error) {
 	}
 	if raw, present := p["limits"]; present {
 		if err := lanLimits(m, raw); err != nil {
+			return nil, err
+		}
+	}
+	if raw, present := p["public_groups"]; present {
+		// lanApplyGroups validates saved groups as well as the final rows.
+		m["public_groups"] = raw
+		if err := lanApplyGroups(m); err != nil {
 			return nil, err
 		}
 	}
@@ -376,19 +383,25 @@ func (n *networkRuntime) lanWanted(params, snap, prior M) (M, error) {
 	if gs(c, "mode") == "off" {
 		return c, nil
 	}
+	// A stale editor must not replace the group policy with a snapshot of
+	// effective recipients. Removal always includes an explicit empty array.
+	if _, ok := params["public_groups"]; !ok && prior["public_groups"] != nil {
+		return nil, E(lanGroupsStale, 409)
+	}
+	base := lanGroupBase(prior)
 	if c["bridges"] == nil && prior["bridges"] != nil {
 		return nil, E("Обновите страницу и проверьте выбранные сегменты", 409)
 	}
 	if gs(c, "mode") == "selected" && c["grants"] == nil && prior["grants"] != nil {
 		return nil, E("Обновите страницу и проверьте индивидуальные разрешения", 409)
 	}
-	if _, present := params["public_dns"]; !present && gs(c, "mode") == "selected" && len(strList(prior["public_dns"])) > 0 {
+	if _, present := params["public_dns"]; !present && gs(c, "mode") == "selected" && len(strList(base["public_dns"])) > 0 {
 		return nil, E(listChoiceInvalid, 409)
 	}
-	if _, present := params["public_lists"]; !present && gs(c, "mode") == "selected" && len(gm(prior, "public_lists")) > 0 {
+	if _, present := params["public_lists"]; !present && gs(c, "mode") == "selected" && len(gm(base, "public_lists")) > 0 {
 		return nil, E(listChoiceInvalid, 409)
 	}
-	if _, present := params["public_sources"]; !present && gs(c, "mode") == "selected" && len(gm(prior, "public_sources")) > 0 {
+	if _, present := params["public_sources"]; !present && gs(c, "mode") == "selected" && len(gm(base, "public_sources")) > 0 {
 		return nil, E(lanInvalidExternal, 409)
 	}
 	if _, present := params["peer_grants"]; !present && gs(c, "mode") == "selected" && len(gm(prior, "peer_grants")) > 0 {
@@ -531,6 +544,7 @@ func (n *networkRuntime) lanPreview(params M) (M, error) {
 	if wanted["bridges"] != nil && prior["bridges"] == nil && len(lanManagedSubnets(wanted)) > 0 {
 		add("Через Tailscale из остальных сегментов", "По системным правилам", "Закрыто к указанным подсетям")
 	}
+	lanGroupPreview(prior, wanted, snap, add)
 	before, after := lanGrants(prior), lanGrants(wanted)
 	for _, row := range netUnique(append(netSorted(before), netSorted(after)...)) {
 		add("Режим доступа · "+row, lanModeName(prior, row), lanModeName(wanted, row))

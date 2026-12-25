@@ -36,7 +36,7 @@ function initSettingsSearch(){
   ['publish','h1','Публикация маршрутов','advertise routes публикация публичные домены список ipv4 опубликовать'],
   ['publish','#pub-dns','Маршруты DNS','списки доменов domains lists'],
   ['publish','#public-routes','Раздавать маршруты','точные домены ip sites domains manually внешние адреса подсети'],
-  ['publish','#route-receive','Принимать внешние маршруты','источник приём source receive external routes'],
+  ['publish','#route-receive','Принимать внешние маршруты','источник приём группы устройств исключения source receive external routes groups exceptions'],
   ['publish','#egress-section','Выход для внешних адресов','провайдер policy выход публичных маршрутов'],
   ['routes','[name=snat]','SNAT для маршрутов подсетей','masquerade nat подмена адреса'],
   ['routes','[name=stateful]','Фильтрация перенаправленных соединений','stateful filtering'],
@@ -161,5 +161,5 @@ function initSettingsSearch(){
   if(e.target.isContentEditable||e.target.closest('input,textarea,select')||$('dialog[open]')||!session.authenticated||!data)return;
   e.preventDefault();show();
  });
- return {focusTarget,takeTarget(){const item=pending;pending=null;return item}};
+ return {focusTarget,choose,takeTarget(){const item=pending;pending=null;return item}};
 }

@@ -555,54 +555,144 @@ const publicationPanel=(()=>{
   paint();
   select($('.pub-tabs [aria-selected=true]').id.slice(4));
  }
- // A bulk edit changes public_sources only. Do not enrol new LAN clients
- // or replace the existing grants, segment filters, ports or schedules.
- function receive(root,state,revision,devices,peers,name){
+ // Keep individual choices intact, even when a higher-priority group wins.
+ // Match only the eligible rows supplied by receiveEditor, by MAC rather than IP.
+ const clientMAC=row=>row.split(' ')[1].toLowerCase().replace(/-/g,':');
+ const scopes={selected:'Выбранные устройства',all:'Все устройства',except:'Все, кроме выбранных'};
+ function groupAssignments(devices,groups=[]){
+  const result=new Map();
+  for(const group of groups){
+   const members=new Set(group.members);
+   for(const row of devices)if(!result.has(row)){
+    const included=members.has(clientMAC(row));
+    if(group.scope==='all'||group.scope==='selected'&&included||group.scope==='except'&&!included)result.set(row,group);
+   }
+  }
+  return result;
+ }
+ function receive(root,state,revision,devices,peers,name,groups,matches){
+  const supported=Array.isArray(groups);
+  let rules=supported?groups.map(({name,scope,members,sources,lists,dns})=>({name,scope,members,sources,lists,...(dns?{dns}:{})})):[];
   const draft=new Map(Object.entries(state.public_sources||{}));
   const filters=new Map(Object.entries(state.public_lists||{})),dns=new Set(state.public_dns||[]);
   const order=map=>[...map].sort(([a],[b])=>a.localeCompare(b));
-  const snapshot=()=>JSON.stringify([order(draft),order(filters),[...dns].sort()]);
+  const snapshot=()=>JSON.stringify([order(draft),order(filters),[...dns].sort(),rules]);
   let initial=snapshot();
   root.innerHTML=`<form id="receiver-form">
-   <div class="pub-tools"><button type="button" class="primary" id="pub-assign">${tr('Выбрать устройства')}</button></div>
+   ${supported?`<div id="pub-groups" role="region" aria-labelledby="pub-groups-title">
+    <div class="pub-tools"><h3 id="pub-groups-title">${tr('Группы приёма')} <span id="pub-group-count" class="pill"></span></h3>
+     <button type="button" class="primary" id="pub-add-group">${tr('Добавить группу')}</button></div>
+    <p class="muted small">${tr('Действует первая подходящая группа сверху. Новые устройства из «Доступа устройств» учитываются автоматически. Устройства с запретом доступа пропускаются.')}</p>
+    <div id="pub-group-rows"></div>
+   </div>`:''}
+   <div ${devices.length?'':'hidden'}>
+   <div class="pub-tools">${supported?`<h3>${tr('Индивидуальные настройки')}</h3>`:''}
+    <button type="button" class="${supported?'':'primary'}" id="pub-assign">${tr('Выбрать устройства')}</button></div>
+   ${supported?`<p class="muted small">${tr('Группа заменяет индивидуальный выбор источников и DNS для списков. Если устройство выйдет из всех групп, его настройки снова вступят в силу.')}</p>`:''}
    <div id="pub-receivers"></div>
    <p class="muted small">${tr('Выбор применяется к устройствам из «Доступа устройств» на момент сохранения. Публикация и доступ к локальным сетям сохраняются.')}</p>
-   <div class="form-actions"><button type="submit">${tr('Сохранить приём')}</button>
+   </div><p role="alert" id="pub-group-error" class="error"></p>
+   <div class="form-actions"><button type="submit" class="primary">${tr('Сохранить приём')}</button>
    <button type="button" class="text-link" id="receiver-reset">${tr('Отменить изменения')}</button></div></form>`;
   const form=$('#receiver-form');
   const changed=()=>form.isConnected&&initial!==snapshot();
   const editor={snapshot,changed,saved(value){initial=value;if(form.isConnected)paint()}};
   settingsEditors.set(form.id,editor);
+  const sourceText=(ids,lists,useDNS)=>(ids===undefined?tr('Как в режиме доступа'):ids.length?
+   ids.map(id=>name(id)+(lists?.[id]?' · '+tr('Списков')+' '+lists[id].length:'')).join(', '):tr('Не принимать'))+(useDNS?' · DNS 42588':'');
+  function budget(assignments,base,groups){
+   function count(rows){
+    const ids=new Set();
+    let keys=0;
+    for(const lists of rows)for(const [id,list] of Object.entries(lists)){ids.add(id);keys+=list.length}
+    return {sources:ids.size,keys};
+   }
+   const {sources,keys}=count(devices.map(row=>assignments.get(row)?.lists||base.get(row)||{}));
+   const manual=count(base.values()),grouped=count(groups.map(g=>g.lists));
+   const error=sources>8?'Можно выбрать списки не более чем у 8 источников для всех устройств вместе.':
+    keys>2048?'Сократите выбор до 2048 назначений списков с учётом всех устройств.':
+    grouped.sources>8||grouped.keys>2048?'Во всех группах можно выбрать до 2048 списков от 8 источников.':
+    manual.sources>8||manual.keys>2048?'В индивидуальных настройках можно выбрать до 2048 списков от 8 источников.':'';
+   return {sources,keys,error};
+  }
+  function paintGroups(assignments){
+   $('#pub-add-group',form).disabled=rules.length>=16;
+   $('#pub-group-count',form).textContent=rules.length+' / 16';
+   const counts=new Map();
+   for(const group of assignments.values())counts.set(group,(counts.get(group)||0)+1);
+   const rows=rules.map((group,i)=>{
+    const label=E(group.name);
+    const move=(delta,title)=>`<button type="button" class="icon-button" data-move="${delta}"
+     aria-label="${tr(title)} · ${label}" title="${tr(title)}" ${rules[i+delta]?'':'disabled'}>${icon('arrow')}</button>`;
+    return `<tr data-group="${i}"><td><strong>${i+1}. ${label}</strong>
+     <small>${tr(scopes[group.scope])}</small><small>${tr('Применяется к устройствам')} · ${counts.get(group)||0} / ${devices.length}</small></td>
+     <td>${E(sourceText(group.sources,group.lists,group.dns))}</td>
+     <td><div class="pub-tools"><span>${move(-1,'Переместить вверх')}${move(1,'Переместить вниз')}</span>
+      <button type="button" class="text-link" data-edit-group aria-label="${tr('Изменить')} · ${label}">${tr('Изменить')}</button>
+      <button type="button" class="text-link" data-delete-group aria-label="${tr('Удалить')} · ${label}">${tr('Удалить')}</button></div></td></tr>`;
+   }).join('');
+   $('#pub-group-rows',form).innerHTML=rows?table(['Группа','Источники маршрутов','Управление'],rows):'';
+   $$('[data-group]',form).forEach((row,i)=>{
+    $('[data-edit-group]',row).onclick=()=>assign(null,i);
+    $('[data-delete-group]',row).onclick=()=>modal('Удалить группу?',`<p class="pub-group-name">${E(rules[i].name)}</p>
+     <p>${tr('Устройства перейдут в следующую подходящую группу или вернутся к индивидуальным настройкам.')}</p>`,
+     ()=>{rules.splice(i,1);paint()},'Удалить');
+    $$('[data-move]',row).forEach(b=>b.onclick=()=>{
+     const next=i+Number(b.dataset.move);
+     [rules[i],rules[next]]=[rules[next],rules[i]];
+     paint();
+     const moved=$('[data-group="'+next+'"]',form);
+     ($('[data-move="'+b.dataset.move+'"]:enabled',moved)||$('[data-edit-group]',moved)).focus();
+    });
+   });
+  }
   function paint(){
+   const assignments=groupAssignments(devices,rules);
+   if(supported)paintGroups(assignments);
    const rows=devices.map((row,i)=>{
-    const [ip,mac]=row.split(' '),ids=draft.get(row);
-    const sources=ids===undefined?tr('Как в режиме доступа'):ids.length?ids.map(id=>name(id)+(filters.get(row)?.[id]?' · '+tr('Списков')+' '+filters.get(row)[id].length:'')).join(', '):tr('Не принимать');
+    const [ip,mac]=row.split(' '),group=assignments.get(row);
+    const sources=E(sourceText(draft.get(row),filters.get(row),dns.has(row)));
+    const prior=matches?.[row];
+    const current=prior&&prior!==group?.name?`<small>${tr('Текущая группа')} · ${E(prior)}</small>`:'';
+    const choice=group?`<strong>${tr(prior===group.name?'Группа':'Группа после сохранения')} · ${E(group.name)}</strong> · ${E(sourceText(group.sources,group.lists,group.dns))}
+     <small>${tr('Индивидуально')} · ${sources}</small>`:sources;
     return `<tr><td><button type="button" data-client="${i}" class="text-link">${E(ip)}</button><small>${E(mac)}</small></td>
-     <td>${E(sources)}${dns.has(row)?'<small>DNS · 42588</small>':''}</td><td><button type="button" class="text-link" data-client="${i}" aria-label="${tr('Изменить')} · ${E(ip)}">${tr('Изменить')}</button></td></tr>`;
+     <td>${choice}${current}</td><td><button type="button" class="text-link" data-client="${i}" aria-label="${tr('Изменить')} · ${E(ip)}">${tr('Изменить')}</button></td></tr>`;
    }).join('');
    $('#pub-receivers',form).innerHTML=table(['Устройство в локальной сети','Источники маршрутов','Управление'],rows,'');
    $$('[data-client]',form).forEach(b=>b.onclick=()=>assign(devices[b.dataset.client]));
-   $('[type=submit]',form).disabled=!changed();
+   const problem=budget(assignments,filters,rules).error;
+   $('#pub-group-error',form).textContent=tr(problem);
+   $('[type=submit]',form).disabled=!changed()||!!problem;
    $('#receiver-reset').hidden=!changed();
   }
-  function assign(single){
-   const ids=draft.get(single)||[],chosen=new Map(Object.entries(filters.get(single)||{}));
-   const selected=single?(draft.has(single)?ids.length?'peers':'off':'follow'):'';
+  function assign(single,index){
+   const grouped=index!==undefined,original=rules[index];
+   const ids=original?.sources||draft.get(single)||[],chosen=new Map(Object.entries(original?.lists||filters.get(single)||{}));
+   const selected=original||draft.has(single)?ids.length?'peers':'off':single?'follow':'';
    const available=[...new Set([...peers.keys(),...ids])].sort((a,b)=>name(a).localeCompare(name(b)));
-   const f=modal('Приём маршрутов',`
+   const members=new Set(original?.members||[]);
+   const clients=devices.map(row=>({row,ip:row.split(' ')[0],mac:clientMAC(row)}));
+   // A MAC can temporarily disappear from the allowed LAN rows. Preserve
+   // that choice when renaming the group, or let its owner remove it.
+   for(const mac of members)if(!clients.some(c=>c.mac===mac))clients.push({mac,ip:tr('Нет в списке разрешённых')});
+   const title=grouped?original?'Изменить группу':'Добавить группу':'Приём маршрутов';
+   const f=modal(title,`
+    ${grouped?`<label>${tr('Название группы')}<input name="groupName" autocomplete="off" value="${E(original?.name)}" autofocus></label>`:''}
     <label>${tr('Устройства')}<select name="scope">
      <option value="selected">${tr('Выбранные устройства')}</option>
-     <option value="all">${tr('Все из списка')}</option>
-     <option value="except">${tr('Все из списка, кроме выбранных')}</option>
+     <option value="all">${tr(grouped?scopes.all:'Все из списка')}</option>
+     <option value="except">${tr(grouped?scopes.except:'Все из списка, кроме выбранных')}</option>
     </select></label>
-    <p id="pub-static-group" class="muted small" hidden>${tr('Только устройства из текущего списка. Новые устройства автоматически не добавляются.')}</p>
-    <div class="pub-options" id="pub-clients">${devices.map((row,i)=>
-     `<label><input type="checkbox" name="client" value="${i}" ${single===row?'checked':''}><span>${E(row.split(' ')[0])}<small>${E(row.split(' ')[1])}</small></span></label>`).join('')}</div>
+    ${grouped?`<p id="pub-members-hint" class="muted small"></p>`:
+     `<p id="pub-static-group" class="muted small" hidden>${tr('Только устройства из текущего списка. Новые устройства автоматически не добавляются.')}</p>`}
+    <div class="pub-options" id="pub-clients">${clients.map(({row,ip,mac},i)=>
+     `<label><input type="checkbox" name="client" value="${i}" ${members.has(mac)||single===row?'checked':''}><span>${E(ip)}<small>${E(mac)}</small></span></label>`).join('')||tr('Нет доступных устройств')}</div>
     <label>${tr('Принимать внешние маршруты')}<select name="source">
      <option value="" disabled>${tr('Выберите режим')}</option>
      <option value="peers">${tr('От выбранных источников')}</option>
      <option value="off">${tr('Не принимать')}</option>
-     <option value="follow">${tr('Как в режиме доступа')}</option>
+     ${grouped?'':`<option value="follow">${tr('Как в режиме доступа')}</option>`}
     </select></label>
     <div id="pub-limits" hidden>
      <p class="muted small">${tr('Без выбора списков принимаются внешние сети /24–/32. В выбранных списках доступны /14–/32.')}</p>
@@ -616,66 +706,73 @@ const publicationPanel=(()=>{
       <small data-skipped hidden></small>
       <div data-choices hidden></div><button type="button" class="text-link">${tr('Обновить списки')}</button></div>`:''}</div>`).join('')||tr('Нет доступных устройств')}</div>
     <div id="pub-extra-dns" hidden>
-    <label><input type="checkbox" name="listDNS" ${dns.has(single)?'checked':''}> ${tr('Отвечать на DNS-запросы для выбранных списков')}</label>
+    <label><input type="checkbox" name="listDNS" ${original?.dns||dns.has(single)?'checked':''}> ${tr('Отвечать на DNS-запросы для выбранных списков')}</label>
     <p class="muted small">${tr('Дополнительно для клиентов LAN с отдельным DNS. Настройте пересылку только выбранных доменов на локальный адрес этого роутера, порт 42588 (UDP или TCP). Обычный DNS не изменится.')}</p>
     </div>
     <p class="muted small" role="status" id="pub-count"></p>`,form=>{
-    const clients=targets(),mode=form.elements.source.value;
-    if(!clients.length||!mode)return 'Выберите устройства и режим приёма.';
-    const picked=$$('[name=peer]:checked',form).map(c=>c.value).sort();
-    if(mode==='peers'&&(!picked.length||picked.length>64))return 'Выберите от 1 до 64 источников.';
-    const restricted=mode==='peers'?picked.filter(id=>chosen.has(id)):[];
-    const used=budget();
-    if(used.sources>8)return 'Можно выбрать списки не более чем у 8 источников для всех устройств вместе.';
-    if(used.keys>2048)return 'Сократите выбор до 2048 назначений списков с учётом всех устройств.';
-    if(restricted.some(id=>!chosen.get(id).length))return 'Отметьте хотя бы один список для каждого выбранного источника.';
-    const next=Object.fromEntries(restricted.map(id=>[id,chosen.get(id)]));
-    for(const row of clients){
-     if(restricted.length)filters.set(row,next);else filters.delete(row);
-     if(restricted.length&&form.elements.listDNS.checked)dns.add(row);else dns.delete(row);
-     if(mode==='follow')draft.delete(row);
-     else draft.set(row,mode==='off'?[]:picked);
+    const {targets,rule,used}=selection();
+    if(grouped){
+     if(!rule.name||[...rule.name].length>48||/\p{Cc}/u.test(rule.name))return 'Введите название группы от 1 до 48 символов без управляющих знаков.';
+     if(rules.some((g,i)=>i!==index&&g.name.toLowerCase()===rule.name.toLowerCase()))return 'Группа с таким названием уже есть.';
+     if(scope.value!=='all'&&(!rule.members.length||rule.members.length>64))return 'Отметьте от 1 до 64 устройств.';
+    }
+    if(!mode.value||(!grouped&&!targets.length))return 'Выберите устройства и режим приёма.';
+    if(mode.value==='peers'&&(!rule.sources.length||rule.sources.length>64))return 'Выберите от 1 до 64 источников.';
+    if(used.error)return used.error;
+    if(Object.values(rule.lists).some(list=>!list.length))return 'Отметьте хотя бы один список для каждого выбранного источника.';
+    if(grouped)rules[index]=rule;
+    else for(const row of targets){
+     if(Object.keys(rule.lists).length)filters.set(row,rule.lists);else filters.delete(row);
+     if(rule.dns)dns.add(row);else dns.delete(row);
+     if(mode.value==='follow')draft.delete(row);
+     else draft.set(row,rule.sources);
     }
     paint();return '';
    });
    sourceMenus(f,available,chosen);
    const mode=f.elements.source,scope=f.elements.scope;
+   if(original)scope.value=original.scope;
    if(single)scope.onchange=()=>{mode.value=''};
    mode.value=selected;
-   function targets(){
-    const choices=new Set($$('[name=client]:checked',f).map(c=>devices[c.value]));
-    return devices.filter(row=>scope.value==='all'||choices.has(row)===(scope.value==='selected'));
-   }
-   function budget(){
-    const affected=new Set(targets()),ids=new Set();
-    let keys=0;
-    for(const [client,byPeer] of filters)if(!affected.has(client)){
-     for(const [id,list] of Object.entries(byPeer)){ids.add(id);keys+=list.length}
-    }
-    if(mode.value==='peers'&&affected.size)for(const item of $$('[name=peer]:checked',f)){
-     const selected=chosen.get(item.value);
-     if(selected){ids.add(item.value);keys+=selected.length*affected.size}
-    }
-    return {sources:ids.size,keys};
+   function selection(){
+    const marked=scope.value==='all'?[]:$$('[name=client]:checked',f).map(c=>clients[c.value]);
+    const sources=mode.value==='peers'?$$('[name=peer]:checked',f).map(c=>c.value).sort():[];
+    const lists=Object.fromEntries(sources.filter(id=>chosen.has(id)).map(id=>[id,chosen.get(id)]));
+    const rule={name:f.elements.groupName?.value.trim(),scope:scope.value,members:marked.map(c=>c.mac).sort(),sources,lists};
+    if(Object.keys(lists).length&&f.elements.listDNS.checked)rule.dns=true;
+    const groups=rules.slice(),base=new Map(filters);
+    if(grouped)groups[index]=rule;
+    const assigned=groupAssignments(devices,groups);
+    const targets=grouped?devices.filter(row=>assigned.get(row)===rule):
+     devices.filter(row=>scope.value==='all'||marked.some(c=>c.row===row)===(scope.value==='selected'));
+    if(!grouped)for(const row of targets)base.set(row,lists);
+    return {targets,rule,used:budget(assigned,base,groups)};
    }
    function update(){
-    $('#pub-static-group',f).hidden=scope.value==='selected';
+    if(grouped)$('#pub-members-hint',f).textContent=tr({
+     selected:'Отметьте устройства для группы. Выбор сохраняется по MAC-адресу.',
+     all:'Включая новые устройства с разрешённым доступом.',
+     except:'Отметьте исключения. Новые устройства с разрешённым доступом войдут в группу автоматически.'
+    }[scope.value]);
+    else $('#pub-static-group',f).hidden=scope.value==='selected';
     $('#pub-limits',f).hidden=mode.value!=='peers'||!data.list_realm;
-    const used=budget(),line=$('#pub-budget',f);
+    const {used,targets,rule}=selection(),line=$('#pub-budget',f);
     line.textContent=tr('Источники с выбором списков во всей конфигурации')+' · '+used.sources+' / 8 · '+tr('Назначений списков')+' · '+used.keys+' / 2048';
-    line.classList.toggle('warn',used.sources>8||used.keys>2048);
-    $('#pub-clients').hidden=scope.value==='all';
-    $('#pub-sources').hidden=mode.value!=='peers';
+    line.classList.toggle('warn',!!used.error);
+    $('#pub-clients',f).hidden=scope.value==='all';
+    $('#pub-sources',f).hidden=mode.value!=='peers';
     $$('[data-named]',f).forEach(el=>{el.hidden=!$('[name=peer]',el.parentElement).checked});
-    $('#pub-extra-dns',f).hidden=mode.value!=='peers'||!$$('[name=peer]:checked',f).some(item=>chosen.has(item.value));
-    $('#pub-count').textContent=tr('Устройств в группе')+' · '+targets().length+' / '+devices.length;
+    $('#pub-extra-dns',f).hidden=!Object.keys(rule.lists).length;
+    $('#pub-count',f).textContent=tr(grouped?'С учётом приоритета групп':'Устройств в группе')+' · '+targets.length+' / '+devices.length;
    }
    f.onchange=update;update();
   }
   $('#pub-assign').onclick=()=>assign(null);
+  if(supported)$('#pub-add-group',form).onclick=()=>assign(null,rules.length);
   $('#receiver-reset').onclick=()=>{
    draft.clear();filters.clear();
-   const [original,selections,clients]=JSON.parse(initial);
+   const [original,selections,clients,savedRules]=JSON.parse(initial);
+   rules=savedRules;
    dns.clear();for(const row of clients)dns.add(row);
    for(const [row,ids] of original)draft.set(row,ids);
    for(const [row,selection] of selections)filters.set(row,selection);
@@ -688,9 +785,10 @@ const publicationPanel=(()=>{
    params.public_sources=Object.fromEntries(draft);
    if(filters.size||state.public_lists)params.public_lists=Object.fromEntries(filters);
    if(dns.size||state.public_dns)params.public_dns=[...dns].sort();
-   if(changed())plan('lan_access',params,revision,editor);
+   if(supported)params.public_groups=rules;
+   if(changed()&&!$('[type=submit]',form).disabled)plan('lan_access',params,revision,editor);
   };
   paint();
  }
- return {view,bind,draw,receive,matches,focus,routePages};
+ return {view,bind,draw,receive,matches,focus,routePages,groupAssignments};
 })();

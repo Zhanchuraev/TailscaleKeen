@@ -56,6 +56,22 @@ func TestLANPeerPacketNamespace(t *testing.T) {
 	}
 	const host = "198.51.100.38/32"
 	if mode := os.Getenv("TSK_PACKET_MODE"); mode != "" {
+		if mode == "group" || mode == "except" {
+			set("8.8.8.8/32")
+			settings := deviceLANParams("manual")
+			rule := M{"name": "Network test", "scope": "all", "sources": []string{"phone"}, "members": []string{}, "lists": M{}}
+			if mode == "except" {
+				rule["scope"], rule["members"] = "except", []string{"02:00:00:00:00:01"}
+			}
+			settings["public_groups"] = []M{rule}
+			if _, err := n.changeLAN(settings); err != nil {
+				t.Fatal(err)
+			}
+			if err := n.reconcileLAN(true); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
 		limited := mode == "limited"
 		if limited {
 			mode = "all"
@@ -65,6 +81,7 @@ func TestLANPeerPacketNamespace(t *testing.T) {
 		}
 		set(host)
 		settings := deviceLANParams(mode)
+		settings["public_groups"] = []M{}
 		settings["limits"] = M{}
 		if limited {
 			settings["limits"] = M{testHostA: M{"protocol": "tcp", "ports": "18080"}}
