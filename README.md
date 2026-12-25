@@ -107,8 +107,18 @@ Open **Status → Network health** to troubleshoot a peer that appears online bu
 1. **Network map** groups active connections by direct, DERP or Peer Relay path. An idle device may still be online. Byte counters are cumulative totals across all peers for each transport.
 2. In **Routes**, search by subnet or device. Compare the source, Tailscale's primary route and the exact prefix via the tunnel in table 52. Multiple sources can provide redundancy. LAN and ZeroTier overlaps can explain unexpected routing. Check per-device LAN access separately. Verify approval of local advertisements on the control server.
 3. **Run checks** tests IPv4 and IPv6 HTTPS and Headscale health, DNS, MagicDNS, AdGuard indicators, DERP region timings and interface MTU. Headscale checks do not apply to Tailscale Cloud. Results stay in memory for up to five minutes. Requests within 15 seconds reuse the previous check.
-4. **History** shows a minute of throughput. Select an online peer and **Measure latency** to send five ICMP requests. The tab keeps up to 30 samples. Changing peers clears the series. Leaving the view stops it. A working VPN can still filter ICMP.
+4. **History** shows the last hour, day or week at 1, 5 or 30 minute resolution. The router samples traffic and peer availability every minute even with the browser closed. Rates need two samples. Gaps and counter resets do not produce spikes. Direct, DERP and Peer Relay totals require client counters.
 5. **Download report** on this page saves a local JSON summary without addresses, device names, domains, raw messages, keys or subnet lists.
+6. Optionally select one peer in **History** and save to enable one TSMP request per minute while online. Loss is the fraction of requests that time out after five seconds. Local API errors and skipped checks do not count. A change of target clears only probe data. Manual checks send five ICMP requests and keep up to 30 results in the tab.
+7. **Events** shows open issues, failures and recoveries with duration. A second observation confirms outages and lost primary routes. A healthy replacement for a route counts as continuity. DNS and DERP warnings use client health, interface MTU uses the local link, and key expiry requires a reported date. **Run checks** repeats the active DNS, MagicDNS and DERP tests.
+
+Seven days of samples and the last 256 events stay in RAM until the panel restarts or the network changes. The selected peer is saved with its network identity. Monitoring does not change routing or access rules.
+
+### Prometheus and Grafana
+
+Under **History → Prometheus · Grafana**, download metrics using your session or generate a separate, read-only bearer token for aggregate metrics. Token access is disabled by default. Use a different token per router, stored in a file accessible only to Prometheus. Copy the configuration snippet from the panel, including the actual address, `metrics_path: /api/monitor/metrics`, a one-minute interval and `authorization` with `type: Bearer` and `credentials_file`. The endpoint uses the existing panel port, rejects query parameters and omits IPs, device names and subnet prefixes. Use HTTPS, Tailscale or a trusted LAN. HTTP exposes the token in transit. Rotation or revocation invalidates the previous credential.
+
+In Grafana, add Prometheus and import [the dashboard](docs/grafana/tailscalekeen.json). Select your data source and router. Prometheus and Grafana run separately.
 
 Tabs share the route and counter snapshot for 20 seconds while settings are unchanged. The view processes up to 12,288 route entries and flags partial data. Files from HydraRoute Neo, NeoFit or a ZeroTier interface alone cannot establish a conflict. AdGuard filtering, path MTU and end-to-end forwarding via individual DERPs require separate tests. Diagnostics never change settings or run netfilter hooks.
 

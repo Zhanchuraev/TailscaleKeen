@@ -11,6 +11,9 @@ import (
 // Active checks must not block readers of the passive snapshot.
 type networkMonitor struct {
 	passive, active monitorSample
+	exportMu        sync.Mutex
+	historyMu       sync.Mutex
+	history         monitorHistory
 }
 
 type monitorSample struct {
@@ -66,9 +69,23 @@ func (s *Service) networkSnapshot(check bool) (M, error) {
 	})
 	var active M
 	if check {
-		active = s.monitor.active.read(key, 15*time.Second, func() M { return s.monitorProbes(snap) })
+		active = s.monitor.active.read(key, 15*time.Second, func() M {
+			s.monitor.historyMu.Lock()
+			if s.monitor.history.realm == "" {
+				s.bindMonitor(monitorRealm(snap))
+			}
+			s.monitor.historyMu.Unlock()
+			v := s.monitorProbes(snap)
+			s.monitor.historyMu.Lock()
+			if h := &s.monitor.history; h.realm != "" && h.realm == monitorRealm(snap) {
+				h.events.checks(time.Now(), v)
+			}
+			s.monitor.historyMu.Unlock()
+			return v
+		})
 	} else {
 		active = s.monitor.active.last(key)
 	}
-	return M{"epoch": key, "sample": passive, "checks": active, "server_time": time.Now().Unix()}, nil
+	return M{"epoch": key, "sample": passive, "checks": active, "server_time": time.Now().Unix(),
+		"history": M{"enabled": true, "alerts": s.monitorAlerts(snap)}}, nil
 }

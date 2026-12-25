@@ -31,6 +31,11 @@ function showConnection(label,good){
 }
 let lastUpdateText='';
 function status(){
+ const monitorLink=$('.nav-group a[data-page="monitor"]');
+ if(monitorLink){
+  if(Number.isInteger(data.monitor_alerts)&&data.monitor_alerts>0)monitorLink.dataset.alerts=String(data.monitor_alerts);
+  else delete monitorLink.dataset.alerts;
+ }
  renderAWGTrial(data.awg_trial);
  const s=data.tailscale;
  $('#connection-warning').hidden=true;
@@ -2291,6 +2296,7 @@ function networkIdentity(d){
  return JSON.stringify([d.tailscale.self?.ID,d.tailscale.prefs?.ControlURL]);
 }
 function clearNetworkView(){
+ $('.nav-group a[data-page="monitor"]')?.removeAttribute('data-alerts');
  fleetPanel.reset();
  networkAdmin.reset();
  fileQueue.reset();

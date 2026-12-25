@@ -41,11 +41,44 @@ async function fixture(t,width,lang){
    case '/api/dashboard':return send({panel_version:'1.11.1',config:{auth_source:'Local',tun:'opkgtun0',port:8092},system:{uptime:300},metrics:{rx_bytes:12000,tx_bytes:3000},
     tailscale:{monitor_epoch:epoch,backend_state:'Running',online:true,version:'1.106.6',health:[],prefs:{RouteAll:true,ControlURL:'https://private.invalid'},self:{ID:'self',HostName:'Keenetic Ultra',TailscaleIPs:['100.64.10.1'],KeyExpiry:new Date(Date.now()+86400000).toISOString()},peers},
     devices:{},jobs:[]});
-   case '/api/monitor':calls.push('passive');return send({epoch,sample:snap,checks:null});
+   case '/api/monitor':calls.push('passive');return send({epoch,sample:snap,checks:null,history:{enabled:true,alerts:fixture.alerts||[]}});
+   case '/api/monitor/history':{
+    const period=u.searchParams.get('period');
+    assert.ok(['hour','day','week'].includes(period));
+    const step={hour:60,day:300,week:1800}[period];
+    const points=fixture.preview?Array.from({length:60},(_,i)=>({
+     at:now-(60-i)*60,online:i>35?5:4,total:6,
+     rx:1100000+370000*Math.sin(i/6)+120000*Math.cos(i*2)+(i>24&&i<32?1200000:0),
+     tx:250000+90000*Math.cos(i/4)+50000*Math.sin(i*3)+(i>38&&i<44?500000:0),
+     latency:i===21?null:12+Math.sin(i/4)*4+Math.cos(i*2)+(i===24?13:0),loss:i===21?100:0
+    })):[8,7,3,2,1].map((n,i)=>({
+     at:now-step*n,rx:i===3?null:1200000+n*1000,tx:12000+i*500,online:5,total:6,
+     latency:fixture.target&&i!==1?12+i:null,loss:fixture.target?(i===1?100:0):null
+    }));
+    await fixture.hold?.[period];
+    return send({period,epoch,server_time:now,step,points:fixture.empty?[]:points,
+     target:fixture.target||'',alerts:fixture.alerts||[],events:fixture.events||[],
+     paths:fixture.preview?[{path:'direct',rx:3960000000,tx:800000000},{path:'derp',rx:214000000,tx:52000000},{path:'relay',rx:28300000,tx:6100000}]:
+      [{path:'direct',rx:1250000,tx:300000},{path:'derp',rx:null,tx:null}],token_enabled:!!fixture.token});
+   }
+   case '/api/monitor/token':{
+    const {action}=request.postDataJSON();
+    assert.ok(['create','revoke'].includes(action));
+    fixture.token=action==='create';
+    return send(fixture.token?{token_enabled:true,token:'sample-test-token'}:{token_enabled:false});
+   }
+   case '/api/monitor/target':{
+    const req=request.postDataJSON();
+    assert.deepEqual(req,{target:req.target,epoch});
+    assert.ok(!req.target||peers.some(p=>p.ID===req.target));
+    if(fixture.reject)return send({},409);
+    fixture.target=req.target;
+    return send({target:req.target});
+   }
    case '/api/monitor/check':
     assert.deepEqual(request.postDataJSON(),{});calls.push('active');
     await fixture.delay;
-    return send({epoch,sample:snap,server_time:now+600,checks:{at:now+600-fixture.age,data:{dns:'ok',control4:'ok',control6:fixture.control6,magic:'ok',derp:'ok',adguard:'unknown',adguard_configured:true,mtu_state:'ok',mtu:1280,regions:[{code:'901',ms:14.25}],notes:'never-in-report'}}});
+    return send({epoch,sample:snap,server_time:now+600,history:{enabled:true,alerts:fixture.alerts||[]},checks:{at:now+600-fixture.age,data:{dns:'ok',control4:'ok',control6:fixture.control6,magic:'ok',derp:'ok',adguard:'unknown',adguard_configured:true,mtu_state:'ok',mtu:1280,regions:[{code:'901',ms:14.25}],notes:'never-in-report'}}});
    case '/api/client-tools':{
     const req=request.postDataJSON();
     assert.deepEqual(req,{kind:'icmp',id:'device0',target:'100.64.10.2'});
@@ -134,6 +167,114 @@ test('ICMP sample history, unsupported probe, reset and cancellation',async t=>{
  await page.selectOption('#mon-target','device1');
  assert.equal(await page.locator('.mon-plot').count(),0);
 });
+
+for(const [width,lang] of [[320,'ru'],[390,'en'],[1490,'ru']]){
+ test('background history, target, accessible traces and events at '+width,async t=>{
+  const {page,fixture:state}=await fixture(t,width,lang);
+  const subject='<img src=broken> router';
+  const at=Math.floor(Date.now()/1000)-245;
+  state.alerts=[{at,kind:'peer',subject,state:'problem',duration:245}];
+  state.events=[{at,kind:'route',subject:'192.0.2.0/24',state:'recovered',duration:121}];
+  await page.click('[data-mon="history"]');
+  const slider=page.locator('#mon-speed svg[role="slider"]');
+  await slider.waitFor();
+  assert.equal(await slider.getAttribute('aria-valuenow'),'5');
+  await slider.press('Home');
+  assert.equal(await slider.getAttribute('aria-valuenow'),'1');
+  assert.match(await slider.getAttribute('aria-valuetext'),/5 \/ 6/);
+  const trace=await page.locator('#mon-speed .traffic-line.traffic-rx').getAttribute('d');
+  assert.equal(trace.split('M').length,4,'missing bucket and null rates must break the line');
+  assert.match(await page.locator('#mon-paths').innerText(),/DERP.+—/s);
+  assert.equal(await page.locator('#mon-watch').inputValue(),'');
+  assert.equal(await page.locator('#mon-apply').isDisabled(),true);
+  await page.selectOption('#mon-watch','device1');
+  await page.evaluate(()=>panelMonitor.tick());
+  assert.equal(state.target,undefined);
+  assert.equal(await page.locator('#mon-watch').inputValue(),'device1');
+  await page.click('#mon-apply');
+  await page.locator('#mon-latency svg').waitFor();
+  assert.equal(state.target,'device1');
+  assert.match(await page.locator('#mon-watch-note').innerText(),/Gateway/);
+  assert.equal(await page.locator('#mon-export a').getAttribute('href'),'/api/monitor/metrics');
+  assert.equal(await page.locator('#mon-alert-count').innerText(),'1');
+  assert.match(await page.locator('#mon-notice').innerText(),/img src=broken/);
+  await visual(page,width,'history-active');
+  await page.click('[data-mon="events"]');
+  assert.equal(await page.locator('.mon-event').count(),2);
+  assert.match(await page.locator('.mon-event').last().innerText(),/2 (мин|min)/);
+  assert.equal(await page.locator('#mon-content img, #mon-notice img').count(),0);
+  await visual(page,width,'history-events');
+  await page.click('[data-mon="history"]');
+  await page.selectOption('#mon-watch','');
+  await page.click('#mon-apply');
+  await page.locator('#mon-latency svg').waitFor({state:'detached'});
+  assert.equal(state.target,'');
+ });
+}
+
+test('history rejects old period and network, preserves failed selection',async t=>{
+ const {page,fixture:state}=await fixture(t,1024,'en');
+ let finish;
+ state.hold={day:new Promise(r=>finish=r)};
+ await page.click('[data-mon="history"]');
+ await page.locator('#mon-speed svg').waitFor();
+ const day=page.waitForRequest('**/api/monitor/history?period=day');
+ await page.click('[data-period="day"]');
+ await day;
+ await page.click('[data-period="week"]');
+ await page.locator('#mon-speed svg').waitFor();
+ const slowReply=page.waitForResponse('**/api/monitor/history?period=day');
+ finish();
+ await slowReply;
+ assert.match(await page.locator('#mon-history-state').innerText(),/30 min/);
+ state.reject=true;
+ await page.selectOption('#mon-watch','device4');
+ await page.click('#mon-apply');
+ await page.locator('.toast.bad').waitFor();
+ assert.equal(await page.locator('#mon-watch').inputValue(),'device4');
+ assert.equal(state.target,undefined);
+ state.epoch='new';
+ state.empty=true;
+ await page.evaluate(()=>refresh());
+ await page.click('[data-mon="history"]');
+ await page.locator('#mon-speed .mon-note').waitFor();
+ assert.equal(await page.locator('#mon-watch').inputValue(),'');
+ assert.equal(await page.locator('#mon-speed svg').count(),0);
+});
+
+test('Prometheus token is shown once, stays enabled on tab switch and can be revoked',async t=>{
+ const {page,fixture:state}=await fixture(t,390,'ru');
+ await page.click('[data-mon="history"]');
+ await page.click('[data-export-op=create]');
+ await page.locator('#mon-token-title').waitFor();
+ assert.equal(await page.locator('dialog[aria-labelledby=mon-token-title] input').inputValue(),'sample-test-token');
+ await page.locator('[data-token-close]').last().click();
+ assert.equal(await page.locator('#mon-token-title').count(),0);
+ await page.click('[data-mon="events"]');
+ await page.click('[data-mon="history"]');
+ page.once('dialog',d=>d.accept());
+ await page.click('[data-export-op=revoke]');
+ await page.locator('[data-export-op=create]').waitFor();
+ assert.equal(state.token,false);
+});
+
+if(process.env.TSK_PREVIEWS)for(const width of [390,1490]){
+ test('network history preview '+width,async t=>{
+  const {page,fixture:state}=await fixture(t,width,'ru');
+  state.preview=true;
+  state.target='device1';
+  state.alerts=[{at:Math.floor(Date.now()/1000)-245,kind:'peer',subject:'Tablet',state:'problem',duration:245}];
+  state.snap.data.routing.routes=[];
+  state.epoch='preview';
+  await page.evaluate(()=>refresh());
+  await page.locator('#mon-alert-count:not(:empty)').waitFor();
+  await page.evaluate(()=>{delete data.tailscale.self.KeyExpiry});
+  await page.click('[data-mon="history"]');
+  await page.locator('#mon-latency svg').waitFor();
+  await page.evaluate(()=>window.scrollTo(0,0));
+  await visual(page,width,'history-preview');
+ });
+}
 
 test('expired checks, untrusted names, absent fields and offline clients',async t=>{
  const {page,fixture:state}=await fixture(t,390,'en');

@@ -1,5 +1,21 @@
 # Изменения
 
+## 1.39.0
+
+**Русский**
+
+- **Состояние сети → История**. Фоновая статистика за час, сутки и неделю. Скорость, доступность устройств и объём трафика по путям Direct, DERP и Peer Relay. Выберите устройство, чтобы измерять задержку и долю запросов TSMP без ответа.
+- **События**. Предупреждения в панели, журнал сбоев и восстановлений, контроль основных маршрутов, DNS, MTU, DERP и срока действия ключей. История хранится в памяти до перезапуска панели или смены сети.
+- Экспорт сводных метрик Prometheus и [готовая панель Grafana](https://github.com/Zhanchuraev/TailscaleKeen/blob/v1.39.0/docs/grafana/tailscalekeen.json). Фоновые запросы TSMP и токен экспорта включаются вручную. Дополнительные порты не открываются.
+- Два этапа мониторинга объединены в одном обновлении. Можно обновиться с 1.37.0 сразу. Клиент Tailscale, маршруты и правила доступа сохраняются.
+
+**English**
+
+- **Network health → History** tracks traffic, available peers and path bytes over one hour, one day or one week. Optional TSMP probes chart latency and unanswered requests.
+- **Events** shows alerts and recoveries for connectivity, primary routes, DNS, MTU, DERP and key expiry. History stays in RAM until a restart or network switch.
+- Prometheus metrics and an importable Grafana dashboard. Background TSMP and read-only token access are opt-in. No new listeners.
+- Both monitoring stages ship in a single update from 1.37.0. The Tailscale client, routes and access policies are preserved.
+
 ## 1.37.0
 
 **Русский**

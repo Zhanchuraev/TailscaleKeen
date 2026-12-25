@@ -59,6 +59,7 @@ var staticFiles = map[string]string{
 	"routing.css":        "text/css; charset=utf-8",
 	"profiles.js":        "text/javascript; charset=utf-8",
 	"monitor.js":         "text/javascript; charset=utf-8",
+	"monitor-export.js":  "text/javascript; charset=utf-8",
 	"monitor.css":        "text/css; charset=utf-8",
 	"traffic.css":        "text/css; charset=utf-8",
 	"traffic.js":         "text/javascript; charset=utf-8",
@@ -434,6 +435,11 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.write(w, r, a.serveFleetPeer(r))
 		return
 	}
+	if r.URL.Path == "/api/monitor/metrics" {
+		_, _, err := a.require(r, false)
+		a.svc.serveMonitorMetrics(w, r, err == nil)
+		return
+	}
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
 		a.write(w, r, a.doGet(r))
@@ -554,6 +560,8 @@ func (a *App) doGet(r *http.Request) reply {
 		data = svc.updateNotices(query.Get("fresh") == "1")
 	case path == "/api/monitor":
 		data, err = svc.networkSnapshot(false)
+	case path == "/api/monitor/history":
+		data, err = svc.monitorHistoryView(query.Get("period"))
 	case path == "/api/health":
 		data = svc.healthReport()
 	case path == "/api/support-report":
@@ -747,6 +755,13 @@ func (a *App) doPost(r *http.Request) reply {
 			return errReply(E("Это действие не принимает параметров"), generic)
 		}
 		result, err = svc.networkSnapshot(true)
+	case path == "/api/monitor/target":
+		result, err = svc.setMonitorTarget(data)
+	case path == "/api/monitor/token":
+		if !adminAllowedRequest(r) || r.URL.RawQuery != "" {
+			return errReply(E("Для токена используйте HTTPS или локальный адрес панели", 403), generic)
+		}
+		result, err = svc.monitorToken(data)
 	case path == "/api/client-tools":
 		result, err = svc.clientTools(data)
 	case path == "/api/diagnostics":

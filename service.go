@@ -217,6 +217,7 @@ func (s *Service) dashboard() (M, error) {
 		"client_channel": channel,
 		"client_release": release,
 		"panel_version":  Version,
+		"monitor_alerts": s.monitorAlertCount(snap),
 		"policy_hook":    s.hooks.inspect().public(),
 		"tailscale":      snap,
 		"exit_failover":  s.exitInfo(snap),

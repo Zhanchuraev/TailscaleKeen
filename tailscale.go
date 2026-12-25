@@ -18,7 +18,7 @@ var prefKeys = []string{
 var peerKeys = []string{
 	"ID", "HostName", "DNSName", "OS", "TailscaleIPs", "Online", "LastSeen",
 	"Active", "RxBytes", "TxBytes", "CurAddr", "PeerRelay", "Relay", "ExitNode",
-	"ExitNodeOption", "Expired", "PrimaryRoutes", "AllowedIPs", "Tags",
+	"ExitNodeOption", "Expired", "KeyExpiry", "PrimaryRoutes", "AllowedIPs", "Tags",
 }
 
 var selfKeys = []string{
