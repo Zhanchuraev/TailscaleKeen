@@ -21,9 +21,24 @@ type Binding struct {
 type Table struct {
 	BySuffix map[string]*Binding
 	Until    time.Time
+	large    []*Binding
 }
 
+// Keep a bounded per-client fast path. For large selections search the
+// catalog's sorted name slices instead of duplicating every name for up to
+// 16 LAN clients. The wire limits apply to the catalogs, not to this index.
 func (t *Table) Add(b Binding) {
+	if len(b.List.Domains) == 0 {
+		return
+	}
+	if len(b.List.Domains) > peerfeed.MaxDomains-len(t.BySuffix) {
+		if !slices.IsSorted(b.List.Domains) {
+			b.List.Domains = slices.Clone(b.List.Domains)
+			slices.Sort(b.List.Domains)
+		}
+		t.large = append(t.large, &b)
+		return
+	}
 	if t.BySuffix == nil {
 		t.BySuffix = map[string]*Binding{}
 	}
@@ -32,17 +47,40 @@ func (t *Table) Add(b Binding) {
 			if old == nil || old.Peer != b.Peer || old.List.Key != b.List.Key {
 				t.BySuffix[host] = nil
 			}
-		} else if len(t.BySuffix) < peerfeed.MaxDomains {
+		} else {
 			t.BySuffix[host] = &b
 		}
 	}
 }
+
+func (t *Table) Empty() bool {
+	return t == nil || len(t.BySuffix) == 0 && len(t.large) == 0
+}
+
+// A conflict at an exact suffix blocks fallback to any less specific peer.
+func (t *Table) exact(host string) (*Binding, bool) {
+	b, found := t.BySuffix[host]
+	if found && b == nil {
+		return nil, true
+	}
+	for _, next := range t.large {
+		if _, ok := slices.BinarySearch(next.List.Domains, host); !ok {
+			continue
+		}
+		if found && (next.Peer != b.Peer || next.List.Key != b.List.Key) {
+			return nil, true
+		}
+		b, found = next, true
+	}
+	return b, found
+}
+
 func (t *Table) Match(host string) *Binding {
 	if t == nil || time.Now().After(t.Until) {
 		return nil
 	}
 	for {
-		if b, ok := t.BySuffix[host]; ok {
+		if b, ok := t.exact(host); ok {
 			return b
 		}
 		i := strings.IndexByte(host, '.')
@@ -55,13 +93,18 @@ func (t *Table) Match(host string) *Binding {
 func (t *Table) Domains() []string {
 	a := []string{}
 	if t != nil {
-		for k, b := range t.BySuffix {
-			if b != nil {
-				a = append(a, k)
-			}
+		for k := range t.BySuffix {
+			a = append(a, k)
 		}
+		for _, b := range t.large {
+			a = append(a, b.List.Domains...)
+		}
+		slices.Sort(a)
+		a = slices.DeleteFunc(slices.Compact(a), func(host string) bool {
+			b, _ := t.exact(host)
+			return b == nil
+		})
 	}
-	slices.Sort(a)
 	return a
 }
 

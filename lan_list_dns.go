@@ -56,13 +56,15 @@ func clientTable(c, snap M, row string, lists map[string][]peerfeed.List) *sited
 	for id, raw := range gm(gm(c, "public_lists"), row) {
 		ip := listPeer(snap, id)
 		if !ip.IsValid() {
-			continue
+			return nil
 		}
 		keys := strList(raw)
+		found := 0
 		for _, l := range lists[id] {
 			if !slices.Contains(keys, l.Key) {
 				continue
 			}
+			found++
 			advertised := make(map[netip.Prefix]bool, len(l.Routes))
 			for _, raw := range l.Routes {
 				if p, e := netip.ParsePrefix(raw); e == nil && listPrefix(p) {
@@ -81,6 +83,11 @@ func clientTable(c, snap M, row string, lists map[string][]peerfeed.List) *sited
 				}
 			}
 			table.Add(sitedns.Binding{Peer: id, IP: ip, List: l, Allowed: grants})
+		}
+		// The catalog validator guarantees unique keys. A missing list may
+		// contain a narrower suffix than a different peer's parent domain.
+		if found != len(keys) {
+			return nil
 		}
 	}
 	return table
@@ -103,6 +110,13 @@ func (s *Service) dnsTargets(ctx context.Context) map[dnsAddress]*bridgeDNS {
 	lists := querySelections(ctx, wanted, func(ctx context.Context, id string) ([]peerfeed.List, error) {
 		return remoteLists(ctx, s.tun, snap, id)
 	})
+	// Each result belongs to this refresh. Prepare it once, before sharing
+	// immutable slices between client tables.
+	for _, catalog := range lists {
+		for _, list := range catalog {
+			slices.Sort(list.Domains)
+		}
+	}
 	endpoints := map[dnsAddress]*bridgeDNS{}
 	for _, row := range strList(c["public_dns"]) {
 		fields := strings.Fields(row)
@@ -115,7 +129,7 @@ func (s *Service) dnsTargets(ctx context.Context) map[dnsAddress]*bridgeDNS {
 			continue
 		}
 		table := clientTable(c, snap, row, lists)
-		if len(table.BySuffix) == 0 {
+		if table.Empty() {
 			continue
 		}
 		for _, a := range addresses {

@@ -1,5 +1,21 @@
 # Изменения
 
+## 1.36.1
+
+**Русский**
+
+- При обновлении клиента панель ждёт завершения tailscaled. Если остановка дала ошибку, панель проверяет состояние службы и запускает прежний клиент только после подтверждения остановки. При неопределённом результате файлы остаются на месте.
+- После обновления панель повторно проверяет доступные до установки таблицы netfilter. Если восстановление не подтверждено, срабатывает механизм отката, очередь останавливается.
+- Для DNS клиентов LAN учитываются и домены за пределами первых 1 024 имён. Более точное имя сохраняет приоритет. Если выбранный источник недоступен, панель приостанавливает дополнительный DNS этого клиента до получения всех выбранных списков.
+- Отклонение устаревшего плана смены профиля сохраняет пару выходных узлов. После ошибки переключения панель восстанавливает резервирование, если подтверждены прежние профиль, сеть и выход.
+
+**English**
+
+- Client updates wait for tailscaled to exit. If stopping fails, the updater restarts a previously running client only after verifying it has stopped. An uncertain result leaves client files untouched.
+- Updates recheck the netfilter tables verified before installation. If verification still fails, the updater attempts rollback and stops the queue.
+- LAN split DNS now considers names beyond the first 1,024 entries. More specific suffixes keep priority. An unavailable selection pauses the affected client's split DNS until all selected lists are available.
+- Rejected stale profile plans preserve exit node failover. After a failed switch, the panel restores the pair only if it verifies the original profile, network and exit.
+
 ## 1.36.0
 
 **Русский**

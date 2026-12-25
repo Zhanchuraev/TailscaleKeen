@@ -443,18 +443,9 @@ func installClientPairPinned(s *Service, fresh, awg bool, awgPlan M, pin *fleetP
 			}
 		}
 		network = captureClientNetwork(s, before)
-		if err = control("stop"); err != nil {
-			if active, probeErr := verifiedRunningTUN("/"); before != nil && probeErr == nil && active == "" {
-				err = clientRollbackFailure(err, control("start"))
-			}
-			return nil, err
-		}
-		active, e := verifiedRunningTUN("/")
-		if e != nil {
-			return nil, e
-		}
-		if active != "" {
-			return nil, E("Previous daemon still running; client files were not changed")
+		if stopErr, recoveryErr := stopClientForUpdate(verifiedRunningTUN, control, before != nil); stopErr != nil {
+			s.ts.invalidate()
+			return nil, clientRollbackFailure(stopErr, recoveryErr)
 		}
 	}
 	restore := func() error {

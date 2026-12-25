@@ -102,7 +102,7 @@ func (s *Service) inspect() M {
 	}
 	add("tun", "Сетевой интерфейс", tunOK, "Интерфейс клиента существует", "Интерфейс клиента пока не создан")
 	if tunOK {
-		if missing, checked := inspectNetfilter(snap, s.tun); checked {
+		if missing, checked := inspectNetfilter(snap, s.tun); checked != 0 {
 			add("netfilter", "Правила Tailscale", len(missing) == 0,
 				"Проверенные цепочки и правила Tailscale на месте",
 				"Отсутствуют цепочки или переходы Tailscale. Повторите проверку после завершения настройки сети. "+strings.Join(missing, ", "))

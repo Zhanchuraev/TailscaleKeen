@@ -43,6 +43,15 @@ case "$*" in
  "switch --list --json") cat profiles;;
  "switch b002")
     echo b002 >> changes
+    if test -f refusal; then
+      case "$(cat refusal)" in
+        unchanged) exit 1;;
+        reused) cp reused profiles; exit 1;;
+        unknown) echo invalid > profiles; exit 1;;
+        controller) echo '{"ControlURL":"https://other.example","ExitNodeID":"a","ExitNodeAllowLANAccess":true}' > prefs; exit 1;;
+        changed) cp switched profiles; echo '{"BackendState":"Starting"}' > status; exit 1;;
+      esac
+    fi
     cp switched profiles
     echo '{"ControlURL":"https://lab.example","Hostname":"new-node"}' > prefs
     echo '{"BackendState":"Running","Self":{"ID":"node-b","Online":true}}' > status;;
@@ -133,6 +142,7 @@ func TestProfileFlowRememberAndSwitch(t *testing.T) {
 
 func TestProfileFlowRejectStalePlan(t *testing.T) {
 	s, dir := profileFlowFixture(t)
+	pair := profileFlowPair(t, s, dir)
 	prior := profileFlowRead(t, s)
 	preview := profileFlowPlan(t, s, "switch_profile", M{"id": "b002"})
 	if err := writeJSON(filepath.Join(dir, "profiles"), prior["profiles"].([]loginProfile)[:1]); err != nil {
@@ -147,6 +157,71 @@ func TestProfileFlowRejectStalePlan(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "changes")); !os.IsNotExist(err) {
 		t.Fatal("switched after removal")
+	}
+	if policyRevision(readJSON(s.exitPath())) != policyRevision(pair) {
+		t.Fatal("stale plan modified failover settings")
+	}
+}
+
+func profileFlowPair(t *testing.T, s *Service, dir string) M {
+	t.Helper()
+	writeTestJSON(t, filepath.Join(dir, "prefs"), M{"ControlURL": "https://private.example", "ExitNodeID": "a", "ExitNodeAllowLANAccess": true})
+	writeTestJSON(t, filepath.Join(dir, "status"), M{
+		"BackendState": "Running", "Self": M{"ID": "self", "Online": true},
+		"Peer": M{
+			"node-a": M{"ID": "a", "Online": true, "ExitNodeOption": true, "ExitNode": true},
+			"node-b": M{"ID": "b", "Online": true, "ExitNodeOption": true},
+		},
+	})
+	snap, e := s.ts.snapshot(true)
+	if e != nil || !exitReady(snap) {
+		t.Fatal("invalid fixture", e)
+	}
+	pair := M{"enabled": true, "profile": "a001", "realm": lanPeerRealm(snap), "primary": "a", "backup": "b"}
+	if e = s.saveExit(pair); e != nil {
+		t.Fatal(e)
+	}
+	return pair
+}
+
+func TestProfileFlowFailoverOnSwitch(t *testing.T) {
+	for _, mode := range []string{"unchanged", "changed", "reused", "controller", "unknown", "success"} {
+		t.Run(mode, func(t *testing.T) {
+			s, dir := profileFlowFixture(t)
+			pair := profileFlowPair(t, s, dir)
+			preview := profileFlowPlan(t, s, "switch_profile", M{"id": "b002"})
+			if mode == "reused" {
+				rows := profileFlowRead(t, s)["profiles"].([]loginProfile)
+				rows[0].Account = "another@example.org"
+				if e := writeJSON(filepath.Join(dir, "reused"), rows); e != nil {
+					t.Fatal(e)
+				}
+			}
+			want := "done"
+			if mode != "success" {
+				want = "error"
+				if e := os.WriteFile(filepath.Join(dir, "refusal"), []byte(mode), 0600); e != nil {
+					t.Fatal(e)
+				}
+			}
+			profileFlowApply(t, s, preview, want)
+			after := readJSON(s.exitPath())
+			if mode == "unchanged" {
+				if gs(after, "generation") == gs(pair, "generation") {
+					t.Fatal("obsolete failover probes not retired")
+				}
+				delete(after, "generation")
+				delete(pair, "generation")
+				if policyRevision(after) != policyRevision(pair) {
+					t.Fatal("confirmed refusal did not retain the old pair")
+				}
+			} else if gb(after, "enabled") {
+				t.Fatal("old pair survived changed or unverifiable identity")
+			}
+			if b, e := os.ReadFile(filepath.Join(dir, "changes")); e != nil || string(b) != "b002\n" {
+				t.Fatal("expected a single CLI switch")
+			}
+		})
 	}
 }
 

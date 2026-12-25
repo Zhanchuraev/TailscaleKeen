@@ -10,7 +10,7 @@ import (
 // userspace clients and custom firewalls must remain repairable.
 type clientNetworkGuard struct {
 	routes   map[string][]netip.Prefix
-	firewall bool
+	firewall func(M, string) error
 }
 
 func updateDestinations(snap M) map[netip.Prefix]bool {
@@ -79,9 +79,27 @@ func captureClientNetwork(s *Service, snap M) clientNetworkGuard {
 			}
 		}
 	}
-	missing, checked := inspectNetfilter(snap, s.tun)
-	g.firewall = checked && len(missing) == 0
+	g.firewall = captureFirewall(snap, s.tun, inspectNetfilter)
 	return g
+}
+
+// Only require the tables we could actually verify before replacing the client.
+// Returning an error here enters the normal bounded retry and rollback path.
+func captureFirewall(snap M, tun string, inspect func(M, string) ([]string, netfilterTables)) func(M, string) error {
+	missing, baseline := inspect(snap, tun)
+	if baseline == 0 || len(missing) != 0 {
+		return nil
+	}
+	return func(current M, device string) error {
+		gaps, coverage := inspect(current, device)
+		if coverage&baseline != baseline {
+			return E("После обновления не удалось проверить правила Tailscale")
+		}
+		if len(gaps) != 0 {
+			return E("После обновления не восстановились правила Tailscale")
+		}
+		return nil
+	}
 }
 
 func (g clientNetworkGuard) check(r *keenRouter, snap M) error {
@@ -104,16 +122,14 @@ func (g clientNetworkGuard) check(r *keenRouter, snap M) error {
 			return E("После обновления не восстановились маршруты Tailscale")
 		}
 	}
-	if g.firewall {
-		if missing, checked := inspectNetfilter(snap, r.s.tun); checked && len(missing) > 0 {
-			return E("После обновления не восстановились правила Tailscale")
-		}
+	if g.firewall != nil {
+		return g.firewall(snap, r.s.tun)
 	}
 	return nil
 }
 
 func (g clientNetworkGuard) verify(s *Service, snap M) error {
-	if len(g.routes) == 0 && !g.firewall {
+	if len(g.routes) == 0 && g.firewall == nil {
 		return nil
 	}
 	r := routerAt(s, "/")

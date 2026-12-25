@@ -85,6 +85,15 @@ func (p loginProfile) fingerprint() string {
 	return policyRevision(M{"id": p.ID, "account": p.Account, "tailnet": p.Tailnet})
 }
 
+func selectedFingerprint(rows []loginProfile, id string) string {
+	for _, row := range rows {
+		if row.Selected && row.ID == id {
+			return row.fingerprint()
+		}
+	}
+	return ""
+}
+
 func (s *Service) profileBlocked() string {
 	if fileExists(filepath.Join(s.state, listOwnerFile)) {
 		return "Перед сменой сети отключите правила публикации с отдельными политиками."
@@ -296,14 +305,8 @@ func (s *Service) applyProfile(r M, log func(string)) (any, error) {
 			return nil, E(reason, 409)
 		}
 	}
-	if action != "remember_profile" {
-		if err := s.cancelExit(); err != nil {
-			return nil, err
-		}
-		s.jobs.clearLogin()
-	}
 	if action == "connect" {
-		return s.connect(p, log)
+		return s.profileChange(nil, func() (any, error) { return s.connect(p, log) })
 	}
 	snap, err := s.ts.snapshot(true)
 	if err != nil {
@@ -320,7 +323,7 @@ func (s *Service) applyProfile(r M, log func(string)) (any, error) {
 		if selectedID(c.rows) != gs(p, "id") || gs(snap, "backend_state") != "NeedsLogin" {
 			return nil, E(profileChanged, 409)
 		}
-		return s.relogin(snap, gs(p, "id"))
+		return s.profileChange(c.rows, func() (any, error) { return s.relogin(snap, gs(p, "id")) })
 	}
 	remember := action == "remember_profile"
 	if remember && (gs(snap, "backend_state") != "Running" || selectedID(c.rows) != gs(p, "id")) {
@@ -332,7 +335,50 @@ func (s *Service) applyProfile(r M, log func(string)) (any, error) {
 	if remember {
 		return M{"message": "Настройки сохранены для сравнения."}, nil
 	}
+	return s.profileChange(c.rows, func() (any, error) {
+		return s.switchOrAddProfile(action, p, c, log)
+	})
+}
 
+// All local validation must finish before disabling failover. Hold profileGate
+// and the operation lock through the command and its readback. A CLI error
+// alone is not evidence that the old identity is still active.
+func (s *Service) profileChange(before []loginProfile, run func() (any, error)) (any, error) {
+	pair := readJSON(s.exitPath())
+	if gb(pair, "enabled") && before == nil {
+		// Plain connect also works with clients without profile support.
+		before, _ = s.listProfiles()
+	}
+	if err := s.cancelExit(); err != nil {
+		return nil, err
+	}
+	s.jobs.clearLogin()
+	result, err := run()
+	if err == nil || !gb(pair, "enabled") {
+		return result, err
+	}
+	id := gs(pair, "profile")
+	prior := selectedFingerprint(before, id)
+	if prior == "" {
+		return result, err
+	}
+	snap, e := s.ts.snapshot(true)
+	if e != nil || !exitMatches(pair, snap) {
+		return result, err
+	}
+	after, e := s.listProfiles()
+	if e != nil || selectedFingerprint(after, id) != prior {
+		return result, err
+	}
+	// A reused profile ID must not inherit another account's pair. Keep the
+	// spent-attempt flag, but renew the generation to invalidate old probes.
+	if e := s.saveExit(pair); e != nil {
+		return nil, e
+	}
+	return result, err
+}
+
+func (s *Service) switchOrAddProfile(action string, p M, c *profileCatalog, log func(string)) (any, error) {
 	// A plan from the old network must not outlive the account switch.
 	s.plansMu.Lock()
 	clear(s.plans)

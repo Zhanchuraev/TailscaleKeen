@@ -25,11 +25,11 @@ func TestNetfilterSkipsUnknownAndInactive(t *testing.T) {
 	for _, snap := range []M{nil, stopped, offline, nfSnapshot(0, ""), nfSnapshot(2.5, ""),
 		nfSnapshot(2, "auto"), nfSnapshot(2, "nftables"), nfSnapshot(2, "other")} {
 		missing, checked := checkNetfilter(snap, false, true, true, nil, nil)
-		if checked || len(missing) != 0 {
+		if checked != 0 || len(missing) != 0 {
 			t.Errorf("unexpected result for %v: %v, %v", snap, missing, checked)
 		}
 	}
-	if _, checked := checkNetfilter(nfSnapshot(2, ""), true, false, false, nil, nil); checked {
+	if _, checked := checkNetfilter(nfSnapshot(2, ""), true, false, false, nil, nil); checked != 0 {
 		t.Error("mixed backends without an explicit preference")
 	}
 }
@@ -67,7 +67,7 @@ func TestNetfilterRules(t *testing.T) {
 				}
 				return tt.nat, tt.nat != ""
 			}, func() { retries++ })
-			if checked == tt.unknown || !slices.Equal(got, tt.want) || (retries == 1) != (len(tt.want) > 0) {
+			if (checked != 0) == tt.unknown || !slices.Equal(got, tt.want) || (retries == 1) != (len(tt.want) > 0) {
 				t.Fatalf("got %v, checked %v, retries %d", got, checked, retries)
 			}
 		})
@@ -83,7 +83,7 @@ func TestNetfilterIPv6(t *testing.T) {
 		}
 		return nfFilter + nfHooks + nfNAT, true
 	}, nil)
-	if !checked || len(got) > 0 {
+	if checked != netfilterIPv4 || len(got) > 0 {
 		t.Fatal(got, checked)
 	}
 	for _, tt := range []struct {
@@ -108,7 +108,14 @@ func TestNetfilterIPv6(t *testing.T) {
 			}
 			return rules, true
 		}, func() {})
-		if !checked || !slices.Equal(got, tt.want) {
+		wantCoverage := netfilterIPv4
+		if tt.filter && tt.canRead {
+			wantCoverage |= netfilterIPv6Filter
+			if tt.nat {
+				wantCoverage |= netfilterIPv6NAT
+			}
+		}
+		if checked != wantCoverage || !slices.Equal(got, tt.want) {
 			t.Fatalf("got %v, checked %v, want %v", got, checked, tt.want)
 		}
 	}
@@ -126,7 +133,7 @@ func TestNetfilterRebuiltDuringCheck(t *testing.T) {
 			}
 			return nfFilter, true
 		}, func() { retried = true })
-		if !retried || checked != restored || len(got) > 0 {
+		if !retried || (checked != 0) != restored || len(got) > 0 {
 			t.Fatalf("restored %v, retried %v, got %v, checked %v", restored, retried, got, checked)
 		}
 	}

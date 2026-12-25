@@ -10,18 +10,29 @@ import (
 	"time"
 )
 
+// IPv4 requires both filter and NAT. Record optional IPv6 coverage separately:
+// an unreadable IPv6 table must not erase a successful IPv4 health check, or
+// be mistaken for proof that a previously observed IPv6 table was restored.
+type netfilterTables uint8
+
+const (
+	netfilterIPv4 netfilterTables = 1 << iota
+	netfilterIPv6Filter
+	netfilterIPv6NAT
+)
+
 // inspectNetfilter is read-only. Unknown means the detected setup cannot be
 // checked reliably, never a request to recreate the router's firewall.
-func inspectNetfilter(snap M, tun string) (missing []string, checked bool) {
+func inspectNetfilter(snap M, tun string) (missing []string, checked netfilterTables) {
 	if !tunRE.MatchString(tun) {
-		return nil, false
+		return nil, 0
 	}
 	if override := os.Getenv("TS_DEBUG_FIREWALL_MODE"); override != "" && override != "iptables" {
-		return nil, false
+		return nil, 0
 	}
 	iface, err := net.InterfaceByName(tun)
 	if err != nil || iface.Flags&net.FlagUp == 0 {
-		return nil, false
+		return nil, 0
 	}
 	// Only inspect already loaded legacy tables. Querying an unused table
 	// through iptables can itself load a kernel module.
@@ -31,7 +42,7 @@ func inspectNetfilter(snap M, tun string) (missing []string, checked bool) {
 	}
 	tables4 := names("/proc/net/ip_tables_names")
 	if !slices.Contains(tables4, "filter") || !slices.Contains(tables4, "nat") {
-		return nil, false
+		return nil, 0
 	}
 	tables6 := names("/proc/net/ip6_tables_names")
 	v6 := slices.Contains(tables6, "filter") && slices.Contains(names("/proc/net/if_inet6"), tun)
@@ -46,18 +57,18 @@ func inspectNetfilter(snap M, tun string) (missing []string, checked bool) {
 		}, func() { time.Sleep(500 * time.Millisecond) })
 }
 
-func checkNetfilter(snap M, nftAvailable, v6, nat6 bool, read func(tool, table string) (string, bool), retry func()) ([]string, bool) {
+func checkNetfilter(snap M, nftAvailable, v6, nat6 bool, read func(tool, table string) (string, bool), retry func()) ([]string, netfilterTables) {
 	if gs(snap, "backend_state") != "Running" || !gb(snap, "online") {
-		return nil, false
+		return nil, 0
 	}
 	prefs := gm(snap, "prefs")
 	mode, _ := prefs["NetfilterMode"].(float64)
 	if mode != 1 && mode != 2 { // off, missing or unknown
-		return nil, false
+		return nil, 0
 	}
 	kind := gs(prefs, "NetfilterKind")
 	if kind != "iptables" && (kind != "" || nftAvailable) {
-		return nil, false
+		return nil, 0
 	}
 	// Link-local IPv6 alone does not mean the tailnet uses IPv6.
 	v6 = v6 && slices.ContainsFunc(strList(gm(snap, "self")["TailscaleIPs"]), func(s string) bool {
@@ -66,7 +77,7 @@ func checkNetfilter(snap M, nftAvailable, v6, nat6 bool, read func(tool, table s
 	})
 	// A nodivert client owns its ts-* chains, but the routing firmware or
 	// administrator owns the choice and placement of jumps into those chains.
-	probe := func() ([]string, bool) {
+	probe := func() ([]string, netfilterTables) {
 		var missing []string
 		table := func(tool, family, name string, chains ...string) bool {
 			rules, ok := read(tool, name)
@@ -79,13 +90,17 @@ func checkNetfilter(snap M, nftAvailable, v6, nat6 bool, read func(tool, table s
 		}
 		if !table("iptables", "IPv4", "filter", "INPUT", "FORWARD") ||
 			!table("iptables", "IPv4", "nat", "POSTROUTING") {
-			return nil, false
+			return nil, 0
 		}
 		// IPv6 filtering and NAT are independently optional on Keenetic.
-		if v6 && table("ip6tables", "IPv6", "filter", "INPUT", "FORWARD") && nat6 {
-			table("ip6tables", "IPv6", "nat", "POSTROUTING")
+		covered := netfilterIPv4
+		if v6 && table("ip6tables", "IPv6", "filter", "INPUT", "FORWARD") {
+			covered |= netfilterIPv6Filter
+			if nat6 && table("ip6tables", "IPv6", "nat", "POSTROUTING") {
+				covered |= netfilterIPv6NAT
+			}
 		}
-		return missing, true
+		return missing, covered
 	}
 	missing, checked := probe()
 	if len(missing) == 0 {
@@ -93,11 +108,11 @@ func checkNetfilter(snap M, nftAvailable, v6, nat6 bool, read func(tool, table s
 	}
 	// NDMS can briefly rebuild tables during a link or policy change.
 	retry()
-	again, ok := probe()
-	if !ok || (len(again) > 0 && !slices.Equal(missing, again)) {
-		return nil, false
+	again, coverage := probe()
+	if coverage != checked || (len(again) > 0 && !slices.Equal(missing, again)) {
+		return nil, 0
 	}
-	return again, true
+	return again, coverage
 }
 
 // Parse only complete -S listings with built-in policies. Never include a
