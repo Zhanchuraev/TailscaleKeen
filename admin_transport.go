@@ -177,6 +177,7 @@ func (a *App) adminCall(r *http.Request, data M, session *Session) (any, error) 
 		return nil, E("Укажите адрес HTTPS без пути и параметров. Доступны порты 443 и 8443.")
 	}
 	q.Server = origin
+	q.policyCtx = adminPolicyContext{state: a.state, runtime: &a.policyEditor, session: session.csrf}
 	select {
 	case a.adminSem <- struct{}{}:
 		defer func() { <-a.adminSem }()

@@ -83,6 +83,160 @@ async function clean(page){
  },[secret,wrapped]));
 }
 
+const policyFixture='{\n // keep this note\n "groups":{"group:a":["user-7@"]},\n "acls":[{"action":"accept","src":["*"],"dst":["*:*"]}],\n "ssh":[],\n}';
+async function policyPage(t,settings={},opts={}){
+ const app=await fixture(t,{saving:true,...opts});
+ const {page}=app;
+ const config=app.policy={policy:policyFixture,mode:'database',revision:'f'.repeat(32),canRestore:true,backupAt:'2026-10-20T11:45:00Z',...settings};
+ app.guard=async(body,r,send)=>{
+  if(app.policyGuard&&await app.policyGuard(body,r,send))return true;
+  if(body.action==='getPolicy'){await send(config);return true}
+  if(body.action==='checkPolicy'){
+   assert.equal(body.revision,config.revision);
+   await send({valid:true,ticket:config.mode==='database'?'review-ticket':''});return true;
+  }
+  if(body.action==='applyPolicy'){
+   assert.equal(body.ticket,'review-ticket');
+   assert.equal(body.revision,config.revision);
+   config.policy=body.policy;config.revision='1'.repeat(32);
+   await send({ok:true});return true;
+  }
+  if(body.action==='getPolicyBackup'){await send({policy:'{"acls":[]}',backupAt:config.backupAt});return true}
+ };
+ await connect(app);
+ await page.click('#admin-policy');await page.locator('#policy-check').waitFor();
+ return app;
+}
+test('Access policy is scoped to Headscale. Official login never queries the policy endpoint',async t=>{
+ const app=await fixture(t);await connect(app,true);
+ assert.equal(await app.page.locator('#admin-policy').count(),0);
+ assert.deepEqual(app.calls.map(c=>c.action),['list']);
+});
+for(const [lang,width] of [['ru',320],['en',1280]]){
+ test('Headscale policy builder keeps comments, reviews and explicitly applies on '+width,async t=>{
+  const {page,calls,policy}=await policyPage(t,{},{lang,width});
+  assert.ok(await page.isVisible('#policy-warning'));await fits(page);
+  await page.click('#policy-add');
+  await fits(page);
+  await page.selectOption('[data-policy-picker=src]','group:a');
+  await page.fill('#policy-dst','100.64.1.1');
+  await page.fill('#policy-ports','65536');
+  await page.click('#policy-form [type=submit]');
+  assert.ok(await page.isVisible('#admin-editor-error'));
+  await page.fill('#policy-ports','80,443,8000-8009');
+  await page.click('#policy-form [type=submit]');await fits(page);
+  const text=await page.inputValue('#policy-source');
+  assert.match(text,/\/\/ keep this note/);
+  assert.match(text,/"ssh":\[\],/);
+  assert.match(text,/"proto":"tcp"/);
+  assert.match(text,/100\.64\.1\.1:80,443,8000-8009/);
+  assert.deepEqual(calls.map(c=>c.action),['list','getPolicy']);
+  await page.click('#policy-check');
+  await page.locator('#policy-ack').waitFor();await fits(page);
+  assert.ok(await page.isDisabled('#policy-apply'));
+  assert.match(await page.innerText('#admin-editor'),/hs\.example\.org/);
+  await page.click('#admin-cancel');
+  assert.equal(calls.at(-1).action,'checkPolicy');
+  await page.click('#policy-check');await page.check('#policy-ack');
+  await page.click('#policy-apply');
+  await page.waitForFunction(()=>document.querySelector('#policy-revert')?.disabled===true);
+  assert.equal(policy.policy,text);
+  assert.deepEqual(calls.slice(-3).map(c=>c.action),['checkPolicy','applyPolicy','getPolicy']);
+  await clean(page);
+  assert.ok(!await page.evaluate(()=>JSON.stringify(localStorage).includes('keep this note')));
+  await page.click('#admin-disconnect');
+  assert.equal(await page.locator('#policy-source').count(),0);
+ });
+}
+test('Groups, hosts, tags, grants and both automatic approvals share one draft and need independent approval',async t=>{
+ const {page,calls}=await policyPage(t,{policy:'{}'},{width:390});
+ for(const [kind,key,values] of [
+  ['groups','staff','user-7@'],['hosts','pc','100.64.1.1/32'],['tagOwners','office','group:staff'],
+  ['routes','192.168.10.0/24','tag:office'],['exitNode',null,'tag:office'],['grants',null,null]
+ ]){
+  await page.selectOption('#policy-kind',kind);await page.click('#policy-add');await fits(page);
+  if(key)await page.fill('#policy-key',key);
+  if(values)await page.fill('#policy-values',values);
+  else{
+   await page.fill('#policy-src','group:staff');
+   await page.fill('#policy-dst','pc');
+   await page.selectOption('#policy-proto','udp');
+   await page.fill('#policy-ports','53');
+  }
+  await page.click('#policy-form [type=submit]');
+  await page.locator('#policy-form').waitFor({state:'hidden'});await fits(page);
+ }
+ const policy=JSON.parse(await page.inputValue('#policy-source'));
+ assert.deepEqual(policy,{
+  groups:{'group:staff':['user-7@']},hosts:{pc:'100.64.1.1/32'},tagOwners:{'tag:office':['group:staff']},
+  autoApprovers:{routes:{'192.168.10.0/24':['tag:office']},exitNode:['tag:office']},
+  grants:[{src:['group:staff'],dst:['pc'],ip:['udp:53']}]
+ });
+ await page.click('[data-policy-edit]');await page.fill('#policy-ports','54');await page.click('#policy-form [type=submit]');
+ assert.match(await page.inputValue('#policy-source'),/udp:54/);
+ await page.click('[data-policy-remove]');await page.click('#policy-form [type=submit]');
+ assert.deepEqual(JSON.parse(await page.inputValue('#policy-source')).grants,[]);
+ assert.equal(calls.length,2);
+});
+test('File mode validates and downloads only. Empty initial database also blocks application',async t=>{
+ for(const settings of [{mode:'file',canRestore:false},{policy:''}]){
+  const {page,calls}=await policyPage(t,settings);
+  await page.click('#policy-code summary');await page.fill('#policy-source','{"ssh":[]}');
+  await page.click('#policy-check');await page.waitForFunction(()=>document.querySelector('#policy-feedback').textContent.includes('validated'));
+  assert.equal(await page.locator('#policy-apply').count(),0);
+  const download=page.waitForEvent('download');await page.click('#policy-download');
+  assert.equal((await download).suggestedFilename(),'headscale-draft.hujson');
+  assert.deepEqual(calls.map(c=>c.action),['list','getPolicy','checkPolicy']);
+ }
+});
+test('File mode explains database migration and keeps route comments and advanced fields in a download-only draft',async t=>{
+ const original='{\n /* permissions */ "grants":[{"src":["*"],"dst":["*"],"ip":["*"]}],\n'+
+  ' "autoApprovers":{"routes":{"10.0.0.0/8":["tag:lab"] /* owner */}},\n "other":{"x":1e9}\n}';
+ const {page,calls}=await policyPage(t,{mode:'file',canRestore:false,policy:original},{lang:'ru'});
+ assert.match(await page.innerText('.admin-policy'),/в базу данных/);
+ assert.match(await page.innerText('#policy-warning'),/широкое разрешение/);
+ await page.selectOption('#policy-kind','routes');await page.click('#policy-add');
+ await page.fill('#policy-key','192.168.10.0/24');await page.fill('#policy-values','group:office');
+ await page.click('#policy-form [type=submit]');
+ const text=await page.inputValue('#policy-source');
+ for(const part of ['/* permissions */','/* owner */','"other":{"x":1e9}','"10.0.0.0/8":["tag:lab"]','"192.168.10.0/24": ["group:office"]'])assert.ok(text.includes(part),part);
+ await page.click('#policy-check');
+ await page.waitForFunction(()=>document.querySelector('#policy-feedback').textContent.includes('Скачайте файл'));
+ assert.equal(await page.locator('#policy-restore,#policy-apply').count(),0);
+ assert.equal(calls.at(-1).policy,text);
+});
+test('Backup is only a draft. No action is replayed when saving has an unknown outcome',async t=>{
+ const app=await policyPage(t);
+ const {page,calls}=app;
+ app.policyGuard=async(body,r)=>{if(body.action==='applyPolicy'){await r.abort();return true}};
+ await page.click('#policy-restore');
+ await page.waitForFunction(()=>document.querySelector('#policy-source').value==='{"acls":[]}');
+ assert.equal(calls.at(-1).action,'getPolicyBackup');
+ await page.click('#policy-check');await page.check('#policy-ack');
+ await page.click('#policy-apply');await page.locator('#admin-status.error').waitFor();
+ assert.ok(await page.isDisabled('#policy-check'));
+ assert.equal(calls.filter(c=>c.action==='applyPolicy').length,1);
+ assert.ok(await page.locator('#policy-source').evaluate(el=>el.readOnly));
+});
+test('Untrusted diagnostics, HuJSON comments, duplicate keys and advanced entries cannot change the draft silently',async t=>{
+ const app=await policyPage(t,{policy:'{"groups":{"group:a":[/* <img src=x> */"user-7@"]}}'});
+ const {page}=app;
+ await page.selectOption('#policy-kind','groups');await page.click('[data-policy-edit]');
+ await page.fill('#policy-values','other@');await page.click('#policy-form [type=submit]');
+ await page.locator('#admin-editor-error').waitFor();await page.click('#admin-cancel');
+ assert.match(await page.inputValue('#policy-source'),/img src=x/);
+ await page.click('#policy-code summary');await page.fill('#policy-source','{"groups":{},"groups":{}}');
+ app.policyGuard=async(body,r,send)=>{
+  if(body.action==='checkPolicy'){
+   await send({valid:false,issues:[{line:1,column:2,message:'<img src=x>'}]});return true;
+  }
+ };
+ await page.click('#policy-check');await page.locator('#policy-feedback.error').waitFor();
+ assert.match(await page.innerText('#policy-feedback'),/Line 1.*<img src=x>/);
+ assert.ok(await page.isDisabled('#policy-add'));
+ assert.equal(await page.locator('#admin-shell img,#policy-apply').count(),0);
+});
+
 test('private LAN HTTP connects with a single pasted token, with no SSH or confirmation step',async t=>{
  const app=await fixture(t,{origin:'http://192.168.9.1:8092',width:320,lang:'ru'});
  const {page}=app;

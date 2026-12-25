@@ -90,6 +90,7 @@ type App struct {
 	failureEpoch string
 	loginSem     chan struct{}
 	adminSem     chan struct{}
+	policyEditor adminPolicyRuntime
 	stopping     atomic.Bool
 }
 

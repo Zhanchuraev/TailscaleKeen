@@ -1,5 +1,19 @@
 # Изменения
 
+## 1.41.0
+
+**Русский**
+
+- **Управление сетью → Правила доступа**. В Headscale можно редактировать группы, имена устройств, владельцев тегов, ACL и grants, выбирать протоколы и порты, задавать автоодобрение подсетей и Exit Node.
+- Редактор HuJSON, проверка правил и тестов на сервере, сравнение версий перед применением. Панель покажет предупреждение об общем разрешении доступа.
+- В режиме базы данных можно сохранить изменения и вернуть предыдущую версию из зашифрованной копии на роутере. В файловом режиме доступны проверка и скачивание черновика. Обновление панели сохраняет действующие правила и настройки.
+
+**English**
+
+- **Network administration → Access rules** for Headscale. Manage groups, host names, tag owners, ACLs and grants, protocols and ports, subnet and exit node auto-approval.
+- Edit HuJSON, validate on the server and review changes before applying. The editor warns about broad access.
+- Database mode supports saving and restoring a previous encrypted copy from the router. File mode supports validation and draft downloads. Updating the panel preserves existing policies and settings.
+
 ## 1.40.0
 
 **Русский**

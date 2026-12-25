@@ -80,6 +80,90 @@ const networkAdmin=(()=>{
   if(e.persisted&&page==='admin'&&session.authenticated&&$('#admin-shell'))bind();
  });
 
+ // Keep source offsets, comments and unknown fields. Only the server can
+ // validate a policy. Unsupported syntax stays editable in the source view.
+ function policyTree(source){
+  if(!source.trim())source='{}';
+  const token=/\s+|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\u0000-\u001f]|\\.)*"|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\],:]/y;
+  const fail=()=>{throw Error(t('Проверьте синтаксис в редакторе HuJSON.','Check syntax in the HuJSON editor.'))};
+  let at=0,comments=0;
+  function peek(){
+   while(at<source.length){
+    token.lastIndex=at;
+    const raw=token.exec(source)?.[0];
+    if(!raw)fail();
+    if(!/^\s/.test(raw)&&!raw.startsWith('/'))return raw;
+    if(raw.startsWith('/'))comments++;
+    at=token.lastIndex;
+   }
+  }
+  function take(expected){
+   const raw=peek();
+   if(!raw||(expected&&expected!==raw))fail();
+   at+=raw.length;return raw;
+  }
+  function read(depth){
+   if(depth>64)fail();
+   const raw=take(),start=at-raw.length,array=raw==='[',entries=new Map();
+   if(!array&&raw!=='{')return {start,end:at,value:JSON.parse(raw)};
+   const close=array?']':'}',value=array?[]:Object.create(null);
+   while(peek()!==close){
+    const from=at,count=comments,key=array?entries.size:JSON.parse(take());
+    if(!array){
+     if(typeof key!=='string'||entries.has(key))fail();
+     take(':');
+    }
+    const item=read(depth+1);
+    entries.set(key,{...item,from,commented:count!==comments});
+    value[key]=item.value;
+    if(peek()===close)break;
+    entries.get(key).comma=at;take(',');
+   }
+   take(close);
+   return {start,end:at,entries,array,value};
+  }
+  const root=read(0);
+  if(peek()||!root.entries||root.array)fail();
+  return {source,root};
+ }
+
+ function policyPatch(doc,path,value,remove=false){
+  const {source}=doc;
+  let parent=doc.root;
+  const unsupported=()=>{throw Error(t('В этой записи есть комментарий или нестандартные поля. Измените её в редакторе HuJSON.','This entry has a comment or custom fields. Use the HuJSON editor.'))};
+  for(let i=0;i<path.length;i++){
+   const key=path[i];
+   if(!parent.entries||parent.array!==(typeof key==='number'))unsupported();
+   const child=parent.entries.get(key);
+   if(child&&i<path.length-1){parent=child;continue}
+   if(child){
+    if(child.commented)unsupported();
+    if(!remove)return source.slice(0,child.start)+JSON.stringify(value)+source.slice(child.end);
+    if(child.comma!==undefined)return source.slice(0,child.from)+source.slice(child.comma+1);
+    const prev=[...parent.entries.values()].at(-2);
+    return (prev?source.slice(0,prev.comma)+source.slice(prev.comma+1,child.from):source.slice(0,child.from))+source.slice(child.end);
+   }
+   if(remove||parent.array&&key!==parent.entries.size)unsupported();
+   if(!parent.array&&[...parent.entries.keys()].some(k=>k.toLowerCase()===key.toLowerCase()))unsupported();
+   for(let j=path.length-1;j>i;j--)value=typeof path[j]==='number'?[value]:{[path[j]]:value};
+   const last=[...parent.entries.values()].at(-1),end=last?last.comma===undefined?last.end:last.comma+1:parent.start+1;
+   const indent=source.slice(source.lastIndexOf('\n',parent.start)+1,parent.start).match(/^\s*/)[0];
+   const entry=(last&&last.comma===undefined?',':'')+'\n'+indent+'  '+
+    (parent.array?'':JSON.stringify(key)+': ')+JSON.stringify(value)+(last?.comma!==undefined?',':'');
+   return source.slice(0,end)+entry+(source.slice(end,parent.end).includes('\n')?'':'\n'+indent)+source.slice(end);
+  }
+ }
+
+ function policyDiff(before,after){
+  let start=0,end=0;
+  while(start<before.length&&start<after.length&&before[start]===after[start])start++;
+  while(end<Math.min(before.length,after.length)-start&&before.at(-end-1)===after.at(-end-1))end++;
+  function block(text,label,side){
+   return '<h3>'+label+'</h3><pre class="policy-diff '+side+'">'+E(text.slice(0,start))+
+    '<mark>'+E(text.slice(start,text.length-end))+'</mark>'+E(text.slice(text.length-end))+'</pre>';
+  }
+  return block(before,t('Сейчас','Current'),'previous')+block(after,t('После применения','After applying'),'next');
+ }
  function bind(){
   reset();
   const root=$('#admin-shell'),owner=session;
@@ -88,14 +172,14 @@ const networkAdmin=(()=>{
    return;
   }
   let login=null,state=null,flight=null,timer,deadline,stale=false;
-  let section='devices',query='',dialog=null;
+  let section='devices',query='',dialog=null,policy=null;
   const alive=()=>root.isConnected&&session===owner&&session.authenticated&&abandon===dispose;
   const connected=()=>alive()&&!!login;
   function forget(){
    clearTimeout(timer);
    flight?.abort();flight=null;
    if(login){login.token='';login.savedToken=''}
-   login=null;state=null;query='';section='devices';stale=false;
+   login=null;state=null;query='';section='devices';stale=false;policy=null;
    clear(root);
    dialog?.close();dialog=null;
    root.removeAttribute('aria-busy');
@@ -323,29 +407,401 @@ const networkAdmin=(()=>{
    <div class="serve-tabs admin-tabs">
     <button id="admin-devices" type="button" aria-pressed="${section==='devices'}">${devicesLabel} <span class="pill">${state.devices.length}</span></button>
     <button id="admin-users" type="button" aria-pressed="${section==='users'}">${usersLabel} <span class="pill">${state.users.length}</span></button>
+    ${hs?`<button id="admin-policy" type="button" aria-pressed="${section==='policy'}">${t('Правила доступа','Access rules')}</button>`:''}
    </div>
-   <div class="section-heading admin-tools">
+   ${section==='policy'?'':`<div class="section-heading admin-tools">
     <input id="admin-filter" class="search" type="search" autocomplete="off" placeholder="${t('Имя, адрес или пользователь','Name, address or user')}" aria-label="${t('Поиск в списке','Search this list')}" maxlength="160">
     ${hs&&!stale?`<div class="actions">${actionButton('admin-new-user',t('Добавить пользователя','Add user'),section==='users'?'primary':'')}${state.users.length?actionButton('admin-register',t('Зарегистрировать устройство','Register device'),section==='devices'?'primary':''):''}</div>`:''}
-   </div>
+   </div>`}
    <div id="admin-results"></div>
    <dialog id="admin-editor" aria-labelledby="admin-title"></dialog>`;
    dialog=$('#admin-editor');
    dialog.oncancel=e=>{if(flight)e.preventDefault()};
    dialog.onclose=function(){if(!this.open){clear(this);this.replaceChildren()}};
-   $('#admin-disconnect').onclick=()=>{pauseSaved();signIn()};
-   if($('#admin-forget'))$('#admin-forget').onclick=removeSaved;
-   $('#admin-refresh').onclick=()=>void refreshList();
-   for(const tab of ['users','devices'])$('#admin-'+tab).onclick=()=>{
-    if(flight||section===tab)return;
+   const canLeave=()=>!policy||policy.draft===policy.policy||window.confirm(t('Сбросить черновик правил доступа?','Discard your access rule draft?'));
+   $('#admin-disconnect').onclick=()=>{if(canLeave()){pauseSaved();signIn()}};
+   if($('#admin-forget'))$('#admin-forget').onclick=()=>{if(canLeave())removeSaved()};
+   $('#admin-refresh').onclick=()=>{if(!flight&&canLeave()){policy=null;void refreshList()}};
+   for(const tab of hs?['users','devices','policy']:['users','devices'])$('#admin-'+tab).onclick=()=>{
+    if(flight||section===tab||!canLeave())return;
+    policy=null;
     section=tab;query='';dashboard();$('#admin-'+tab).focus();
    };
+   if(section==='policy'){
+    if(!stale)void readPolicy();
+    return;
+   }
    const filter=$('#admin-filter');
    filter.value=query;
    filter.oninput=()=>{query=filter.value;results()};
    if($('#admin-new-user'))$('#admin-new-user').onclick=()=>startAction('createUser');
    if($('#admin-register'))$('#admin-register').onclick=()=>startAction('register');
    results();
+  }
+
+  const policyKinds={
+   acls:t('Правила ACL','ACL rules'),
+   grants:t('Разрешения (grants)','Grants'),
+   groups:t('Группы пользователей','User groups'),
+   hosts:t('Имена устройств и подсетей','Hosts and subnets'),
+   tagOwners:t('Группы устройств по тегам','Device groups by tag'),
+   routes:t('Автоодобрение подсетей','Subnet auto-approval'),
+   exitNode:t('Автоодобрение Exit Node','Exit node auto-approval')
+  };
+  const policySections=kind=>['routes','exitNode'].includes(kind)?['autoApprovers',kind]:[kind];
+  const policyBusy=()=>!connected()||section!=='policy'||!policy||stale||flight||policy.uncertain;
+  const policySize=text=>new TextEncoder().encode(text).length;
+  async function readPolicy(saved=false){
+   const owner=login;
+   status(uiText('Загрузка…'));
+   policy=null;$('#admin-results').replaceChildren();
+   try{
+    const result=await send('getPolicy');
+    if(!connected()||login!==owner)return;
+    if(!['database','file'].includes(result?.mode)||typeof result.policy!=='string'||!result.revision)
+     throw Error(t('Сервер не вернул правила Headscale.','Headscale did not return a policy.'));
+    policy={...result,draft:result.policy,kind:'acls',restore:false};
+    showPolicy();
+    status(saved?t('Изменения применены. Правила загружены заново.','Changes applied. Policy reloaded.'):'');
+   }catch(error){
+    if(connected()&&login===owner)status((saved?t('Изменения приняты. Повторно загрузите правила. ','Changes accepted. Reload the policy. '):'')+error.message,true);
+   }
+  }
+  function showPolicy(){
+   const p=policy,el=$('#admin-results'),file=p.mode==='file';
+   el.innerHTML=`<section class="admin-policy">
+    <div class="section-heading">
+     <label>${t('Раздел правил','Rule section')}<select id="policy-kind">${Object.entries(policyKinds).map(([k,name])=>`<option value="${k}">${name}</option>`).join('')}</select></label>
+     <button id="policy-add" type="button">${t('Добавить','Add')}</button>
+    </div>
+    ${file?`<p class="note warn">${t('Headscale читает правила из файла. Для сохранения через API администратору сервера нужно перенести правила в базу данных. Здесь можно проверить и скачать черновик.','Headscale reads the policy from a file. To save via API, the server administrator must move the policy to the database. You can check and download a draft here.')}</p>`:''}
+    ${!file&&!p.policy.trim()?`<p class="note warn">${t('На сервере пока нет правил для резервной копии. Первую политику задайте на сервере.','There is no policy to back up yet. Set the first policy on the server.')}</p>`:''}
+    <p id="policy-warning" class="note warn" hidden></p>
+    <p id="policy-hint" class="muted"></p><div id="policy-list"></div>
+    <details id="policy-code"><summary>${t('Редактор HuJSON','HuJSON editor')}</summary>
+     <textarea id="policy-source" aria-label="HuJSON" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    </details>
+    <div class="actions">
+     ${actionButton('policy-check',t('Проверить правила','Check policy'),'primary')}
+     ${actionButton('policy-download',t('Скачать файл','Download file'))}
+     ${!file&&p.canRestore?actionButton('policy-restore',t('Вернуть из копии','Restore backup')):''}
+     ${actionButton('policy-revert',t('Сбросить черновик','Discard draft'),'text-link')}
+    </div>
+    <p class="muted small" id="policy-summary"></p>
+    <div id="policy-feedback" role="status"></div>
+   </section>`;
+   const kind=$('#policy-kind'),source=$('#policy-source');
+   kind.value=p.kind;
+   decorateFields(el);source.value=p.draft;
+   kind.onchange=()=>{p.kind=kind.value;policyRows()};
+   $('#policy-add').onclick=()=>editPolicy();
+   source.oninput=()=>{
+    p.draft=source.value;p.restore=false;
+    // Discard the previous model before any more builder actions.
+    p.doc=null;$('#policy-add').disabled=true;$('#policy-warning').hidden=true;
+    $('#policy-list').textContent=t('Сверните редактор, чтобы обновить список.','Close the editor to refresh the list.');
+    policySummary();
+   };
+   $('#policy-code').addEventListener('toggle',()=>{if(!$('#policy-code',el)?.open&&policy===p)policyRows()});
+   $('#policy-check').onclick=()=>void checkPolicy();
+   $('#policy-download').onclick=()=>{
+    const url=URL.createObjectURL(new Blob([p.draft],{type:'text/plain;charset=utf-8'}));
+    const link=document.createElement('a');
+    link.href=url;link.download=p.draft===p.policy?'headscale.hujson':'headscale-draft.hujson';link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),2000);
+   };
+   $('#policy-revert').onclick=()=>{
+    if(!policyBusy()&&window.confirm(t('Сбросить черновик правил доступа?','Discard your access rule draft?')))setDraft(p.policy);
+   };
+   if($('#policy-restore'))$('#policy-restore').onclick=()=>void loadBackup();
+   policyRows();policySummary();
+  }
+  function policySummary(){
+   const p=policy,changed=p.draft!==p.policy,big=policySize(p.draft)>256*1024;
+   $('#policy-revert').disabled=!changed||p.uncertain;
+   $('#policy-check').disabled=p.uncertain||big||!p.draft.trim();
+   $('#policy-summary').textContent=[
+    p.restore?t('Черновик из копии','Backup draft'):changed?t('Черновик не применён','Unapplied draft'):t('Правила сервера','Server policy'),
+    p.updated&&formatDate(p.updated),p.canRestore&&p.backupAt&&t('Копия от ','Backup from ')+formatDate(p.backupAt)
+   ].filter(Boolean).join(' · ');
+   policyFeedback(big?t('Размер правил превышает 256 КиБ.','Policy size exceeds 256 KiB.'):p.uncertain?t('Обновите данные сервера перед повторной проверкой.','Refresh server data before checking again.'):'',big||p.uncertain);
+  }
+  function policyFeedback(message,bad=false){
+   const row=$('#policy-feedback');
+   row.textContent=message;row.classList.toggle('error',bad);
+  }
+  function setDraft(text,restore=false){
+   policy.draft=text;policy.restore=restore;
+   $('#policy-source').value=text;policyRows();policySummary();
+  }
+  async function loadBackup(){
+   if(policyBusy()||policy.mode!=='database'||!policy.canRestore)return;
+   const p=policy;
+   if(p.draft!==p.policy&&!window.confirm(t('Заменить черновик резервной копией?','Replace the draft with the backup?')))return;
+   policyFeedback(uiText('Загрузка…'));
+   const source=$('#policy-source');
+   source.readOnly=true;
+   try{
+    const result=await send('getPolicyBackup',{revision:p.revision});
+    if(!connected()||p!==policy)return;
+    if(typeof result?.policy!=='string'||!result.policy.trim())throw Error(t('Копия недоступна.','Backup unavailable.'));
+    setDraft(result.policy,true);
+    policyFeedback(t('Копия загружена в черновик. Для восстановления проверьте правила.','Backup loaded into the draft. Check the policy to restore.'));
+   }catch(error){if(connected()&&p===policy)policyFeedback(error.message,true)}
+   finally{source.readOnly=false}
+  }
+  async function checkPolicy(){
+   if(policyBusy())return;
+   const p=policy,draft=p.draft;
+   if(!draft.trim()||policySize(draft)>256*1024)return;
+   policyFeedback(t('Headscale проверяет правила…','Headscale is checking the policy…'));
+   try{
+    const result=await send('checkPolicy',{revision:p.revision,policy:draft});
+    if(!connected()||p!==policy||draft!==p.draft)return;
+    if(result?.valid!==true){
+     const issues=Array.isArray(result?.issues)?result.issues:[];
+     policyFeedback([t('Исправьте ошибки в правилах.','Fix the policy errors.'),...issues.map(i=>
+      (i.line>0?t('Строка ','Line ')+i.line+(i.column>0?' · '+i.column:'')+' — ':'')+i.message)].join('\n'),true);
+     return;
+    }
+    policyRows();
+    if(p.mode==='file'||p.policy===draft||!p.policy.trim()){
+     policyFeedback(p.policy===draft?t('Правила прошли проверку. Изменений нет.','Policy validated. No changes.'):
+      t('Проверка пройдена. Скачайте файл для установки на сервер.','Policy validated. Download the file for installation on the server.'));
+     return;
+    }
+    if(!result.ticket)throw Error(t('Сервер не подтвердил готовность к сохранению.','The server did not authorize saving.'));
+    policyFeedback(t('Проверка пройдена. Изменения ещё не применены.','Policy validated. Changes have not been applied.'));
+    confirmPolicy(p,draft,result.ticket);
+   }catch(error){if(connected()&&p===policy)policyFeedback(error.message,true)}
+  }
+  function confirmPolicy(p,draft,ticket){
+   const curr=dialog;
+   openEditor(p.restore?t('Восстановить правила из копии?','Restore policy from backup?'):t('Применить правила доступа?','Apply access rules?'),
+    `<div class="policy-review"><p>${E(login.server)}</p>
+     <p class="note warn">${t('Изменения затронут всю сеть. Можно потерять связь с роутером или открыть доступ другим устройствам. Проверьте правила и запасной способ входа.','These changes affect the entire network. You may lose access to the router or grant access to other devices. Check the rules and your backup access method.')}</p>
+     ${$('#policy-warning').hidden?'':'<p class="note warn">'+E($('#policy-warning').textContent)+'</p>'}
+     ${policyDiff(p.policy,draft)}
+     <label class="check-row"><input id="policy-ack" type="checkbox"><span>${t('Я проверил изменения для всей сети','I reviewed the changes for the whole network')}</span></label>
+     <div class="dialog-actions">${actionButton('policy-apply',p.restore?t('Восстановить','Restore'):uiText('Применить'),'primary')}${actionButton('admin-cancel',uiText('Отмена'))}</div></div>`);
+   for(const mark of $$('.policy-diff mark',dialog)){
+    const pre=mark.parentNode;pre.scrollTop=mark.getBoundingClientRect().top-pre.getBoundingClientRect().top-50;
+   }
+   const ack=$('#policy-ack'),apply=$('#policy-apply');
+   apply.disabled=true;
+   ack.onchange=()=>apply.disabled=!ack.checked;
+   $('#admin-cancel').onclick=()=>curr.close();
+   apply.onclick=async()=>{
+    if(policyBusy()||!ack.checked||p!==policy||p.draft!==draft||!curr.open||p.mode!=='database'||!p.policy.trim())return;
+    lockEditor();
+    try{
+     const result=await send('applyPolicy',{policy:draft,revision:p.revision,ticket});
+     if(!connected()||policy!==p||dialog!==curr)return;
+     if(result?.ok!==true)throw Error(t('Результат сохранения неизвестен.','Save result unknown.'));
+     curr.close();await readPolicy(true);
+    }catch(error){
+     if(!connected()||policy!==p||dialog!==curr)return;
+     curr.close();p.uncertain=true;
+     policySummary();policyRows();
+     if($('#policy-restore'))$('#policy-restore').disabled=true;
+     $('#policy-source').readOnly=true;
+     status(error.message+' '+t('Скачайте черновик и обновите правила перед повтором.','Download your draft and refresh the policy before retrying.'),true);
+    }
+   };
+  }
+
+  // The builder only touches simple entries it can fully represent. Advanced
+  // selectors, grants and comments remain editable in the same source draft.
+  const policyHelp={
+   acls:t('Укажите, кто и к каким адресам может подключаться. Правила разрешения суммируются.','Choose who can connect to which destinations. Allow rules are additive.'),
+   grants:t('Разрешения Headscale для сетевого трафика. Расширенные параметры доступны в редакторе HuJSON.','Headscale network grants. Edit advanced fields in the HuJSON editor.'),
+   groups:t('Группы объединяют пользователей. Ссылайтесь на группу в правилах доступа и автоодобрения.','Group users together and reference them in access and auto-approval rules.'),
+   hosts:t('Задайте короткое имя для IP-адреса или подсети и используйте его в правилах доступа.','Name an IP address or subnet for use in access rules.'),
+   tagOwners:t('Владельцы тега могут назначать его устройствам. Здесь тег не назначается. Устройства с одним тегом можно выбрать вместе в правиле доступа.','Tag owners can assign a tag. This setting does not assign the tag to devices. Use the tag to select devices together in a rule.'),
+   routes:t('Подсеть и входящие в неё сети будут одобряться при объявлении указанными узлами. Доступ к ним задаётся отдельно.','Matching routes and narrower subnets are approved when advertised by the specified nodes. Configure access separately.'),
+   exitNode:t('Узлы этих пользователей, групп и тегов смогут предлагать выход в интернет без ручного одобрения.','Nodes belonging to these users, groups and tags can offer an internet exit without manual approval.')
+  };
+  function policyRows(){
+   const p=policy,kind=p.kind,box=$('#policy-list'),add=$('#policy-add'),warn=$('#policy-warning');
+   const rules=kind==='acls'||kind==='grants',exit=kind==='exitNode';
+   add.disabled=true;warn.hidden=true;box.replaceChildren();p.doc=null;
+   $('#policy-hint').textContent=policyHelp[kind];
+   try{
+    if(policySize(p.draft)>256*1024)throw Error();
+    p.doc=policyTree(p.draft);
+    const all=p.doc.root.value;
+    if(!('acls' in all||'grants' in all)){
+     warn.hidden=false;
+     warn.textContent=t('Без acls и grants доступ открыт. Первое ограниченное правило может отключить остальных участников.','Without acls or grants, access is open. A first restrictive rule may disconnect other members.');
+    }else if([...(all.acls||[]),...(all.grants||[])].some(r=>r?.src?.includes('*')&&(r?.dst?.includes('*:*')||r?.dst?.includes('*')&&r?.ip?.includes('*')))){
+     warn.hidden=false;
+     warn.textContent=t('Есть широкое разрешение для всех устройств. Добавление более узкого правила не отменит его.','A broad rule already allows all devices. Adding a narrower rule will not revoke it.');
+    }else if(!all.acls?.length&&!all.grants?.length){
+     warn.hidden=false;
+     warn.textContent=t('Списки разрешений пусты. Это может полностью закрыть связь в сети.','The allow lists are empty. This can block all traffic inside the network.');
+    }
+    const section=policySections(kind).reduce((v,k)=>v?.[k],all);
+    if(section!==undefined&&(!section||typeof section!=='object'||Array.isArray(section)!==(rules||exit)))throw Error();
+    const rows=exit?(section?.length?[[null,section]]:[]):Object.entries(section||{});
+    add.disabled=p.uncertain||exit&&rows.length>0;
+    if(!rows.length){box.textContent=t('Нет записей','No entries');return}
+    const summary=v=>(Array.isArray(v)?v.join(', '):String(v??'')).slice(0,200);
+    const columns=rules?[t('Откуда','Source'),t('Куда','Destination'),t('Протокол','Protocol')]:
+     [t('Имя или сеть','Name or network'),t('Значение','Value')];
+    columns.push(t('Действия','Actions'));
+    let offset=0;
+    const renderRows=()=>{
+     const end=Math.min(offset+32,rows.length);
+     box.innerHTML=table(columns,rows.slice(offset,end).map(([k,v],index)=>{
+      const values=rules?[
+       summary(v.src)==='*'?t('Все источники','All sources'):summary(v.src),
+       summary(v.dst)==='*:*'?t('Все адреса и порты','All addresses and ports'):summary(v.dst),
+       summary(v.ip||v.proto||t('По умолчанию','Default'))
+      ]:[exit?'Exit Node':k,summary(v)];
+      const controls=`<div class="actions"><button type="button" class="text-link" data-policy-edit="${index}">${t('Изменить','Edit')}</button>
+       <button type="button" class="text-link" data-policy-remove="${index}">${t('Удалить','Delete')}</button></div>`;
+      return [...values.map(E),p.uncertain?'':controls];
+     }))+(rows.length>32?`<div class="actions"><button type="button" id="policy-prev" ${offset?'':'disabled'}>${t('Назад','Back')}</button>
+      <span>${offset+1}–${end} / ${rows.length}</span><button type="button" id="policy-next" ${end===rows.length?'disabled':''}>${t('Далее','Next')}</button></div>`:'');
+     for(const btn of $$('[data-policy-edit],[data-policy-remove]',box)){
+      const remove='policyRemove' in btn.dataset;
+      const [k,value]=rows[offset+Number(btn.dataset.policyEdit??btn.dataset.policyRemove)];
+      btn.onclick=()=>editPolicy(rules?Number(k):k,value,remove);
+     }
+     if($('#policy-next',box)){
+      $('#policy-next').onclick=()=>{offset+=32;renderRows()};
+      $('#policy-prev').onclick=()=>{offset-=32;renderRows()};
+     }
+    };
+    renderRows();
+   }catch{
+    p.doc=null;add.disabled=true;
+    box.textContent=t('Откройте редактор HuJSON или проверьте правила на сервере.','Open the HuJSON editor or check the policy on the server.');
+   }
+  }
+
+  function policyOptions(all,type){
+   const users=state.users.filter(u=>u.name).map(u=>[u.name.includes('@')?u.name:u.name+'@',userName(u)]);
+   const named=names=>names.map(n=>[n,n]);
+   if(type==='users')return users;
+   const devices=state.devices.flatMap(d=>d.ips.map(ip=>[ip,deviceName(d)+' · '+ip]));
+   if(type==='host')return devices;
+   const owners=users.concat(named(Object.keys(all.groups||{})));
+   if(type==='owners')return owners;
+   const tags=new Set([...Object.keys(all.tagOwners||{}),...state.devices.flatMap(n=>n.tags)]);
+   const selectors=owners.concat(named([...tags]));
+   return type==='approvers'?selectors:selectors.concat(named(Object.keys(all.hosts||{})),devices);
+  }
+  const policyInput=(key,label,placeholder,value='',fixed=false)=>`<label>${label}<input id="policy-${key}" required spellcheck="false" autocomplete="off"
+   autocapitalize="off" maxlength="255" placeholder="${E(placeholder)}" value="${E(value)}" ${fixed?'readonly':''}></label>`;
+  function policySelectors(name,label,type,placeholder,values,all){
+   const options=policyOptions(all,type);
+   const field=type==='host'?policyInput(name,label,placeholder,values[0]):`<label>${label}<textarea id="policy-${name}" required spellcheck="false" dir="ltr"
+    autocomplete="off" autocapitalize="off" placeholder="${E(placeholder)}">${E(values.join('\n'))}</textarea></label>`;
+   return `<div class="policy-selectors">${field}${options.length?`<label>${t('Выбрать из сети','Choose from network')}
+    <select data-policy-picker="${name}"><option value="">${t('Выберите запись','Select an entry')}</option>
+    ${options.slice(0,512).map(([value,text])=>`<option value="${E(value)}">${E(text)}</option>`).join('')}</select></label>`:''}</div>`;
+  }
+  function policyRule(v,acl){
+   if(!v)return {src:[],dst:[],proto:'tcp',ports:''};
+   const fields=acl?['action','proto','src','dst']:['src','dst','ip'];
+   const list=a=>Array.isArray(a)&&a.length&&a.every(x=>typeof x==='string'&&!/[\s,]/.test(x));
+   if(!Object.keys(v).every(k=>fields.includes(k))||!list(v.src)||!Array.isArray(v.dst)||!v.dst.length)return;
+   if(acl){
+    if(v.action!=='accept'||v.dst.some(s=>typeof s!=='string'||!s.includes(':')))return;
+    const ports=v.dst[0].slice(v.dst[0].lastIndexOf(':')+1);
+    const dst=v.dst.map(s=>s.slice(0,s.lastIndexOf(':')));
+    if(!list(dst)||!v.dst.every(s=>s.endsWith(':'+ports))||!['tcp','udp',undefined].includes(v.proto))return;
+    return {src:v.src,dst,proto:v.proto||'',ports};
+   }
+   if(!list(v.dst)||!Array.isArray(v.ip)||v.ip.length!==1||typeof v.ip[0]!=='string')return;
+   const match=/^(?:(tcp|udp):)?([*\d,-]+)$/.exec(v.ip[0]);
+   if(match)return {src:v.src,dst:v.dst,proto:match[1]||'',ports:match[2]};
+  }
+  function editPolicy(key,value,remove=false){
+   if(policyBusy()||!policy.doc)return;
+   const p=policy,doc=p.doc,kind=p.kind,section=policySections(kind),existing=key!==undefined;
+   const all=doc.root.value,acl=kind==='acls',rule=acl||kind==='grants',exit=kind==='exitNode',host=kind==='hosts';
+   const prefix=kind==='groups'?'group:':kind==='tagOwners'?'tag:':'';
+   const issue=t('Укажите значения по одному в строке или через запятую.','Enter one value per line or separate with commas.');
+   let fields='';
+   if(remove){
+    fields='<p>'+t('Удалить запись из черновика?','Delete this draft entry?')+'</p><pre class="policy-diff">'+E(JSON.stringify({[exit?'Exit Node':key]:value},null,2))+'</pre>';
+   }else if(rule){
+    const r=existing&&(!value||typeof value!=='object')?null:policyRule(value,acl);
+    if(!r){$('#policy-code').open=true;policyFeedback(t('Для этого правила используйте редактор HuJSON.','Edit this rule in the HuJSON editor.'),true);return}
+    fields=policySelectors('src',t('Откуда','Source'),'devices','group:office',r.src,all)+
+     policySelectors('dst',t('Куда','Destination'),'devices','tag:server',r.dst,all)+
+     `<div class="policy-pair"><label>${t('Протокол','Protocol')}<select id="policy-proto">
+      ${['tcp','udp',''].map(v=>`<option value="${v}" ${v===r.proto?'selected':''}>${v.toUpperCase()||t('По умолчанию','Default')}</option>`).join('')}</select></label>
+      ${policyInput('ports',t('Порты или *','Ports or *'),'80,443,8000-8010',r.ports)}</div>`;
+   }else{
+    if(existing&&(host?typeof value!=='string':!Array.isArray(value)||!value.every(s=>typeof s==='string'&&!/[\s,]/.test(s)))){
+     $('#policy-code').open=true;policyFeedback(t('Используйте редактор HuJSON.','Use the HuJSON editor.'),true);return;
+    }
+    if(!exit){
+     const label=kind==='routes'?t('Подсеть','Subnet'):t('Имя','Name');
+     fields=policyInput('key',label,kind==='routes'?'192.168.10.0/24':prefix+'office',key,existing);
+    }
+    const configs={
+     groups:['users',t('Участники','Members'),'alice@'],
+     tagOwners:['owners',t('Владельцы тега','Tag owners'),'group:office'],
+     hosts:['host',t('IP-адрес или подсеть','IP address or subnet'),'100.64.1.2/32']
+    };
+    const [type,label,hint]=configs[kind]||['approvers',t('Кому разрешить','Allow for'),'tag:router'];
+    fields+=policySelectors('values',label,type,hint,existing?(host?[value]:value):[],all);
+   }
+   const apply=remove?t('Удалить из черновика','Delete from draft'):t('Сохранить в черновик','Save to draft');
+   openEditor(policyKinds[kind],`<form id="policy-form"><p class="muted">${policyHelp[kind]}${remove||host?'':' '+issue}</p>${fields}
+    <div class="dialog-actions"><button type="submit" class="${remove?'danger':'primary'}">${apply}</button>${actionButton('admin-cancel',uiText('Отмена'))}</div></form>`);
+   $('#admin-cancel').onclick=()=>dialog.close();
+   const input=id=>$('#policy-'+id),get=id=>input(id).value.trim();
+   const list=id=>[...new Set(get(id).split(/[\s,]+/).filter(Boolean))];
+   for(const picker of $$('[data-policy-picker]',dialog)){
+    picker.onchange=()=>{
+     if(!picker.value)return;
+     const name=picker.dataset.policyPicker;
+     input(name).value=host?picker.value:[...new Set([...list(name),picker.value])].join('\n');
+     picker.value='';picker.dispatchEvent(new Event('change',{bubbles:true}));
+    };
+   }
+   $('#policy-form').onsubmit=e=>{
+    e.preventDefault();
+    if(policyBusy()||policy!==p||p.doc!==doc)return;
+    const error=$('#admin-editor-error');
+    let next,path=section.slice();
+    if(existing){if(!exit)path.push(key)}
+    if(!remove){
+     if(rule){
+      const ports=get('ports').replace(/\s/g,''),proto=get('proto'),src=list('src'),dst=list('dst');
+      if(!src.length||!dst.length){error.textContent=issue;return}
+      if(ports!=='*'&&!ports.split(',').every(v=>{
+       const [a,b=a]=v.split('-').map(Number);
+       return /^\d{1,5}(-\d{1,5})?$/.test(v)&&a>0&&b<=65535&&a<=b;
+      })){error.textContent=t('Укажите порты 1–65535, диапазоны или *.','Use ports 1–65535, ranges or *.');return}
+      if(!existing)path.push(all[kind]?.length||0);
+      next=acl?{action:'accept',src,dst:dst.map(v=>v+':'+ports),...(proto?{proto}:{})}:{src,dst,ip:[(proto?proto+':':'')+ports]};
+     }else{
+      if(!existing&&!exit){
+       let name=get('key');
+       if(prefix&&!name.startsWith(prefix))name=prefix+name;
+       const current=section.reduce((v,k)=>v?.[k],all);
+       if(!name||name===prefix||name==='__proto__'||/\s/.test(name)||Object.hasOwn(current||{},name)){
+        error.textContent=t('Проверьте имя. Повторы недопустимы.','Check the name. Duplicate names are not allowed.');return;
+       }
+       path.push(name);
+      }
+      next=host?get('values'):list('values');
+      if(!next.length){error.textContent=issue;return}
+     }
+    }
+    try{
+     const text=policyPatch(doc,path,next,remove);
+     policyTree(text);
+     if(policySize(text)>256*1024){error.textContent=t('Превышен размер 256 КиБ.','Size exceeds 256 KiB.');return}
+     setDraft(text);dialog.close();
+    }catch(err){error.textContent=err.message}
+   };
   }
 
   function table(columns,rows){

@@ -57,3 +57,37 @@
 #admin-editor .admin-linked li{display:flex;justify-content:space-between;align-items:center;gap:4px 12px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-block:5px}
 #admin-editor .admin-linked button{min-height:32px;text-align:left;overflow-wrap:anywhere;white-space:normal;max-width:100%}
 #admin-editor #admin-tags-input{min-height:142px}
+
+/* Headscale policy. The raw text and the review stay inside their viewport. */
+.admin-policy,.admin-policy .section-heading,.admin-policy details{min-width:0;max-width:100%}
+#admin-shell .admin-policy .section-heading{justify-content:flex-start;gap:12px 16px;margin-bottom:12px}
+#admin-shell .admin-policy .outlined-field{margin:0;width:min(100%,340px)}
+.admin-policy #policy-list{margin:16px 0 24px}
+.admin-policy .admin-table .actions{gap:4px 12px}
+.admin-policy .admin-table td:last-child,.admin-policy .admin-table th:last-child{width:24%}
+#policy-code{border-block:1px solid var(--line);margin-bottom:20px}
+#policy-code summary{padding:13px 0;cursor:pointer;color:var(--blue);font-weight:500}
+#policy-source,.policy-diff{display:block;max-width:100%;box-sizing:border-box;font:13px/1.55 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;tab-size:2;resize:vertical}
+#policy-source{width:100%;height:clamp(200px,38dvh,520px);min-height:130px;padding:12px;margin-bottom:16px}
+#policy-feedback{white-space:pre-line;margin-top:10px}
+.admin-policy #policy-summary{margin-top:12px}
+#admin-editor:has(.policy-review){width:min(760px,calc(100% - 24px))}
+#admin-editor .policy-review h3{font-size:15px;line-height:20px;margin:16px 0 6px}
+#admin-editor .policy-review .check-row{border:0}
+#admin-editor .policy-diff{background:var(--raised);color:var(--text);padding:10px 12px;border-radius:4px;max-height:21dvh;overflow:auto;margin:0;overscroll-behavior:contain}
+.policy-diff mark{color:inherit;background:color-mix(in srgb,var(--blue) 23%,transparent)}
+.policy-diff.previous mark{background:color-mix(in srgb,var(--warn) 19%,transparent)}
+#admin-editor .policy-pair,#admin-editor .policy-selectors{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+#admin-editor #policy-form .outlined-field{margin:0 0 18px;min-width:0}
+#policy-form textarea{min-height:76px;resize:vertical}
+#policy-form .muted{margin-bottom:20px}
+@container admin (max-width:720px){
+ #admin-shell .admin-policy .admin-table td:last-child{width:100%}
+ #admin-shell .admin-policy .actions button{white-space:normal}
+ #admin-shell .admin-policy .admin-table td:last-child::before{top:9px}
+}
+@media(max-width:620px){
+ #admin-editor .policy-pair,#admin-editor .policy-selectors{display:block}
+ #admin-editor #policy-form .outlined-field{margin-bottom:16px}
+ #policy-source{font-size:16px}
+}

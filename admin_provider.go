@@ -18,6 +18,9 @@ import (
 // Neither the browser nor an API response can supply an endpoint or HTTP verb.
 // The authenticated handler validates the configured origin and pins its dialer.
 type adminRequest struct {
+	Policy              string `json:"policy"`
+	Ticket              string `json:"ticket"`
+	policyCtx           adminPolicyContext
 	Provider            string   `json:"provider"`
 	Server              string   `json:"server"`
 	Token               string   `json:"token"`
@@ -204,6 +207,11 @@ func adminProvider(ctx context.Context, client *http.Client, req adminRequest) (
 		return nil, errAdminRequest
 	}
 	switch req.Action {
+	case "getPolicy", "getPolicyBackup", "checkPolicy", "applyPolicy":
+		if a.cloud {
+			return nil, errAdminRequest
+		}
+		return a.policyRequest(req)
 	case "list":
 		return a.overview()
 	case "getRoutes":

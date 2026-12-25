@@ -47,6 +47,18 @@ Open **Management → Network administration**. This view does not switch the ro
 
 Server-side auto-approval can re-enable routes. Revoking approval does not stop a device from advertising them.
 
+### Headscale access rules
+
+In **Management → Network administration**, connect to Headscale and open **Access rules**. The editor uses the [Headscale v0 policy API](https://github.com/juanfont/headscale/blob/v0.30.0-beta.1/hscontrol/api/headscale/v0/policy.go), tested with 0.30.0-beta.1. Reading needs policy read permission. Validation and saving require policy write permission.
+
+1. Create a user group or a host alias. For a device group, define tag owners and assign the same tag to the intended nodes. Tag owners control who may assign a tag.
+2. Add ACLs or grants for TCP or UDP and specific ports. Permissions are additive. A broad allow rule still applies if you add a narrower rule.
+3. Use autoApprovers for trusted subnet advertisers and configure exit node approval separately. Traffic permissions and approval are independent. Review existing approvals separately.
+4. Use the HuJSON editor for complex entries or tests. **Check policy** asks Headscale to validate against its users and devices and run the policy tests. Limits are 256 KiB of text and 512 KiB for the complete JSON request.
+5. File-backed policies support validation and draft downloads. API writes require database mode and an existing policy. Configure the storage mode and initial policy on the server.
+6. Check the destination, changes and independent access before confirming within three minutes. The editor checks the revision before saving. If you lose the response, download your draft and reload from the server.
+7. **Restore backup** loads a previous version as a draft. Review and confirm again to restore. The encrypted copy belongs to this router, server and token. It may become unavailable after an external edit or a token change. Download your own copy before important changes. There is no automatic rollback for controller policies.
+
 ## Per-device limits
 
 1. Open **Device access → Per device**. Choose a LAN computer with a stable IPv4 address and MAC. Select its remote subnets or automatic route sources.
