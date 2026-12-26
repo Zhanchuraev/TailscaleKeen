@@ -31,8 +31,14 @@
 #public-links {container:publiclinks / inline-size;overflow-wrap:anywhere}
 #public-links .section-heading,#public-links .actions,#public-links .dialog-actions {flex-wrap:wrap}
 #public-links .actions {gap:8px 16px}
-#public-links .pl-row {display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1.2fr);align-items:center;gap:12px 24px;line-height:22px;border-top:1px solid var(--line);padding-block:16px}
-#public-links .pl-row .actions {justify-content:end}
+#public-links .pl-row {display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(328px,1.3fr);align-items:center;gap:12px 24px;line-height:22px;border-top:1px solid var(--line);padding-block:16px}
+#public-links .pl-row .actions {justify-content:end;column-gap:12px}
+#public-links .pl-actions-secondary {display:flex;flex-wrap:wrap;justify-content:inherit;gap:8px 16px;flex-basis:100%}
+#public-links .pl-domain-actions {display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:8px}
+#public-links .pl-result {grid-column:1/-1;margin:0}
+#public-links dialog .outlined-field {margin:20px 0 8px;display:block}
+#public-links dialog .dialog-error {margin-bottom:8px}
+#public-links .dialog-actions button {max-width:100%;height:auto;white-space:normal}
 #public-links .pl-url {grid-column:1/-1;user-select:all;direction:ltr}
 #public-links .pl-help {margin:16px 0 24px;max-width:760px}
 #public-links .pl-help summary {cursor:pointer;color:var(--link)}
@@ -51,4 +57,5 @@
 @container publiclinks (max-width:570px) {
  #public-links .serve-fields {grid-template-columns:minmax(0,1fr)}
  #public-links .actions button {height:auto;white-space:normal}
+ #public-links .pl-row .actions>button {flex:1}
 }

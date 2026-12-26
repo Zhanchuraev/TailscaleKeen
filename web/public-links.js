@@ -10,6 +10,11 @@ const publicLinks=(()=>{
   link_changed:t('Список изменился. Обновите его перед повтором.','Links changed. Refresh before trying again.'),
   link_busy:t('Домен или порт уже занят. Выберите сохранённый адрес или укажите другой.','Domain or port in use. Select a saved address or try another one.'),
   link_source:t('Адрес роутера или VPS недоступен. Проверьте подключения.','The router address or VPS is unavailable. Check your connections.'),
+  link_router_domain:t('Проверьте поддомен и внешний HTTPS-порт роутера. Обновите список, если параметры роутера изменились.','Check the subdomain and the router’s external HTTPS port. Refresh if the router’s settings have changed.'),
+  link_native_dirty:t('На роутере есть несохранённые изменения. Проверьте их в веб-конфигураторе перед настройкой.','The router has pending changes. Review them in the router’s web interface before setup.'),
+  link_native_conflict:t('Имя или порт заняты в правилах роутера. Проверьте веб-приложения в разделе «Доменное имя».','Name or port in use on this router. Check web applications under Domain name.'),
+  link_native_failed:t('Не удалось настроить веб-приложение. Проверьте раздел «Доменное имя» на роутере.','Could not configure the web application. Check the router’s Domain name settings.'),
+  link_native_unknown:t('Результат настройки неизвестен. Проверьте раздел «Доменное имя» на роутере и обновите список перед повтором.','Setup outcome unknown. Check the router’s Domain name settings and refresh before retrying.'),
   link_store:t('Настройки ссылок недоступны. Проверьте накопитель.','Link settings unavailable. Check the drive.'),
   link_full:t('Достигнут предел в 64 ссылки или 8 доменов. Отзовите ненужные ссылки.','Limit of 64 links or 8 domains reached. Revoke unused links.')
  };
@@ -20,6 +25,31 @@ const publicLinks=(()=>{
  const modeName=mode=>mode==='vps'?'VPS':'KeenDNS / CrazeDNS';
  const backend=(s,r)=>`${r.bind||s.ip}:${r.port}`;
  const access=enabled=>enabled?t('По ссылке и паролю','Link and password'):t('Всем по ссылке','Anyone with the link');
+ const normalDomain=value=>value.trim().toLowerCase().replace(/^([^:]+):443$/,'$1');
+ const nativeLink=()=>`<a href="${E(routerWebURL('/remoteAccess/NDNS'))}" target="_blank" rel="noopener noreferrer">${t('Доменное имя','Domain name')}</a>`;
+ function domainError(s,r){
+  const [host,port]=r.domain.split(':');
+  if(!/^(?:[a-z0-9-]+\.)+[a-z0-9-]+(?::[1-9]\d{0,4})?$/.test(r.domain)||Number(port)>65535){
+   return t('Укажите домен без https:// и пути. Если нужен порт, добавьте его через двоеточие.','Enter the domain without https:// or a path. Include the port after a colon if needed.');
+  }
+  if(!s.keendns)return '';
+  const [router,https='443']=s.keendns.replace(/^files\./,'').split(':');
+  if(host===router)return t('Это адрес самого роутера. Для скачивания нужен отдельный поддомен.','This is the router’s own address. Use a separate download subdomain.');
+  if(host.endsWith('.'+router)&&(port||'443')!==https)return t('Для этого поддомена укажите HTTPS-порт ','Use the router’s HTTPS port ')+https+'.';
+  return '';
+ }
+ const checkText={
+  ok:t('Роутер достиг службы скачивания по HTTPS. Для проверки извне откройте ссылку через мобильный интернет без Wi-Fi и VPN.','The router reached the download service over HTTPS. For an external test, open the link on mobile data with Wi-Fi and VPN off.'),
+  inactive:t('Служба остановлена или срок ссылки истёк. Обновите список.','The service is stopped or the link has expired. Refresh the list.'),
+  file:t('Файл недоступен. Проверьте USB-накопитель и путь к файлу.','File unavailable. Check the USB drive and file path.'),
+  dns:t('Имя не разрешается. Проверьте написание домена и настройки DNS.','Name not resolved. Check the domain spelling and DNS records.'),
+  private:t('Домен указывает на непубличный адрес. Проверьте DNS роутера.','The domain resolves to a non-public address. Check the router’s DNS settings.'),
+  tls:t('Не удалось установить защищённое соединение. Проверьте сертификат и порт HTTPS.','Secure connection failed. Check the certificate and HTTPS port.'),
+  connect:t('Нет соединения. Проверьте адрес и внешний порт HTTPS.','Connection failed. Check the address and external HTTPS port.'),
+  timeout:t('Ответа нет. Проверьте доступ через мобильный интернет. Роутер может не поддерживать подключение к собственному внешнему адресу.','No response. Test from mobile data. This router may not support connections to its own public address.'),
+  other:t('Адрес отвечает, но служба скачивания не подтверждена. Проверьте поддомен и внутренний порт прокси.','The address responds, but the download service could not be verified. Check the subdomain and internal proxy port.'),
+  busy:t('Повторите проверку через 5 секунд.','Try again in 5 seconds.')
+ };
  let dispose;
  function reset(){
   dispose?.();
@@ -30,28 +60,37 @@ const publicLinks=(()=>{
   <h2 id="public-title">${t('Публичные ссылки','Public links')}</h2><p role="status">${t('Загружаю ссылки…','Loading links…')}</p></section>`;
  function help(){
   return `<details class="pl-help"><summary>${t('Как подключить домен','Connect a domain')}</summary>
-   <p><strong>KeenDNS / CrazeDNS.</strong> ${t('В настройках доменного имени роутера добавьте веб-приложение. Выберите «Этот интернет-центр», отдельный поддомен, свободный доступ и внутренний порт ссылки. Если HTTPS работает на порту 8443, добавьте :8443 к имени поддомена.','Add a web application in your router’s Domain name settings. Select this router, a dedicated subdomain, unrestricted access and the internal link port. For HTTPS on port 8443, append :8443 to the subdomain.')}</p>
+   <p><strong>KeenDNS / CrazeDNS.</strong> ${t('После создания ссылки нажмите «Настроить на роутере». Если кнопки нет, добавьте веб-приложение вручную в разделе','After creating a link, select “Set up on router”. If unavailable, manually add a web application under')} ${nativeLink()}. ${t('Укажите этот роутер, отдельный поддомен, свободный доступ, HTTP и внутренний порт ссылки. Для HTTPS на порту 8443 добавьте :8443 к имени поддомена.','Select this router, a dedicated subdomain, unrestricted access, HTTP and the internal link port. For HTTPS on port 8443, append :8443 to the subdomain.')}</p>
    <p><strong>VPS.</strong> ${t('Направьте домен на VPS в вашей сети Tailscale. Настройте там HTTPS-прокси на указанный HTTP-адрес. Сохраните путь /d/…, Host и Authorization.','Point the domain to your VPS on Tailscale. Configure an HTTPS proxy there to the indicated HTTP address. Preserve the /d/… path, Host and Authorization.')}
    <a href="https://github.com/Zhanchuraev/TailscaleKeen/blob/main/docs/public-links${t('.ru','')}.md" target="_blank" rel="noopener noreferrer">${t('Пример настройки nginx','nginx configuration example')}</a></p>
    <p>${t('Для каждого домена нужен отдельный порт. Через один домен можно раздать несколько файлов. Не открывайте порт управления панелью. Проверьте скачивание из внешней сети.','Use a separate port for each domain. One domain can serve multiple files. Keep the management port private. Test the download from an external network.')}</p></details>`;
  }
  function row(s,r,i){
   const expired=r.expires&&r.expires<=Date.now()/1000;
-  const state=expired?t('Срок истёк','Expired'):!r.available?t('Файл недоступен','File unavailable'):r.active?t('Служба запущена','Service running'):t('Служба остановлена','Service stopped');
+  const state=expired?t('Срок истёк','Expired'):!r.available?t('Файл недоступен','File unavailable'):r.active?t('Локальная служба работает','Local service running'):t('Служба остановлена','Service stopped');
+  const ready=!expired&&r.available&&r.active;
+  const warning=domainError(s,r);
   return `<div class="pl-row" data-row="${i}">
    <div><strong><bdi>${E(r.name)}</bdi></strong>${r.path===r.name?'':`<div class="muted small"><bdi>${E(r.path)}</bdi></div>`}
     <div>${E(r.domain)} · ${modeName(r.mode)}</div>
-    <div class="small muted">${E(backend(s,r))}${r.mode==='vps'?` ← ${E(r.peer)}`:''}</div></div>
-   <div><span class="status-badge ${!expired&&r.available&&r.active?'good':'warn'}">${state}</span>
+    <div class="small muted">${E(backend(s,r))}${r.mode==='vps'?` ← ${E(r.peer)}`:''}</div>
+    ${expired?'':`<div class="pl-domain-actions">${button('domain',t('Изменить домен','Change domain'),'text-link')}
+     ${r.mode==='keendns'&&!warning&&ready&&r.setup==='ready'?button('setup',t('Настроить на роутере','Set up on router'),'text-link'):''}</div>`}</div>
+   <div><span class="status-badge ${ready?'good':'warn'}">${state}</span>
+    ${!expired&&r.mode==='keendns'&&r.setup==='configured'?`<div class="small muted">${t('Веб-приложение настроено','Web application configured')}</div>`:''}
     <div>${access(r.protected)}${r.protected?t(' (логин file)',' (username file)'):''} · ${date(r.expires)}</div>
     <div class="muted small">${t('Полных скачиваний','Full downloads')} · ${E(r.downloads)}</div></div>
    <div class="actions">
-    ${expired?'':button('copy',t('Скопировать ссылку','Copy link'))}
-    ${expired?'':button('replace',t('Заменить файл','Replace file'),'text-link')}
-    ${button('revoke',t('Отозвать','Revoke'),'text-link')}</div>
+    ${expired||warning?'':button('copy',t('Скопировать ссылку','Copy link'))}
+    ${ready?button('check',t('Проверить ссылку','Check link')):''}
+    <div class="pl-actions-secondary">${expired?'':button('replace',t('Заменить файл','Replace file'),'text-link')}
+     ${button('revoke',t('Отозвать','Revoke'),'text-link')}</div></div>
+   ${!expired&&warning?`<div class="pl-result note warn">${E(warning)} ${t('Нажмите «Изменить домен».','Select “Change domain”.')}</div>`:''}
+   ${!expired&&r.mode==='keendns'&&!warning&&r.setup==='conflict'?`<div class="pl-result note warn">${t('Имя или порт заняты. Проверьте веб-приложения в разделе','Name or port in use. Review web applications under')} ${nativeLink()}.</div>`:''}
+   <div role="status" data-pl="result" class="pl-result note" hidden></div>
    <div class="pl-url" hidden></div></div>`;
  }
- function confirm(root,title,details,apply){
+ function confirm(root,title,details,apply,prepare){
   const box=document.createElement('dialog');
   box.setAttribute('aria-labelledby','pl-review-title');
   box.innerHTML=`<div class="dialog-head"><h2 id="pl-review-title">${title}</h2></div>
@@ -63,7 +102,56 @@ const publicLinks=(()=>{
    if(!box.open||!root.isConnected)return;
    box.close();void apply();
   };
+  prepare?.(box);
   box.showModal();
+ }
+ function changeDomain(root,s,r,submit){
+  const count=s.links.filter(link=>link.domain===r.domain).length;
+  const hint=r.mode==='keendns'?s.keendns:'';
+  const suggested=hint&&domainError(s,r)?hint:r.domain;
+  let domain;
+  confirm(root,t('Изменить домен','Change domain'),`<p>${t('Текущий адрес','Current address')} · <bdi>${E(r.domain)}</bdi></p>
+   <label>${t('Домен HTTPS','HTTPS domain')}<input name="domain" required inputmode="url" maxlength="259" autocapitalize="off" spellcheck="false" aria-describedby="pl-validation" value="${E(suggested)}"></label>
+   <div id="pl-validation" role="status" class="dialog-error"></div>
+   ${hint?button('fill',t('Подставить домен роутера','Use router domain'),'text-link'):''}
+   <p class="note warn"><strong>${t('Ссылок на этом адресе','Links at this address')} · ${count}</strong><br>${t('Домен изменится у всех ссылок на этом адресе. Секретная часть сохранится. Отправьте получателям новые адреса.','The domain will change for all these links. Their secret paths will stay the same. Send recipients the updated links.')}</p>
+   <p>${t('Правила прокси останутся без изменений. Проверьте настройку нового домена.','Proxy rules will stay unchanged. Check the new domain’s configuration.')}</p>`,
+   ()=>submit({action:'domain',id:r.id,domain}),box=>{
+    decorateFields(box);
+    const field=$('input',box);
+    function validate(){
+     domain=normalDomain(field.value);
+     const error=domainError(s,{...r,domain});
+     $('#pl-validation',box).textContent=error;
+     field.setCustomValidity(error);
+     control(box,'apply').disabled=!!error||domain===r.domain;
+    }
+    field.oninput=validate;
+    if(hint)control(box,'fill').onclick=()=>{field.value=hint;validate();field.focus()};
+    validate();
+   });
+ }
+ async function checkLink(node,s,r){
+  const out=control(node,'result'),check=control(node,'check');
+  check.disabled=true;
+  out.classList.remove('warn');
+  out.hidden=false;out.textContent=t('Проверяю HTTPS с роутера…','Checking HTTPS from the router…');
+  try{
+   const {result}=await api(endpoint,{action:'check',id:r.id,revision:s.revision});
+   if(!node.isConnected)return;
+   out.classList.toggle('warn',result!=='ok');
+   out.textContent=Object.hasOwn(checkText,result)?checkText[result]:checkText.other;
+  }catch(e){
+   if(!node.isConnected)return;
+   out.classList.add('warn');out.textContent=message(e);
+  }finally{check.disabled=false}
+ }
+ function setupRouter(root,s,r,submit){
+  const active=s.links.filter(link=>link.domain===r.domain&&link.active&&(!link.expires||link.expires>Date.now()/1000));
+  confirm(root,t('Настроить на роутере','Set up on router'),`<p><bdi>${E(r.domain)}</bdi> → http://${E(backend(s,r))}</p>
+    <p class="note warn"><strong>${t('Активных ссылок на этом адресе','Active links at this address')} · ${active.length}</strong><br>${t('Все активные ссылки станут доступны по HTTPS без входа в роутер. Пароли самих ссылок сохранятся.','All active links will be accessible over HTTPS without signing in to the router. Individual link passwords will still apply.')}</p>
+    <p>${t('На роутере будет создано постоянное веб-приложение files. Даже после отзыва всех ссылок правило останется. Удалить его можно отдельно в разделе','A permanent files web application will be created on the router. The rule remains after all links are revoked. You can remove it separately under')} ${nativeLink()}.</p>`,
+    ()=>submit({action:'setup',id:r.id}));
  }
 
  async function bind(parent){
@@ -84,6 +172,11 @@ const publicLinks=(()=>{
    control(root,'new').onclick=()=>edit(root,s,null,close,submit);
    for(const node of $$('[data-row]',root)){
     const r=s.links[Number(node.dataset.row)];
+    const check=control(node,'check'),domain=control(node,'domain');
+    if(check)check.onclick=()=>checkLink(node,s,r);
+    if(domain)domain.onclick=()=>changeDomain(root,s,r,submit);
+    const setup=control(node,'setup');
+    if(setup)setup.onclick=()=>setupRouter(root,s,r,submit);
     const copy=control(node,'copy');
     if(copy)copy.onclick=async()=>{
      const out=$('.pl-url',node);
@@ -110,7 +203,13 @@ const publicLinks=(()=>{
     const next=await api(endpoint,{...data,revision:s.revision,confirm:true});
     if(!root.isConnected)return;
     s={...next,keendns:next.keendns||s.keendns};list();
-    toast(data.action==='revoke'?t('Ссылка отозвана','Link revoked'):data.action==='replace'?t('Файл заменён. Ссылка сохранена.','File replaced. Link unchanged.'):t('Ссылка создана. Проверьте её извне.','Link created. Test it externally.'));
+    toast({
+     revoke:t('Ссылка отозвана','Link revoked'),
+     replace:t('Файл заменён. Ссылка сохранена.','File replaced. Link unchanged.'),
+     domain:t('Домен изменён. Проверьте новые ссылки.','Domain changed. Check the updated links.'),
+     setup:t('Веб-приложение настроено. Нажмите «Проверить ссылку».','Web application configured. Select “Check link”.'),
+     create:t('Ссылка создана. Проверьте доступ по HTTPS.','Link created. Check HTTPS access.')
+    }[data.action]);
    }catch(e){
     if(!root.isConnected)return;
     err.hidden=false;err.textContent=message(e);
@@ -154,8 +253,9 @@ const publicLinks=(()=>{
      <label>${t('Внутренний порт','Internal port')}<input type="number" name="port" inputmode="numeric" min="1024" max="65535" required value="${E(s.suggest||'')}"></label>
     </div>
     ${s.keendns?`<div data-pl="suggest">${button('fill',t('Подставить домен роутера','Use router domain'),'text-link')}
-     <p class="muted small">${t('Сначала настройте поддомен files в веб-конфигураторе роутера. Кнопка только заполняет поле.','Set up the files subdomain in the router’s web interface first. The button only fills in the field.')}</p></div>`:''}
+     <p class="muted small">${t('Используйте отдельный поддомен и внешний HTTPS-порт роутера, например ','Use a dedicated subdomain and the router’s external HTTPS port, for example ')}<bdi>${E(s.keendns)}</bdi>. ${t('Для скачивания потребуется правило веб-приложения.','Downloads require a web application rule.')}</p></div>`:''}
    </fieldset>
+   <div id="pl-validation" class="dialog-error" role="status"></div>
    <p role="status" data-pl="service" class="muted small"></p>${help()}
    <div class="serve-fields">
     <label>${t('Пароль (необязательно)','Password (optional)')}<input type="password" autocomplete="new-password" name="password" maxlength="128" aria-describedby="pl-help"></label>
@@ -169,12 +269,23 @@ const publicLinks=(()=>{
     ${button('cancel',t('Отмена','Cancel'))}</div></form>`;
   const form=$('form',root),f=form.elements;
   decorateFields(form);
+  if(!current){
+   const drafts={keendns:s.keendns||'',vps:''};
+   f.domain.value=drafts.keendns;
+   f.domain.setAttribute('aria-describedby','pl-validation');
+   f.domain.addEventListener('input',()=>{drafts[f.mode.value]=f.domain.value});
+   f.mode.onchange=()=>{f.domain.value=drafts[f.mode.value]};
+   if(s.keendns)control(root,'fill').onclick=()=>{
+    if(f.host.value!==''||f.mode.value!=='keendns')return;
+    f.domain.value=drafts.keendns=s.keendns;change();f.domain.focus();
+   };
+  }
   let dirty=false;
   settingsEditors.set('files',{changed:()=>form.isConnected&&dirty});
   const address=()=>{
    if(f.host.value!=='')return hosts[Number(f.host.value)];
    const mode=f.mode.value;
-   return {mode,domain:f.domain.value.trim().toLowerCase(),port:Number(f.port.value),bind:mode==='vps'?'':f.bind.value,peer:mode==='vps'?f.peer.value:''};
+   return {mode,domain:normalDomain(f.domain.value),port:Number(f.port.value),bind:mode==='vps'?'':f.bind.value,peer:mode==='vps'?f.peer.value:''};
   };
   function update(){
    let ok=!!draft.path;
@@ -194,18 +305,16 @@ const publicLinks=(()=>{
      `${modeName(r.mode)} → http://${backend(s,r)}${vps&&r.peer?' · VPS '+r.peer:''}`;
     const size=new TextEncoder().encode(f.password.value).length;
     f.password.setCustomValidity(size&&(size<8||size>128)?t('Пароль должен занимать от 8 до 128 байт.','Password must be 8–128 bytes.'):'');
-    f.domain.setCustomValidity(/[\s\/?#@]/.test(r.domain)||!r.domain.includes('.')?t('Укажите домен без https:// и пути.','Enter a domain without https:// or a path.'):'');
-    ok=ok&&!missing&&!used;
+    const invalid=domainError(s,r);
+    f.domain.setCustomValidity(saved?'':invalid);
+    $('#pl-validation',form).textContent=r.domain&&invalid?saved?invalid+' '+t('Измените домен в списке ссылок или выберите новый адрес.','Change the domain in the links list or choose a new address.'):invalid:'';
+    ok=ok&&!missing&&!used&&!invalid;
    }
    $('[type=submit]',form).disabled=!ok;
   }
   function change(){dirty=true;update()}
   form.addEventListener('change',change);
   form.addEventListener('input',change);
-  if(!current&&s.keendns)control(root,'fill').onclick=()=>{
-   if(f.host.value!==''||f.mode.value!=='keendns')return;
-   f.domain.value=s.keendns;change();f.domain.focus();
-  };
   control(root,'cancel').onclick=close;
   dispose=shareUSB.bind(control(root,'picker'),draft,change);
   update();$('#public-title',root).focus();
@@ -230,7 +339,7 @@ const publicLinks=(()=>{
    confirm(root,t('Опубликовать','Publish'),`<p><bdi>${E(file.path)}</bdi></p>
     <p>${modeName(mode)} · ${E(domain)} → http://${E(backend(s,payload))}${mode==='vps'?` · VPS ${E(peer)}`:''}</p>
     <p>${access(payload.password)} · ${date(expires)}</p>
-    <p class="note warn">${t('Файл будет доступен из интернета без VPN. Убедитесь, что настроили отдельный поддомен для скачивания.','The file will be available from the internet without a VPN. Check that you set up a dedicated download subdomain.')}</p>`,
+    <p class="note warn">${t('Если прокси уже настроен, файл сразу станет доступен по ссылке без VPN. Проверьте адрес и условия доступа.','If the proxy is configured, the file will be available immediately without a VPN. Check the address and access settings.')}</p>`,
     ()=>submit(payload));
   };
  }

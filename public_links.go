@@ -256,6 +256,20 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 	} else if action == "revoke" && len(data) == 4 {
 		next.Links = slices.Delete(next.Links, index, index+1)
 		return next, nil, nil
+	} else if action == "domain" && len(data) == 5 {
+		from, to := next.Links[index].Domain, linkDomain(gs(data, "domain"))
+		if to == "" || to == from || next.Links[index].expired() {
+			return c, nil, E("link_invalid")
+		}
+		for i := range next.Links {
+			if next.Links[i].Domain == from {
+				next.Links[i].Domain = to
+			}
+		}
+		if e := next.validate(); e != nil {
+			return c, nil, e
+		}
+		return next, &next.Links[index], nil
 	} else if action != "replace" || len(data) != 6 || next.Links[index].expired() {
 		return c, nil, E("link_invalid")
 	}
@@ -269,8 +283,18 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 	return next, selected, nil
 }
 
-// Only the suggested host and HTTPS port leave the router. No changes to
-// the registered name, the management port or reverse-proxy rules.
+// The base name belongs to the router's own configurator. Native web
+// applications have their own subdomain and share the HTTPS port.
+func validRouterLinkHost(domain, hint string) bool {
+	if hint == "" {
+		return true
+	}
+	root, port, _ := strings.Cut(strings.TrimPrefix(hint, "files."), ":")
+	host, actual, _ := strings.Cut(domain, ":")
+	return host != root && (!strings.HasSuffix(host, "."+root) || actual == port)
+}
+
+// Only the suggested host and HTTPS port leave the router.
 func linkDomainHint(status, config string) string {
 	var name, domain, port string
 	for line := range strings.SplitSeq(status, "\n") {
@@ -299,23 +323,18 @@ func linkDomainHint(status, config string) string {
 	}
 	return linkDomain("files." + name + "." + domain + port)
 }
-func (s *Service) linkHint() string {
-	r := routerAt(s, "/")
-	status, e := r.cli("show ndns")
-	if e != nil {
-		return ""
-	}
-	config, e := r.cli("show running-config")
-	if e != nil {
-		return ""
-	}
-	return linkDomainHint(status, config)
-}
 func (s *Service) publicLinks(data M) (M, error) {
-	hint := ""
-	if data == nil {
-		hint = s.linkHint()
+	if gs(data, "action") == "check" {
+		return s.checkPublicLink(data)
 	}
+	if gs(data, "action") == "setup" {
+		if e := s.setupPublicLink(data); e != nil {
+			return nil, e
+		}
+		data = nil
+	}
+	native := routerAt(s, "/").linkNative()
+	hint := native.hint
 	a := &s.shares
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -339,6 +358,9 @@ func (s *Service) publicLinks(data M) (M, error) {
 			return nil, e
 		}
 		if link != nil {
+			if gs(data, "action") != "replace" && !validRouterLinkHost(link.Domain, hint) {
+				return nil, E("link_router_domain", 409)
+			}
 			if s.existingShareConflict(link.file()) {
 				return nil, E(usbMissing, 409)
 			}
@@ -361,6 +383,9 @@ func (s *Service) publicLinks(data M) (M, error) {
 	if p >= 18400 {
 		p = 0
 	}
+	if previous := native.filesPort(); previous != 0 && !busy[previous] && !a.reserves(previous) && s.lanServicePort() != previous && !s.serviceDomainPortBusy(previous) && !s.funnelTargetBusy(previous) {
+		p = previous
+	}
 	ip := ""
 	if addr := listIP(gm(snap, "self")); addr.IsValid() {
 		ip = addr.String()
@@ -374,7 +399,7 @@ func (s *Service) publicLinks(data M) (M, error) {
 		}
 		rows = append(rows, M{"id": l.ID, "mode": l.Mode, "domain": l.Domain, "port": l.Port, "bind": l.Bind, "peer": l.Peer, "volume": l.Volume, "path": l.Path,
 			"name": path.Base(l.Path), "expires": l.Expires, "protected": l.Password != "", "downloads": l.Downloads, "url": "https://" + l.Domain + "/d/" + l.Token,
-			"active": !l.expired() && a.public.active(l) && l.ready(snap, lan), "available": e == nil})
+			"active": !l.expired() && a.public.active(l) && l.ready(snap, lan), "available": e == nil, "setup": native.status(l)})
 	}
 	return M{"links": rows, "ip": ip, "lan": lan, "peers": peers, "suggest": p, "keendns": hint, "revision": cfg.revision()}, nil
 }

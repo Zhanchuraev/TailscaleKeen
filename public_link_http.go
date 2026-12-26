@@ -61,6 +61,9 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		reject()
 		return
 	}
+	if s.replyLinkCheck(h, w, r, token) {
+		return
+	}
 	grant := h.grant(token)
 	if grant == nil || grant.ctx.Err() != nil || grant.link.expired() || h.dead.Load() {
 		reject()

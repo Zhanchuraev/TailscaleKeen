@@ -8,6 +8,8 @@ One ARM64 Go executable serves the panel and handles the CLI, accounts, routing,
 
 ## Public links
 
+For KeenDNS or CrazeDNS use the suggested `files` subdomain and HTTPS port. Use **Change domain** to repair links pointing at the router login. **Check link** tests the HTTPS path from the router. Test from another network to confirm external access.
+
 Use **Files → Public links** to share a single USB file over HTTPS via KeenDNS, CrazeDNS or a VPS. Recipients can download it without joining a VPN. Configure a dedicated HTTPS endpoint once. [Set up a download domain, replace a file or revoke a link](docs/public-links.md).
 
 ## My routers

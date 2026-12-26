@@ -1,5 +1,19 @@
 # Изменения
 
+## 1.43.1
+
+**Русский**
+
+- **Файлы → Публичные ссылки**. Панель предлагает поддомен `files` с учётом внешнего порта HTTPS и предупреждает, если выбран основной адрес роутера. Кнопка **Изменить домен** исправляет адрес всех ссылок на этом домене. Сохраняются файл, код ссылки, пароль, срок и статистика. Получателям нужно отправить новый адрес.
+- **Настроить на роутере** создаёт отдельное веб-приложение KeenDNS или CrazeDNS после подтверждения. При обновлении правила не создаются. Занятые имена и несохранённые настройки защищены от перезаписи.
+- **Проверить ссылку** проверяет путь по HTTPS с самого роутера одноразовым запросом без пароля и кода файла. Проверка не расходует скачивания. Для проверки из интернета откройте ссылку через мобильную сеть без Wi-Fi и VPN. [Инструкция](https://github.com/Zhanchuraev/TailscaleKeen/blob/v1.43.1/docs/public-links.ru.md).
+
+**English**
+
+- **Files → Public links** suggests a dedicated `files` subdomain with the router's HTTPS port. **Change domain** updates all links at that address while preserving file tokens, passwords, expiry and counters. Send recipients the updated URLs.
+- **Set up on router** adds a dedicated KeenDNS or CrazeDNS application only after confirmation, with checks for conflicts and pending edits. An upgrade never creates public access rules.
+- **Check link** uses an independent one-time HTTPS challenge from the router. No file token or password is sent, and no download is counted. Test on a separate network to confirm Internet reachability. [Guide](https://github.com/Zhanchuraev/TailscaleKeen/blob/v1.43.1/docs/public-links.md).
+
 ## 1.43.0
 
 **Русский**

@@ -1,6 +1,13 @@
 # Public links to USB files
 
-Use **Files → Public links** to share a single file with people outside the VPN. The file stays on the attached drive. The router and drive must be online. The panel does not change your DNS, certificates, router proxy, firewall or VPS. Configure HTTPS once per dedicated download domain. Never point a public application at the management port.
+Use **Files → Public links** to share a single file with people outside the VPN. The file stays on the attached drive. The router and drive must be online. Configure HTTPS once per dedicated download domain. Never point a public application at the management port.
+
+### If you see the router login
+
+1. Select **Change domain** and check the suggested `files` subdomain and HTTPS port, for example `files.router.example:8443`. This updates the address of every link on that endpoint and preserves the tokens, counters, passwords and expiration times. The old address does not redirect. Revoke a link if its token has leaked.
+2. For the registered router name, a loopback listener on `127.0.0.1` and a port from 18100 to 18399, **Set up on router** can add a persistent web application. Review every file at this address before confirming public access without router login. Resolve any pending changes in the native configurator first. If unavailable, use manual setup below.
+3. Use **Check link**. This sends a one-time HTTPS challenge to a public IPv4 address without the file token or password. It does not increment the counter. Some routers cannot reach their own public address. Copy the new link and test it from a phone without Wi-Fi or VPN.
+4. After revoking all links, remove the unused application under **Domain name** before reusing its port for another service.
 
 ## KeenDNS or CrazeDNS
 
@@ -36,4 +43,4 @@ Use `nginx -t` before applying. Keep URLs out of error logs and intermediaries, 
 - Each URL has the form `https://files.example.org/d/<random-token>`. Anyone with the URL can download an unprotected file. For optional HTTP Basic authentication use the username `file` and send the password separately. Expiration uses local browser time.
 - Confirm, copy the link and verify a download from a cellular network with VPN disabled. The status shows local readiness only. The counter tracks complete GET 200 responses sent by the router, excluding HEAD and partial responses. The latest counts may be lost on power failure.
 - Replacing the file preserves the URL, password, expiry and count. Re-select a file after its size or modification time changes. Revocation does not erase previously downloaded copies. Remove unused upstream mappings before reusing a backend port.
-- The router supports 64 links on up to 8 endpoints and 8 concurrent downloads. VPS links pause outside their original profile or when the peer goes offline. To change the password, expiration or domain, revoke and recreate the link.
+- The router supports 64 links on up to 8 endpoints and 8 concurrent downloads. VPS links pause outside their original profile or when the peer goes offline. To change the password or expiration, revoke and recreate the link.

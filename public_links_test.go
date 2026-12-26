@@ -61,6 +61,55 @@ func TestPublicLinkDomainsAndSources(t *testing.T) {
 		t.Fatal("admin port")
 	}
 }
+func TestPublicLinkDomainRepair(t *testing.T) {
+	_, cfg, l := linkFixture(t)
+	for _, host := range []string{"router.example", "router.example:8443", "files.router.example", "other.router.example:8444"} {
+		if validRouterLinkHost(host, l.Domain) {
+			t.Fatalf("router address accepted: %s", host)
+		}
+	}
+	for _, host := range []string{l.Domain, "other.router.example:8443", "myrouter.example", "other.example:9000"} {
+		if !validRouterLinkHost(host, l.Domain) {
+			t.Fatalf("rejected: %s", host)
+		}
+	}
+	sibling := l
+	sibling.ID = randHex(16)
+	sibling.Token = b64Token()
+	sibling.Downloads = 19
+	sibling.Expires = time.Now().Unix() + 3600
+	other := l
+	other.ID = randHex(16)
+	other.Token = b64Token()
+	other.Port++
+	other.Domain = "other.example"
+	cfg.Links = append(cfg.Links, sibling, other)
+	req := M{"action": "domain", "confirm": true, "revision": cfg.revision(), "id": l.ID, "domain": "media.router.example:8443"}
+	out, updated, e := cfg.change(req, nil, nil, nil)
+	if e != nil || updated == nil || updated.Domain != req["domain"] || !l.sameSocket(updated.linkOrigin) || l.sameSocket(other.linkOrigin) {
+		t.Fatalf("update %v", e)
+	}
+	for i, old := range []publicLink{l, sibling, other} {
+		if old != cfg.Links[i] {
+			t.Fatal("mutated original")
+		}
+		if i < 2 {
+			old.Domain = updated.Domain
+		}
+		if old != out.Links[i] {
+			t.Fatalf("unexpected change at %d", i)
+		}
+	}
+	if _, _, e = out.change(req, nil, nil, nil); e == nil {
+		t.Fatal("stale revision accepted")
+	}
+	for _, bad := range []string{l.Domain, other.Domain, "https://router.example:8443/path", "", "host;touch file"} {
+		req["domain"] = bad
+		if _, _, e = cfg.change(req, nil, nil, nil); e == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}
 func TestPublicLinkFilesRevisionAndExpiry(t *testing.T) {
 	v, c, l := linkFixture(t)
 	disks := []usbVolume{v}

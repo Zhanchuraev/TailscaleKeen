@@ -14,6 +14,7 @@ import (
 // All listener changes run under shares.mu, including profile changes.
 // Readers get an immutable set of grants and never take this mutex.
 type publicLinkRuntime struct {
+	check       linkCheckState
 	reserved    atomic.Pointer[linkConfig]
 	servers     map[int]*linkServer
 	counts      map[string]*atomic.Int64
@@ -39,9 +40,20 @@ func (a *publicLinkRuntime) reserves(port int) bool {
 	cfg := a.reserved.Load()
 	return cfg != nil && slices.ContainsFunc(cfg.Links, func(l publicLink) bool { return l.Port == port })
 }
+
+// A domain is an address on the upstream proxy. Changing it does not
+// change which socket or authenticated source can send us requests.
+func (o linkOrigin) sameSocket(other linkOrigin) bool {
+	o.Domain = other.Domain
+	return o == other
+}
 func (a *publicLinkRuntime) active(l publicLink) bool {
 	h := a.servers[l.Port]
-	return h != nil && !h.dead.Load() && h.origin == l.linkOrigin && h.grant(l.Token) != nil
+	if h == nil || h.dead.Load() || !h.origin.sameSocket(l.linkOrigin) {
+		return false
+	}
+	g := h.grant(l.Token)
+	return g != nil && g.link.linkOrigin == l.linkOrigin
 }
 func (a *publicLinkRuntime) closeAll() {
 	for k, h := range a.servers {
@@ -124,7 +136,7 @@ func (s *Service) installLinks(c linkConfig, selected *publicLink, snap M, lan [
 	var prepared *linkServer
 	if selected != nil {
 		h := a.servers[selected.Port]
-		if h == nil || h.dead.Load() || h.origin != selected.linkOrigin {
+		if h == nil || h.dead.Load() || !h.origin.sameSocket(selected.linkOrigin) {
 			var e error
 			prepared, e = s.openOrigin(selected.linkOrigin, snap)
 			if e != nil {
@@ -197,7 +209,7 @@ func (s *Service) syncPublicLinks(c linkConfig, snap M, lan []string, prepared *
 	}
 	a.counts = counts
 	for p, h := range a.servers {
-		if set := wanted[p]; len(set) == 0 || set[0].linkOrigin != h.origin || h.dead.Load() {
+		if set := wanted[p]; len(set) == 0 || !set[0].linkOrigin.sameSocket(h.origin) || h.dead.Load() {
 			h.close()
 			delete(a.servers, p)
 		}

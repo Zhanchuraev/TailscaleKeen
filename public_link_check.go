@@ -1,0 +1,189 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"sync"
+	"time"
+)
+
+// A probe proves that the configured HTTPS path reaches this listener from
+// the router. It cannot prove WAN reachability. Neither the file URL nor its
+// password travels in the probe, including to a misconfigured reverse proxy.
+type linkCheckState struct {
+	mu      sync.Mutex
+	next    time.Time
+	pending *linkChallenge
+}
+
+type linkChallenge struct {
+	server *linkServer
+	ctx    context.Context
+	path   string
+	answer string
+	used   bool
+}
+
+func (c *linkCheckState) start(ctx context.Context, h *linkServer) *linkChallenge {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pending != nil || time.Now().Before(c.next) {
+		return nil
+	}
+	c.next = time.Now().Add(5 * time.Second)
+	c.pending = &linkChallenge{server: h, ctx: ctx, path: b64Token(), answer: b64Token()}
+	return c.pending
+}
+
+func (c *linkCheckState) finish() {
+	c.mu.Lock()
+	c.pending = nil
+	c.mu.Unlock()
+}
+
+func (s *Service) replyLinkCheck(h *linkServer, w http.ResponseWriter, r *http.Request, token string) bool {
+	if r.Method != http.MethodHead {
+		return false
+	}
+	c := &s.shares.public.check
+	c.mu.Lock()
+	p := c.pending
+	if p == nil || p.server != h || p.path != token || p.used || p.ctx.Err() != nil {
+		c.mu.Unlock()
+		return false
+	}
+	p.used = true
+	c.mu.Unlock()
+	if h.dead.Load() || !s.linkCaller(h.origin, r) || s.updateActive() || p.ctx.Err() != nil {
+		http.NotFound(w, r)
+		return true
+	}
+	w.Header().Set("X-TSK-Check", p.answer)
+	w.WriteHeader(http.StatusNoContent)
+	return true
+}
+
+// Use only A records, as the download service and both proxy paths use
+// IPv4. adminClient pins the vetted addresses, verifies TLS for the DNS
+// name, and disables proxies and redirects. A mixed A set fails closed.
+func linkCheckClient(ctx context.Context, domain string, lookup adminLookup) (*http.Client, string) {
+	result := "dns"
+	client, err := adminClient(ctx, "https://"+domain, func(ctx context.Context, _, host string) ([]netip.Addr, error) {
+		ips, err := lookup(ctx, "ip4", host+".")
+		if err != nil {
+			return nil, err
+		}
+		for _, raw := range ips {
+			ip := raw.Unmap()
+			if !ip.Is4() || !adminPublic(ip) || ip == netip.MustParseAddr("168.63.129.16") {
+				result = "private"
+				return nil, errAdminDial
+			}
+		}
+		return ips, nil
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "timeout"
+		}
+		return nil, result
+	}
+	return client, ""
+}
+
+func (p *linkChallenge) run(client *http.Client, domain string) string {
+	defer client.CloseIdleConnections()
+	url := "https://" + domain + "/d/" + p.path
+	req, err := http.NewRequestWithContext(p.ctx, http.MethodHead, url, nil)
+	if err != nil {
+		return "connect"
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		var cert *tls.CertificateVerificationError
+		var record tls.RecordHeaderError
+		var ne net.Error
+		switch {
+		case p.ctx.Err() != nil || errors.As(err, &ne) && ne.Timeout():
+			return "timeout"
+		case errors.As(err, &cert), errors.As(err, &record):
+			return "tls"
+		}
+		return "connect"
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("X-TSK-Check") != p.answer {
+		return "other"
+	}
+	return "ok"
+}
+
+func (s *Service) checkPublicLink(data M) (M, error) {
+	if len(data) != 3 || gs(data, "action") != "check" || !linkIDPattern.MatchString(gs(data, "id")) {
+		return nil, E("link_invalid")
+	}
+	h, g, err := s.publicLinkForCheck(data)
+	if err != nil {
+		return nil, err
+	}
+	if g == nil {
+		return M{"result": "inactive"}, nil
+	}
+	ctx, cancel := context.WithTimeout(g.ctx, 9*time.Second)
+	defer cancel()
+	state := &s.shares.public.check
+	probe := state.start(ctx, h)
+	if probe == nil {
+		return M{"result": "busy"}, nil
+	}
+	defer state.finish()
+	disks, err := usbDisks()
+	if err != nil {
+		return M{"result": "file"}, nil
+	}
+	f, err := g.link.open(disks)
+	if err != nil {
+		return M{"result": "file"}, nil
+	}
+	f.Close()
+	client, result := linkCheckClient(ctx, g.link.Domain, net.DefaultResolver.LookupNetIP)
+	if client != nil {
+		result = probe.run(client, g.link.Domain)
+	}
+	if g.ctx.Err() != nil || g.link.expired() || h.dead.Load() || h.grant(g.link.Token) != g {
+		result = "inactive"
+	}
+	return M{"result": result}, nil
+}
+
+// Never hold shares.mu across DNS or HTTPS. Replacing or revoking the
+// grant cancels g.ctx, stopping an in-flight check of the old publication.
+func (s *Service) publicLinkForCheck(data M) (*linkServer, *linkGrant, error) {
+	a := &s.shares
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	cfg, err := s.readLinks()
+	if err != nil {
+		return nil, nil, err
+	}
+	i := slices.IndexFunc(cfg.Links, func(l publicLink) bool { return l.ID == gs(data, "id") })
+	if i < 0 || gs(data, "revision") != cfg.revision() || a.stopped || s.updateActive() {
+		return nil, nil, E("link_changed", 409)
+	}
+	l := cfg.Links[i]
+	if l.expired() || !a.public.active(l) {
+		return nil, nil, nil
+	}
+	h := a.public.servers[l.Port]
+	g := h.grant(l.Token)
+	l.Downloads = 0 // counts live outside the immutable grant
+	if g == nil || g.ctx.Err() != nil || g.link != l {
+		return nil, nil, nil
+	}
+	return h, g, nil
+}

@@ -1,0 +1,212 @@
+package main
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Only the built-in files subdomain can be created automatically. The
+// destination is derived from a live download listener, never form data.
+const filesProxy = "ip http proxy files"
+
+type linkNative struct {
+	hint, config string
+}
+
+func (r *keenRouter) linkNative() linkNative {
+	status, e := r.cli("show ndns")
+	if e != nil {
+		return linkNative{}
+	}
+	cfg, e := r.cli("show running-config")
+	if e != nil {
+		return linkNative{}
+	}
+	return linkNative{linkDomainHint(status, cfg), normNative(cfg)}
+}
+
+func filesUpstream(port int) string {
+	return "upstream http 127.0.0.1 " + strconv.Itoa(port)
+}
+
+func (n linkNative) filesPort() int {
+	for line := range strings.SplitSeq(n.config, "\n") {
+		if raw, ok := strings.CutPrefix(strings.TrimSpace(line), "upstream http 127.0.0.1 "); ok {
+			port, err := strconv.Atoi(raw)
+			if err == nil && port >= 18100 && port < 18400 {
+				if _, _, _, complete := filesBlock(n.config, port); complete {
+					return port
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// Never overwrite an existing rule. Reject additional options such as a
+// second upstream, authentication, or an unexpected host binding.
+func filesBlock(cfg string, port int) (rest string, present, valid, complete bool) {
+	lines := strings.Split(cfg, "\n")
+	restLines := make([]string, 0, len(lines))
+	in, up, ndns, public := false, false, false, false
+	for _, line := range lines {
+		field := strings.TrimSpace(line)
+		if field == line {
+			in = false
+		}
+		if strings.EqualFold(field, filesProxy) {
+			if present || line != filesProxy {
+				return cfg, true, false, false
+			}
+			present, in = true, true
+			continue
+		}
+		if !in {
+			restLines = append(restLines, line)
+			continue
+		}
+		switch {
+		case field == filesUpstream(port) && !up:
+			up = true
+		case field == "domain ndns" && !ndns:
+			ndns = true
+		case field == "allow public" && !public:
+			public = true
+		default:
+			return cfg, true, false, false
+		}
+	}
+	return strings.Join(restLines, "\n"), present, true, up && ndns && public
+}
+
+func (n linkNative) status(l publicLink) string {
+	if l.Mode != "keendns" || l.Bind != "127.0.0.1" || l.Port < 18100 || l.Port >= 18400 || n.hint == "" || l.Domain != n.hint || l.expired() {
+		return ""
+	}
+	rest, found, _, ok := filesBlock(n.config, l.Port)
+	for line := range strings.SplitSeq(rest, "\n") {
+		f := strings.Fields(line)
+		if len(f) > 0 && f[0] == "upstream" && slices.Contains(f, strconv.Itoa(l.Port)) {
+			return "conflict"
+		}
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), filesProxy+" ") {
+			return "conflict"
+		}
+	}
+	if ok {
+		return "configured"
+	}
+	if found {
+		return "conflict"
+	}
+	if !slices.Contains(strings.Split(n.config, "\n"), "ip http ssl enable") {
+		return ""
+	}
+	return "ready"
+}
+
+func (s *Service) setupPublicLink(data M) error {
+	if len(data) != 4 || data["confirm"] != true || gs(data, "action") != "setup" || !linkIDPattern.MatchString(gs(data, "id")) {
+		return E("link_invalid")
+	}
+	if s.state != liveState || s.jobs == nil || !s.jobs.lock.TryLock() {
+		return E("link_native_failed", 409)
+	}
+	defer s.jobs.lock.Unlock()
+	return withOpLock(s.state, func() error {
+		if !s.profileGate.TryLock() {
+			return E("link_native_failed", 409)
+		}
+		defer s.profileGate.Unlock()
+		a := &s.shares
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		cfg, e := s.readLinks()
+		if e != nil {
+			return e
+		}
+		idx := slices.IndexFunc(cfg.Links, func(l publicLink) bool { return l.ID == gs(data, "id") })
+		if idx < 0 || cfg.revision() != gs(data, "revision") || a.stopped || s.updateActive() || s.fleetTrialActive() {
+			return E("link_changed", 409)
+		}
+		l := cfg.Links[idx]
+		if !a.public.active(l) || l.expired() {
+			return E("link_changed", 409)
+		}
+		disks, _ := usbDisks()
+		f, e := l.open(disks)
+		if e != nil {
+			return E(usbMissing, 409)
+		}
+		f.Close()
+		return s.devicesExit().createFilesProxy(l, func() bool { return !s.updateActive() && !l.expired() && a.public.active(l) })
+	})
+}
+
+func (d deviceRuntime) createFilesProxy(l publicLink, active func() bool) error {
+	n := d.linkNative()
+	failed := E("link_native_failed", 502)
+	unknown := E("link_native_unknown", 502)
+	if n.status(l) != "ready" {
+		return E("link_native_conflict", 409)
+	}
+	live, disk, e := d.configPair()
+	if e != nil || live != n.config {
+		return failed
+	}
+	if live != disk {
+		return E("link_native_dirty", 409)
+	}
+	before := live
+	// Roll back only an identifiable new block, with the original startup
+	// configuration intact. Never save changes made concurrently elsewhere.
+	undo := func() error {
+		cfg, saved, err := d.configPair()
+		if err != nil || saved != before {
+			return unknown
+		}
+		if cfg == before {
+			return failed
+		}
+		rest, found, safe, _ := filesBlock(cfg, l.Port)
+		if !found || !safe || rest != before {
+			return unknown
+		}
+		_, _ = d.cli("no " + filesProxy)
+		cfg, saved, err = d.configPair()
+		if err != nil || cfg != before || saved != before {
+			return unknown
+		}
+		return failed
+	}
+	for _, part := range []string{filesUpstream(l.Port), "domain ndns", "allow public"} {
+		if !active() {
+			return undo()
+		}
+		if _, err := d.cli(filesProxy + " " + part); err != nil {
+			return undo()
+		}
+	}
+	live, disk, e = d.configPair()
+	rest, _, _, ok := filesBlock(live, l.Port)
+	if e != nil || !ok || rest != before || disk != before || !active() {
+		return undo()
+	}
+	_, _ = d.cli("system configuration save")
+	for _, ms := range []time.Duration{0, 200, 500, 1000, 2000} {
+		time.Sleep(ms * time.Millisecond)
+		current, saved, err := d.configPair()
+		if err != nil || current != live {
+			return unknown
+		}
+		if saved == live {
+			return nil
+		}
+		if saved != before {
+			return unknown
+		}
+	}
+	return undo()
+}
