@@ -12,7 +12,41 @@ import (
 const filesProxy = "ip http proxy files"
 
 type linkNative struct {
-	hint, config string
+	hint, config, access string
+}
+
+// IPv6 (access6) can be cloud even on a router with direct IPv4.
+func linkAccess(status string) string {
+	for line := range strings.SplitSeq(status, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 2 && f[0] == "access:" && (f[1] == "direct" || f[1] == "cloud") {
+			return f[1]
+		}
+	}
+	return ""
+}
+
+// Only the HTTPS port exposed by the vendor relay is constrained. The
+// loopback listener uses a separate, unadvertised port.
+func (n linkNative) unsupportedCloudPort() bool {
+	if n.access != "cloud" || n.hint == "" {
+		return false
+	}
+	_, port, _ := strings.Cut(n.hint, ":")
+	switch port {
+	case "", "443", "5083", "5443", "8083", "8443", "65083":
+		return false
+	}
+	return true
+}
+
+func (n linkNative) blocked(l publicLink) bool {
+	if l.Mode != "keendns" || !n.unsupportedCloudPort() {
+		return false
+	}
+	root, _, _ := strings.Cut(strings.TrimPrefix(n.hint, "files."), ":")
+	host, _, _ := strings.Cut(l.Domain, ":")
+	return strings.HasSuffix(host, "."+root)
 }
 
 func (r *keenRouter) linkNative() linkNative {
@@ -24,7 +58,7 @@ func (r *keenRouter) linkNative() linkNative {
 	if e != nil {
 		return linkNative{}
 	}
-	return linkNative{linkDomainHint(status, cfg), normNative(cfg)}
+	return linkNative{hint: linkDomainHint(status, cfg), config: normNative(cfg), access: linkAccess(status)}
 }
 
 func filesUpstream(port int) string {
@@ -50,7 +84,7 @@ func (n linkNative) filesPort() int {
 func filesBlock(cfg string, port int) (rest string, present, valid, complete bool) {
 	lines := strings.Split(cfg, "\n")
 	restLines := make([]string, 0, len(lines))
-	in, up, ndns, public := false, false, false, false
+	in, up, ndns, public, redirect := false, false, false, false, false
 	for _, line := range lines {
 		field := strings.TrimSpace(line)
 		if field == line {
@@ -72,17 +106,19 @@ func filesBlock(cfg string, port int) (rest string, present, valid, complete boo
 			up = true
 		case field == "domain ndns" && !ndns:
 			ndns = true
-		case field == "allow public" && !public:
+		case field == "ssl redirect" && !redirect:
+			redirect = true
+		case field == "security-level public" && !public:
 			public = true
 		default:
 			return cfg, true, false, false
 		}
 	}
-	return strings.Join(restLines, "\n"), present, true, up && ndns && public
+	return strings.Join(restLines, "\n"), present, true, up && ndns && public && redirect
 }
 
 func (n linkNative) status(l publicLink) string {
-	if l.Mode != "keendns" || l.Bind != "127.0.0.1" || l.Port < 18100 || l.Port >= 18400 || n.hint == "" || l.Domain != n.hint || l.expired() {
+	if l.Mode != "keendns" || l.Bind != "127.0.0.1" || l.Port < 18100 || l.Port >= 18400 || n.hint == "" || l.Domain != n.hint || l.expired() || n.unsupportedCloudPort() {
 		return ""
 	}
 	rest, found, _, ok := filesBlock(n.config, l.Port)
@@ -181,7 +217,9 @@ func (d deviceRuntime) createFilesProxy(l publicLink, active func() bool) error 
 		}
 		return failed
 	}
-	for _, part := range []string{filesUpstream(l.Port), "domain ndns", "allow public"} {
+	// Match the native web configurator. Keep the final grant last, after
+	// both the dedicated domain and HTTPS redirect have been installed.
+	for _, part := range []string{filesUpstream(l.Port), "domain ndns", "ssl redirect", "security-level public"} {
 		if !active() {
 			return undo()
 		}

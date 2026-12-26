@@ -6,14 +6,18 @@ Use **Files → Public links** to share a single file with people outside the VP
 
 1. Select **Change domain** and check the suggested `files` subdomain and HTTPS port, for example `files.router.example:8443`. This updates the address of every link on that endpoint and preserves the tokens, counters, passwords and expiration times. The old address does not redirect. Revoke a link if its token has leaked.
 2. For the registered router name, a loopback listener on `127.0.0.1` and a port from 18100 to 18399, **Set up on router** can add a persistent web application. Review every file at this address before confirming public access without router login. Resolve any pending changes in the native configurator first. If unavailable, use manual setup below.
-3. Use **Check link**. This sends a one-time HTTPS challenge to a public IPv4 address without the file token or password. It does not increment the counter. Some routers cannot reach their own public address. Copy the new link and test it from a phone without Wi-Fi or VPN.
+3. Use **Check link**. This sends a one-time HTTPS challenge without the file token or password and leaves the download count unchanged. When the router resolves its own domain to a non-public address or cannot connect, the panel can check its configured `files` application locally with TLS certificate verification. A local result confirms only the router-side configuration. Copy the new link and test it from a phone without Wi-Fi or VPN.
 4. After revoking all links, remove the unused application under **Domain name** before reusing its port for another service.
 
 ## KeenDNS or CrazeDNS
 
+The panel shows the current IPv4 access mode. **Direct** requires a public IPv4 address and a reachable HTTPS port. **Cloud** works behind carrier NAT without a public IP. The router serves the file from USB through the relay. Automatic mode may switch between these paths.
+
+The cloud relay supports external HTTPS ports `443`, `5083`, `5443`, `8083`, `8443` and `65083`. Use the router's configured HTTPS port. The panel warns about unsupported ports and preserves existing links and management settings. You can also use the VPS option. Keep the internal listener port out of the public URL.
+
 1. Register the router domain in the native web configurator. See [Keenetic](https://support.keenetic.com/starter/kn-1112/en/15884-remote-access-to-home-network-resources-with-dns.html) or [Netcraze](https://support.netcraze.ru/giga/nc-1012/ru/15884-remote-access-to-home-network-resources-with-dns.html).
 2. Choose **KeenDNS / CrazeDNS**. Use **Use router domain** if available and verify the suggestion. The HTTPS domain contains only the host and optional external port, for example `files.router.example:8443`. Select the internal address that the native proxy uses for this router, typically `127.0.0.1` or the router's LAN address, and a free backend port such as 18100.
-3. In the native web configurator create a dedicated HTTP web application for the router itself with that port and the matching subdomain, e.g. `files`. For downloads without a router login allow unrestricted access to **that application only**. Check HTTPS and its certificate. Do not expose the backend port on the WAN.
+3. After publishing, select **Set up on router** once. Skip this step if configured. For manual setup, create a dedicated HTTP web application on the router itself with that port and the matching subdomain, e.g. `files`. For downloads without a router login allow unrestricted access to **that application only**. Check the HTTPS redirect and certificate. Keep the backend port off the WAN.
 4. Cloud speeds depend on the upstream and relay. Use the VPS option if the firmware does not support local applications, cannot reach the local service or cannot relay the Authorization header for protected links.
 
 ## VPS on the same Tailscale or Headscale network

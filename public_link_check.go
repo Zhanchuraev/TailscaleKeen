@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -96,6 +97,35 @@ func linkCheckClient(ctx context.Context, domain string, lookup adminLookup) (*h
 	return client, ""
 }
 
+// A router may resolve its own domain to a synthetic address or lack NAT
+// loopback. Never dial the non-public DNS answer. Verify only the local
+// configurator's exact HTTPS listener with the original TLS name, using
+// a fresh, single-use challenge. This is not a WAN reachability check.
+func (n linkNative) localCheckClient(l publicLink) *http.Client {
+	if n.status(l) != "configured" || !slices.Contains(strings.Split(n.config, "\n"), "ip http ssl enable") {
+		return nil
+	}
+	host, port, explicit := strings.Cut(l.Domain, ":")
+	if !explicit {
+		port = "443"
+	}
+	if linkDomain(l.Domain) != l.Domain || host == "" {
+		return nil
+	}
+	d := &net.Dialer{Timeout: 2 * time.Second}
+	tr := &http.Transport{
+		DisableCompression: true, MaxResponseHeaderBytes: 64 << 10,
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if network != "tcp" || addr != net.JoinHostPort(host, port) {
+				return nil, errAdminDial
+			}
+			return d.DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", port))
+		},
+	}
+	return &http.Client{Transport: tr, Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
 func (p *linkChallenge) run(client *http.Client, domain string) string {
 	defer client.CloseIdleConnections()
 	url := "https://" + domain + "/d/" + p.path
@@ -154,6 +184,12 @@ func (s *Service) checkPublicLink(data M) (M, error) {
 	client, result := linkCheckClient(ctx, g.link.Domain, net.DefaultResolver.LookupNetIP)
 	if client != nil {
 		result = probe.run(client, g.link.Domain)
+	}
+	if (result == "private" || result == "dns" || result == "connect") && g.link.Mode == "keendns" && ctx.Err() == nil {
+		n := routerAt(s, "/").linkNative()
+		if local := n.localCheckClient(g.link); local != nil && probe.run(local, g.link.Domain) == "ok" {
+			result = "local"
+		}
 	}
 	if g.ctx.Err() != nil || g.link.expired() || h.dead.Load() || h.grant(g.link.Token) != g {
 		result = "inactive"

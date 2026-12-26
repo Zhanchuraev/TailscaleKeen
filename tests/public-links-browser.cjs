@@ -4,9 +4,9 @@ const assert=require('node:assert/strict');
 const {fixture,capture}=require('./serve-browser.cjs');
 const volume='a'.repeat(64),token='dummy-only-token';
 const sample={id:'a',mode:'keendns',domain:'files.router.example:8443',port:18100,bind:'127.0.0.1',peer:'',volume,path:'doc.pdf',name:'doc.pdf',expires:0,protected:false,downloads:3,url:'https://files.router.example:8443/d/'+token,active:true,available:true};
-async function panel(t,lang,links=[]){
+async function panel(t,lang,links=[],dnsAccess){
  const {page,lan}=await fixture(t,lang);
- const s={revision:'first',ip:lan.ip,lan:['192.168.1.1'],peers:lan.peers,suggest:18101,keendns:sample.domain,links};
+ const s={revision:'first',ip:lan.ip,lan:['192.168.1.1'],peers:lan.peers,suggest:18101,keendns:sample.domain,links,dnsAccess};
  const writes=[];
  await page.route('**/api/taildrop',route=>route.fulfill({json:{revision:'b'.repeat(64),files:[],targets:[]}}));
  await page.route('**/api/public-links',route=>{
@@ -16,6 +16,7 @@ async function panel(t,lang,links=[]){
    const b=r.postDataJSON();
    writes.push(b);
    if(b.domain==='used.example')return route.fulfill({status:409,json:{error:'link_busy'}});
+   if(s.cloudPortUnsupported&&b.domain===s.keendns)return route.fulfill({status:409,json:{error:'link_cloud_port'}});
    assert.equal(b.revision,s.revision);
    if(b.action==='check')return route.fulfill({json:{result:s.result||'ok'}});
    if(b.action==='setup'){
@@ -56,6 +57,7 @@ async function responsive(page){
 }
 test('KeenDNS uses a dedicated port, requires explicit consent and keeps links private in the UI',async t=>{
  const {page,writes}=await panel(t,'ru');
+ assert.equal(await page.locator(cmd('dns-access')).count(),0);
  await page.click(cmd('new'));
  assert.ok(await page.isDisabled(submit));
  assert.equal(await page.inputValue(field('domain')),sample.domain);
@@ -87,6 +89,67 @@ test('KeenDNS uses a dedicated port, requires explicit consent and keeps links p
  assert.equal(await page.evaluate(()=>window.copied),sample.url);
  await responsive(page);
  await capture(page,'links-list');
+});
+test('Router DNS mode and HTTPS port stay separate from the VPS and internal proxy settings',async t=>{
+ const {page,s,writes}=await panel(t,'ru',[{...sample}],'cloud');
+ const hint=page.locator(cmd('dns-access'));
+ assert.match(await hint.textContent(),/Через облако.*IPv4 не требуется.*HTTPS 8443/);
+ s.result='local';
+ await page.click(cmd('check'));
+ await page.waitForSelector(cmd('check')+':enabled');
+ assert.match(await page.textContent(cmd('result')),/Доступ извне не проверен.*мобильный интернет/);
+ await responsive(page);
+ await page.click(cmd('new'));
+ assert.ok(await hint.isVisible());
+ await page.selectOption(field('host'),'');
+ await page.fill(field('port'),'18110');
+ assert.match(await hint.textContent(),/Через облако.*HTTPS 8443/);
+ await page.selectOption(field('mode'),'vps');
+ assert.ok(await hint.isHidden());
+ await page.selectOption(field('mode'),'keendns');
+ assert.ok(await hint.isVisible());
+ await responsive(page);
+ assert.deepEqual(writes.map(r=>r.action),['check']);
+});
+test('Direct mode uses the default HTTPS port when the suggested domain has no explicit port',async t=>{
+ const {page,s,writes}=await panel(t,'en',[],'direct');
+ const hint=page.locator(cmd('dns-access'));
+ assert.match(await hint.textContent(),/Direct access.*HTTPS port 8443/);
+ s.keendns='files.router.example';
+ await page.click(cmd('reload'));
+ await page.waitForSelector(cmd('new'));
+ assert.match(await hint.textContent(),/Direct access.*HTTPS port 443/);
+ await page.click(cmd('new'));
+ assert.match(await hint.textContent(),/Direct access.*HTTPS port 443/);
+ assert.equal(await page.inputValue(field('domain')),s.keendns);
+ assert.deepEqual(writes,[]);
+});
+test('Unsupported cloud HTTPS port warns without suggesting an unusable URL or blocking VPS',async t=>{
+ const {page,s,writes}=await panel(t,'en',[],'cloud');
+ s.keendns='files.router.example:9443';
+ s.cloudPortUnsupported=true;
+ await page.click(cmd('reload'));
+ await page.waitForSelector(cmd('new'));
+ assert.match(await page.textContent(cmd('dns-access')),/9443.*cloud does not support.*VPS/);
+ await page.click(cmd('new'));
+ assert.ok(await page.isVisible(cmd('dns-access')));
+ assert.ok(await page.isHidden(cmd('fill')));
+ assert.equal(await page.inputValue(field('domain')),'');
+ await page.fill(field('domain'),s.keendns);
+ await page.click('[data-usb-item="1"]');
+ await page.click(submit);
+ await page.click(cmd('apply'));
+ await page.waitForSelector(cmd('error'));
+ assert.match(await page.textContent(cmd('error')),/cloud does not support.*VPS/);
+ await page.selectOption(field('mode'),'vps');
+ assert.ok(await page.isHidden(cmd('error')));
+ assert.ok(await page.isHidden(cmd('dns-access')));
+ await page.fill(field('domain'),'edge.example');
+ await page.selectOption(field('peer'),'100.64.1.5');
+ await page.click(submit);
+ await page.click(cmd('apply'));
+ await page.waitForSelector(cmd('copy'));
+ assert.deepEqual(writes.map(r=>r.mode),['keendns','vps']);
 });
 test('VPS requires a source and accepts a password and future local date; errors keep the draft',async t=>{
  const {page,writes}=await panel(t,'en');
@@ -196,12 +259,12 @@ test('HTTPS check is local to the panel, isolated to a row, and clearly distingu
  const out=page.locator(cmd('result')).first();
  const requests=[];
  page.on('request',req=>requests.push(req.url()));
- for(const [code,expected] of Object.entries({ok:/mobile data/,other:/internal proxy port/,tls:/certificate/,dns:/DNS/,connect:/Connection failed/,timeout:/No response/,busy:/5 seconds/,private:/non-public/,file:/File unavailable/,inactive:/expired/})){
+ for(const [code,expected] of Object.entries({ok:/mobile data/,local:/locally over HTTPS.*unverified.*mobile data/,other:/internal proxy port/,tls:/certificate/,dns:/DNS/,connect:/Connection failed/,timeout:/No response/,busy:/5 seconds/,private:/non-public/,file:/File unavailable/,inactive:/expired/})){
   s.result=code;
   await page.click(cmd('check'));
   await page.waitForSelector(cmd('check')+':enabled');
   assert.match(await out.textContent(),expected);
-  assert.equal(await out.evaluate(e=>e.classList.contains('warn')),code!=='ok');
+  assert.equal(await out.evaluate(e=>e.classList.contains('warn')),code!=='ok'&&code!=='local');
   assert.deepEqual(writes.at(-1),{action:'check',id:'a',revision:'first'});
  }
  assert.equal(s.links[0].downloads,3);

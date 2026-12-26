@@ -1,5 +1,19 @@
 # Изменения
 
+## 1.43.2
+
+**Русский**
+
+- **Файлы → Публичные ссылки** показывает текущий режим IPv4 и внешний порт HTTPS. Для облачного KeenDNS и CrazeDNS белый IP не требуется. Панель предупреждает, если облако не поддерживает выбранный порт.
+- Исправлены создание и распознавание веб-приложения `files` с перенаправлением на HTTPS и свободным доступом. Обновление само по себе ничего не публикует.
+- **Проверить ссылку** различает локальный ответ службы и проверку через публичный адрес. Для подтверждения доступа извне откройте ссылку из другой сети. [Инструкция](https://github.com/Zhanchuraev/TailscaleKeen/blob/v1.43.2/docs/public-links.ru.md).
+
+**English**
+
+- **Files → Public links** shows the current IPv4 access mode and external HTTPS port, with a warning for ports unsupported by the KeenDNS or CrazeDNS cloud relay. Cloud access works without a public IP.
+- Fixed setup and detection of the dedicated `files` web application with HTTPS redirection and public access. Updating alone publishes nothing.
+- **Check link** distinguishes a local HTTPS response from a check using a public IP. Verify actual reachability from a separate network. [Guide](https://github.com/Zhanchuraev/TailscaleKeen/blob/v1.43.2/docs/public-links.md).
+
 ## 1.43.1
 
 **Русский**

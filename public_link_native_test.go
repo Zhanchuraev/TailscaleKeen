@@ -6,12 +6,41 @@ import (
 	"time"
 )
 
-const linkBaseConfig = "hostname test\nip http ssl enable\nip http ssl port 8443\nip http proxy other\n    upstream http 127.0.0.1 9000\n    domain ndns\n    allow public"
-const linkProxyBlock = "\nip http proxy files\n    upstream http 127.0.0.1 18100\n    domain ndns\n    allow public"
+const linkBaseConfig = "hostname test\nip http ssl enable\nip http ssl port 8443\nip http proxy other\n    upstream http 127.0.0.1 9000\n    domain ndns\n    security-level public"
+const linkProxyBlock = "\nip http proxy files\n    upstream http 127.0.0.1 18100\n    domain ndns\n    ssl redirect\n    security-level public"
+
+func TestPublicLinkCloudAccess(t *testing.T) {
+	_, _, l := linkFixture(t)
+	for _, mode := range []string{"direct", "cloud", "auto", ""} {
+		status := " name: box\n domain: example.net\n access: " + mode + "\n access6: cloud\n direct: no"
+		for _, port := range []string{"443", "5083", "5443", "8083", "8443", "65083", "9443", "8080"} {
+			config := "ip http ssl enable\nip http ssl port " + port
+			n := linkNative{hint: linkDomainHint(status, config), access: linkAccess(status), config: config}
+			blocked := mode == "cloud" && (port == "9443" || port == "8080")
+			l.Domain = n.hint
+			if n.hint == "" || (mode != "auto" && n.access != mode) || (mode == "auto" && n.access != "") || n.blocked(l) != blocked || (n.status(l) == "ready") == blocked {
+				t.Fatalf("access=%q port=%s %+v", mode, port, n)
+			}
+			l.Domain = strings.Replace(n.hint, "files.", "other.", 1)
+			if n.blocked(l) != blocked {
+				t.Fatal("sibling subdomain")
+			}
+			l.Domain = "downloads.example.net:9443"
+			if n.blocked(l) {
+				t.Fatal("unrelated name")
+			}
+			other := l
+			other.Domain, other.Mode = n.hint, "vps"
+			if n.blocked(other) {
+				t.Fatal("VPS must be independent")
+			}
+		}
+	}
+}
 
 func TestPublicLinkProxyScope(t *testing.T) {
 	_, _, l := linkFixture(t)
-	n := linkNative{l.Domain, linkBaseConfig}
+	n := linkNative{hint: l.Domain, config: linkBaseConfig}
 	if n.status(l) != "ready" {
 		t.Fatal("expected offer")
 	}
@@ -24,6 +53,14 @@ func TestPublicLinkProxyScope(t *testing.T) {
 	n.config = linkBaseConfig + linkProxyBlock
 	if n.status(l) != "configured" || n.filesPort() != l.Port {
 		t.Fatal("configured")
+	}
+	for _, block := range []string{strings.Replace(linkProxyBlock, "security-level public", "security-level private", 1),
+		strings.Replace(linkProxyBlock, "ssl redirect", "no ssl redirect", 1), linkProxyBlock + "\n    auth", linkProxyBlock + "\n    ssl redirect"} {
+		alt := n
+		alt.config = linkBaseConfig + block
+		if alt.status(l) != "conflict" || alt.filesPort() != 0 {
+			t.Fatalf("unrecognized proxy accepted %q", block)
+		}
 	}
 	for _, mutate := range []func(*publicLink){
 		func(x *publicLink) { x.Domain = "other.example" },
@@ -43,7 +80,7 @@ func TestPublicLinkProxyScope(t *testing.T) {
 func TestPublicLinkProxyTransaction(t *testing.T) {
 	_, _, l := linkFixture(t)
 	l.Domain = "files.router.example.net:8443"
-	for _, mode := range []string{"ok", "dirty", "occupied", "rejected", "concurrent", "inactive", "reply lost"} {
+	for _, mode := range []string{"ok", "dirty", "occupied", "rejected", "redirect rejected", "public rejected", "concurrent", "inactive", "reply lost"} {
 		t.Run(mode, func(t *testing.T) {
 			d := testPanel(t).svc.devicesExit()
 			live, disk := linkBaseConfig, linkBaseConfig
@@ -76,8 +113,21 @@ func TestPublicLinkProxyTransaction(t *testing.T) {
 						break
 					}
 					live += "\n    domain ndns"
-				case filesProxy + " allow public":
-					live += "\n    allow public"
+				case filesProxy + " ssl redirect":
+					if mode == "redirect rejected" {
+						r.Code = 1
+						break
+					}
+					live += "\n    ssl redirect"
+				case filesProxy + " security-level public":
+					if !strings.HasSuffix(live, "domain ndns\n    ssl redirect") {
+						t.Fatal("public grant out of order")
+					}
+					if mode == "public rejected" {
+						r.Code = 1
+						break
+					}
+					live += "\n    security-level public"
 					if mode == "concurrent" {
 						live += "\nnew separate edit"
 					}
@@ -106,7 +156,7 @@ func TestPublicLinkProxyTransaction(t *testing.T) {
 				if (mode == "dirty" || mode == "occupied") && wrote > 0 {
 					t.Fatal("mutated preexisting configuration")
 				}
-				if (mode == "rejected" || mode == "inactive") && live != linkBaseConfig {
+				if (strings.HasSuffix(mode, "rejected") || mode == "inactive") && live != linkBaseConfig {
 					t.Fatal("failed rollback")
 				}
 				if mode == "concurrent" && !strings.Contains(live, "new separate edit") {

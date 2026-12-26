@@ -71,6 +71,45 @@ func TestPublicLinkCheckSavedOnly(t *testing.T) {
 	}
 }
 
+func TestPublicLinkLocalTLSCheckScope(t *testing.T) {
+	_, _, l := linkFixture(t)
+	l.Domain = "files.router.example:8443"
+	n := linkNative{hint: l.Domain, config: linkBaseConfig + linkProxyBlock, access: "cloud"}
+	c := n.localCheckClient(l)
+	if c == nil || c.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+		t.Fatal("missing protected local client")
+	}
+	tr := c.Transport.(*http.Transport)
+	if tr.Proxy != nil || tr.TLSClientConfig.InsecureSkipVerify || tr.TLSClientConfig.ServerName != "files.router.example" {
+		t.Fatal("local proxy or TLS name")
+	}
+	for _, addr := range []string{"127.0.0.1:8443", "files.router.example:8092", "other.example:8443"} {
+		if _, err := tr.DialContext(t.Context(), "tcp", addr); err != errAdminDial {
+			t.Fatal("unexpected target", addr)
+		}
+	}
+	for _, mutate := range []func(*publicLink){
+		func(x *publicLink) { x.Domain = "other.example:8443" },
+		func(x *publicLink) { x.Mode = "vps" },
+		func(x *publicLink) { x.Bind = "10.0.0.1" },
+		func(x *publicLink) { x.Port = 18101 },
+	} {
+		v := l
+		mutate(&v)
+		if n.localCheckClient(v) != nil {
+			t.Fatal("unrelated origin")
+		}
+	}
+	n.config = linkBaseConfig
+	if n.localCheckClient(l) != nil {
+		t.Fatal("missing proxy")
+	}
+	n.config = linkProxyBlock
+	if n.localCheckClient(l) != nil {
+		t.Fatal("disabled HTTPS")
+	}
+}
+
 func TestPublicLinkCheckChallenge(t *testing.T) {
 	s := NewService(t.TempDir())
 	h := &linkServer{origin: linkOrigin{Mode: "keendns", Domain: "old.router.example", Bind: "127.0.0.1"}}

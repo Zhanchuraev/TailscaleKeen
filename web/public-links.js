@@ -11,6 +11,7 @@ const publicLinks=(()=>{
   link_busy:t('Домен или порт уже занят. Выберите сохранённый адрес или укажите другой.','Domain or port in use. Select a saved address or try another one.'),
   link_source:t('Адрес роутера или VPS недоступен. Проверьте подключения.','The router address or VPS is unavailable. Check your connections.'),
   link_router_domain:t('Проверьте поддомен и внешний HTTPS-порт роутера. Обновите список, если параметры роутера изменились.','Check the subdomain and the router’s external HTTPS port. Refresh if the router’s settings have changed.'),
+  link_cloud_port:t('Облако не поддерживает этот HTTPS-порт. Выберите VPS или настройте поддерживаемый порт HTTPS на роутере и обновите список.','The cloud does not support this HTTPS port. Choose VPS or configure a supported HTTPS port on the router and refresh the list.'),
   link_native_dirty:t('На роутере есть несохранённые изменения. Проверьте их в веб-конфигураторе перед настройкой.','The router has pending changes. Review them in the router’s web interface before setup.'),
   link_native_conflict:t('Имя или порт заняты в правилах роутера. Проверьте веб-приложения в разделе «Доменное имя».','Name or port in use on this router. Check web applications under Domain name.'),
   link_native_failed:t('Не удалось настроить веб-приложение. Проверьте раздел «Доменное имя» на роутере.','Could not configure the web application. Check the router’s Domain name settings.'),
@@ -23,6 +24,15 @@ const publicLinks=(()=>{
  const control=(root,key)=>$(`[data-pl="${key}"]`,root);
  const date=unix=>unix?new Date(unix*1000).toLocaleString(panelLanguages[panelLanguage],{dateStyle:'short',timeStyle:'short'}):t('Бессрочно','No expiry');
  const modeName=mode=>mode==='vps'?'VPS':'KeenDNS / CrazeDNS';
+ const unsupportedPort=s=>s.dnsAccess==='cloud'&&s.cloudPortUnsupported===true;
+ function dnsHint(s){
+  if(!s.keendns||!['cloud','direct'].includes(s.dnsAccess))return '';
+  const https=s.keendns.split(':')[1]||'443';
+  if(unsupportedPort(s))return `<p class="note warn" data-pl="dns-access">KeenDNS / CrazeDNS · HTTPS ${E(https)}. ${errorText.link_cloud_port}</p>`;
+  const mode=s.dnsAccess==='cloud'?t('Через облако. Публичный IPv4 не требуется.','Via cloud. No public IPv4 address required.'):
+   t('Прямой доступ. Для подключения по IPv4 нужен публичный адрес.','Direct access. IPv4 connections require a public address.');
+  return `<p class="muted small" data-pl="dns-access">KeenDNS / CrazeDNS · ${mode} ${t('Внешний порт HTTPS','External HTTPS port')} ${E(https)}. ${t('Внутренний порт нужен только для настройки веб-приложения.','Use the internal port only to configure the web application.')}</p>`;
+ }
  const backend=(s,r)=>`${r.bind||s.ip}:${r.port}`;
  const access=enabled=>enabled?t('По ссылке и паролю','Link and password'):t('Всем по ссылке','Anyone with the link');
  const normalDomain=value=>value.trim().toLowerCase().replace(/^([^:]+):443$/,'$1');
@@ -40,6 +50,7 @@ const publicLinks=(()=>{
  }
  const checkText={
   ok:t('Роутер достиг службы скачивания по HTTPS. Для проверки извне откройте ссылку через мобильный интернет без Wi-Fi и VPN.','The router reached the download service over HTTPS. For an external test, open the link on mobile data with Wi-Fi and VPN off.'),
+  local:t('Служба отвечает по HTTPS внутри роутера. Доступ извне не проверен. Откройте ссылку через мобильный интернет без Wi-Fi и VPN.','The service responds locally over HTTPS. External access is unverified. Open the link on mobile data with Wi-Fi and VPN off.'),
   inactive:t('Служба остановлена или срок ссылки истёк. Обновите список.','The service is stopped or the link has expired. Refresh the list.'),
   file:t('Файл недоступен. Проверьте USB-накопитель и путь к файлу.','File unavailable. Check the USB drive and file path.'),
   dns:t('Имя не разрешается. Проверьте написание домена и настройки DNS.','Name not resolved. Check the domain spelling and DNS records.'),
@@ -107,7 +118,7 @@ const publicLinks=(()=>{
  }
  function changeDomain(root,s,r,submit){
   const count=s.links.filter(link=>link.domain===r.domain).length;
-  const hint=r.mode==='keendns'?s.keendns:'';
+  const hint=r.mode==='keendns'&&!unsupportedPort(s)?s.keendns:'';
   const suggested=hint&&domainError(s,r)?hint:r.domain;
   let domain;
   confirm(root,t('Изменить домен','Change domain'),`<p>${t('Текущий адрес','Current address')} · <bdi>${E(r.domain)}</bdi></p>
@@ -139,7 +150,7 @@ const publicLinks=(()=>{
   try{
    const {result}=await api(endpoint,{action:'check',id:r.id,revision:s.revision});
    if(!node.isConnected)return;
-   out.classList.toggle('warn',result!=='ok');
+   out.classList.toggle('warn',result!=='ok'&&result!=='local');
    out.textContent=Object.hasOwn(checkText,result)?checkText[result]:checkText.other;
   }catch(e){
    if(!node.isConnected)return;
@@ -165,7 +176,7 @@ const publicLinks=(()=>{
    root.innerHTML=`<div class="section-heading"><h2 id="public-title">${t('Публичные ссылки','Public links')} <span class="pill">${s.links.length}</span></h2>
     <div class="actions">${button('new',t('Опубликовать файл','Publish file'),'primary')}${button('reload',t('Обновить','Refresh'))}</div></div>
     <p>${t('Получатель скачивает выбранный файл с USB без VPN. Внешний доступ зависит от настройки HTTPS на роутере или VPS.','Recipients can download the selected USB file without a VPN. External access depends on HTTPS setup on the router or VPS.')}</p>
-    ${help()}<p class="note warn" role="alert" hidden data-pl="error"></p>
+    ${dnsHint(s)}${help()}<p class="note warn" role="alert" hidden data-pl="error"></p>
     ${s.links.length?s.links.map((r,i)=>row(s,r,i)).join(''):`<p class="empty">${t('Нет опубликованных файлов','No published files')}</p>`}`;
    const close=()=>{list();control(root,'new').focus()};
    control(root,'reload').onclick=reload;
@@ -255,6 +266,7 @@ const publicLinks=(()=>{
     ${s.keendns?`<div data-pl="suggest">${button('fill',t('Подставить домен роутера','Use router domain'),'text-link')}
      <p class="muted small">${t('Используйте отдельный поддомен и внешний HTTPS-порт роутера, например ','Use a dedicated subdomain and the router’s external HTTPS port, for example ')}<bdi>${E(s.keendns)}</bdi>. ${t('Для скачивания потребуется правило веб-приложения.','Downloads require a web application rule.')}</p></div>`:''}
    </fieldset>
+   ${dnsHint(s)}
    <div id="pl-validation" class="dialog-error" role="status"></div>
    <p role="status" data-pl="service" class="muted small"></p>${help()}
    <div class="serve-fields">
@@ -270,11 +282,11 @@ const publicLinks=(()=>{
   const form=$('form',root),f=form.elements;
   decorateFields(form);
   if(!current){
-   const drafts={keendns:s.keendns||'',vps:''};
+   const drafts={keendns:unsupportedPort(s)?'':s.keendns||'',vps:''};
    f.domain.value=drafts.keendns;
    f.domain.setAttribute('aria-describedby','pl-validation');
    f.domain.addEventListener('input',()=>{drafts[f.mode.value]=f.domain.value});
-   f.mode.onchange=()=>{f.domain.value=drafts[f.mode.value]};
+   f.mode.onchange=()=>{f.domain.value=drafts[f.mode.value];control(root,'error').hidden=true};
    if(s.keendns)control(root,'fill').onclick=()=>{
     if(f.host.value!==''||f.mode.value!=='keendns')return;
     f.domain.value=drafts.keendns=s.keendns;change();f.domain.focus();
@@ -293,7 +305,9 @@ const publicLinks=(()=>{
     const r=address(),vps=r.mode==='vps',saved=f.host.value!=='';
     const fields=control(root,'fields');
     fields.hidden=fields.disabled=saved;
-    if(s.keendns)control(root,'suggest').hidden=vps||saved;
+    if(s.keendns)control(root,'suggest').hidden=vps||saved||unsupportedPort(s);
+    const hint=control(root,'dns-access');
+    if(hint)hint.hidden=vps;
     control(root,'peer').hidden=f.peer.disabled=!vps;
     control(root,'bind').hidden=f.bind.disabled=vps;
     f.peer.required=vps;

@@ -294,7 +294,7 @@ func validRouterLinkHost(domain, hint string) bool {
 	return host != root && (!strings.HasSuffix(host, "."+root) || actual == port)
 }
 
-// Only the suggested host and HTTPS port leave the router.
+// Only the suggested host, HTTPS port and access mode leave the router.
 func linkDomainHint(status, config string) string {
 	var name, domain, port string
 	for line := range strings.SplitSeq(status, "\n") {
@@ -361,6 +361,9 @@ func (s *Service) publicLinks(data M) (M, error) {
 			if gs(data, "action") != "replace" && !validRouterLinkHost(link.Domain, hint) {
 				return nil, E("link_router_domain", 409)
 			}
+			if gs(data, "action") != "replace" && native.blocked(*link) {
+				return nil, E("link_cloud_port", 409)
+			}
 			if s.existingShareConflict(link.file()) {
 				return nil, E(usbMissing, 409)
 			}
@@ -401,5 +404,6 @@ func (s *Service) publicLinks(data M) (M, error) {
 			"name": path.Base(l.Path), "expires": l.Expires, "protected": l.Password != "", "downloads": l.Downloads, "url": "https://" + l.Domain + "/d/" + l.Token,
 			"active": !l.expired() && a.public.active(l) && l.ready(snap, lan), "available": e == nil, "setup": native.status(l)})
 	}
-	return M{"links": rows, "ip": ip, "lan": lan, "peers": peers, "suggest": p, "keendns": hint, "revision": cfg.revision()}, nil
+	return M{"links": rows, "ip": ip, "lan": lan, "peers": peers, "suggest": p, "keendns": hint,
+		"dnsAccess": native.access, "cloudPortUnsupported": native.unsupportedCloudPort(), "revision": cfg.revision()}, nil
 }
