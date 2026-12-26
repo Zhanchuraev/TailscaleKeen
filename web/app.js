@@ -7,6 +7,7 @@ const pages={fleet:uiText("Мои роутеры"),admin:uiText("Управле�
 const labels={accept_dns:uiText("Принимать DNS с сервера"),accept_routes:uiText("Принимать маршруты подсетей"),allow_lan:uiText("Доступ к своей LAN при использовании внешнего Exit node"),shields_up:uiText("Блокировать входящие подключения"),ssh:'Tailscale SSH',webclient:uiText("Встроенный веб-клиент"),snat:uiText("SNAT подсетей"),stateful:uiText("Фильтрация соединений")};
 async function api(url,body,signal){
  const opt={headers:{},credentials:'same-origin',signal:signal||AbortSignal.timeout(45000)};
+ if(url==='/api/dashboard'&&body===undefined)opt.headers['X-Panel-Jobs']='summary';
  if(url==='/api/admin'||url==='/api/public-links'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
  if(body!==undefined){opt.method='POST';opt.headers={'Content-Type':'application/json','X-CSRF-Token':session.csrf||''};opt.body=JSON.stringify(body)}
  let r;try{r=await fetch(url,opt)}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw Error(uiText("Роутер не ответил вовремя. Проверьте состояние операции перед повтором."));throw Error(uiText("Нет связи с панелью. Проверьте подключение к роутеру."))}
@@ -16,7 +17,9 @@ async function api(url,body,signal){
 }
 function toast(text,bad=false){const p=document.createElement('div');p.className='toast'+(bad?' bad':'');p.textContent=text;$('#toasts').append(p);setTimeout(()=>p.remove(),6500)}
 function date(t){return t?new Date(t*1000).toLocaleString(panelLocale,{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'—'}
-function bytes(n){n=Number(n)||0;const a=[uiText("Б"),uiText("КБ"),uiText("МБ"),uiText("ГБ"),uiText("ТБ")];let i=0;while(n>=1000&&i<4){n/=1000;i++}return n.toLocaleString(panelLocale,{maximumSignificantDigits:3})+' '+a[i]}
+const trafficNumber=new Intl.NumberFormat(panelLocale,{maximumSignificantDigits:3});
+const trafficUnits=['Б','КБ','МБ','ГБ','ТБ'].map(unit=>uiText(unit));
+function bytes(n){n=Number(n)||0;let i=0;while(n>=1000&&i<4){n/=1000;i++}return trafficNumber.format(n)+' '+trafficUnits[i]}
 function duration(n){if(!Number.isFinite(n)||n<0)return '—';return Math.floor(n/86400)+` ${uiText("д")} `+Math.floor(n%86400/3600)+` ${uiText("ч")}`}
 function stateLabel(s){return {Running:uiText("Подключён"),Stopped:uiText("Отключён"),NeedsLogin:uiText("Нужен вход"),NeedsMachineAuth:uiText("Нужно одобрение"),Starting:uiText("Подключение"),NoState:uiText("Не настроен"),Unavailable:uiText("Недоступен")}[s]||s}
 function connectionLabel(s){
@@ -2248,7 +2251,10 @@ async function refresh(manual=false,completedJob=null){
   if(owner!==session||!session.authenticated)return;
   const changedNetwork=previous&&networkIdentity(previous)!==networkIdentity(dashboard);
   if(changedNetwork)clearNetworkView();
-  data=dashboard;panelMonitor.observe(data);if(page==='diagnostics')troublePanel.observe();sampleTraffic(data);
+  lastDashboard=performance.now();
+  const repaint=['overview','peers'].includes(page)&&!wakePanel.active()&&!preparingPlan&&!$('dialog[open]')&&!$('#main :focus');
+  data=dashboard;panelMonitor.observe(data);if(page==='diagnostics')troublePanel.observe();
+  sampleTraffic(data,!repaint||manual||completedJob);
   const capacity=$('[data-lan-capacity]');
   if(capacity)capacity.hidden=!data.lan_access?.capacity_warning;
   status();
@@ -2277,7 +2283,7 @@ async function refresh(manual=false,completedJob=null){
    }
   }else if(page==='routing'&&previous.tailscale.monitor_epoch!==dashboard.tailscale.monitor_epoch)await render();
   else if(page==='profiles'&&previous.tailscale.backend_state!==dashboard.tailscale.backend_state&&!preparingPlan&&!hasDrafts()&&!$('dialog[open]'))await render();
-  else if(['overview','peers'].includes(page)&&!wakePanel.active()&&!preparingPlan&&!$('dialog[open]')&&!$('#main :focus'))await render();
+  else if(repaint)await render();
   else if(page==='fleet')fleetPanel.tick();
   else if(page==='monitor'||page==='overview')panelMonitor.tick();
   else if(page==='diagnostics'&&!preparingPlan&&!$('dialog[open]'))policyHook.show(data.policy_hook);
@@ -2760,7 +2766,7 @@ async function loadSession(){
    $('#login-help').close();
    $('#login-screen').hidden=true;
    $('#app').hidden=false;
-   data=await api('/api/dashboard');panelMonitor.observe(data);sampleTraffic(data);
+   data=await api('/api/dashboard');lastDashboard=performance.now();panelMonitor.observe(data);sampleTraffic(data);
    status();void loadUpdateNotices();
    await render();
    const trial=new URLSearchParams(location.hash.slice(1)).get('port-confirm');
@@ -3083,11 +3089,30 @@ window.addEventListener('hashchange',()=>{
  render();
  if(target&&data&&target.page===page)settingsSearch.focusTarget(target);
  else if(fromNav&&data) $('#main').focus();
+ catchUpDashboard();
 });
 window.addEventListener('beforeunload',event=>{
  if(!panelLanguageReload&&hasDrafts()){event.preventDefault();event.returnValue=true;}
 });
-setInterval(()=>{if(!document.hidden)refresh(false)},5000);
+// Only slow down background reads in editors. Monitoring, network changes,
+// job completion and explicit refreshes keep their own update paths.
+const editorPages=new Set(['system','routes','publish','logs','backups','files','serve','admin','native']);
+let lastDashboard=0,editorTicks=0;
+function catchUpDashboard(){
+ editorTicks=0;
+ if(data&&!document.hidden&&performance.now()-lastDashboard>=5000)void refresh(false);
+}
+document.addEventListener('visibilitychange',catchUpDashboard);
+setInterval(()=>{
+ if(document.hidden||!session.authenticated||refreshBusy)return;
+ if(!data){editorTicks=0;void refresh(false);return}
+ const ts=data.tailscale;
+ const slow=editorPages.has(page)&&!profileJob&&!activeJob&&!pendingPlan&&!data.awg_trial&&
+  ts.backend_state==='Running'&&ts.online&&$('#connection-warning').hidden;
+ if(slow&&editorTicks>0){editorTicks--;return}
+ editorTicks=slow?2:0;
+ void refresh(false);
+},5000);
 boot();
 
 function icon(name){const paths={mail:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m3 6 9 7 9-7"/>',search:'<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>',lan:'<rect x="8" y="2" width="8" height="6" rx="1"/><path d="M12 8v4M5 16v-4h14v4"/><rect x="1.5" y="16" width="7" height="5.5" rx="1"/><rect x="15.5" y="16" width="7" height="5.5" rx="1"/>',copy:'<rect x="8" y="6" width="12" height="16" rx="1"/><path d="M16 3H4v15"/>',wifi:'<path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8 16a6 6 0 0 1 8 0"/><circle cx="12" cy="20" r="1" fill="currentColor" stroke="none"/>',monitor:'<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',globe:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 6.5h14M5 17.5h14"/>',devices:'<rect x="2" y="4" width="14" height="10" rx="1"/><path d="M7 14v5M4 19h10"/><rect x="18" y="8" width="4" height="12" rx="1"/>',shield:'<path d="M12 2 21 6v6c0 5-5 8-9 10-4-2-9-5-9-10V6Z"/>',settings:'<path d="m9 3-.7 2.3-2 .9-2.2-.5-2 3.5 1.6 1.8v2.2L2.1 15l2 3.5 2.2-.5 2 .9L9 21h4l.7-2.1 2-.9 2.2.5 2-3.5-1.6-1.8V11l1.6-1.8-2-3.5-2.2.5-2-.9L13 3Z"/><circle cx="11" cy="12" r="3"/>',external:'<path d="M14 3h7v7M21 3l-11 11M10 4H4v16h16v-6"/>',edit:'<path d="m15 4 5 5-11 11H4v-5ZM13 6l5 5"/>',pulse:'<path d="M2 15h5l3-10 4 15 3-9 2 4h3"/>',refresh:'<path d="M20 10a8 8 0 1 0 0 6M20 3v7h-7"/>',theme:'<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/>',menu:'<path d="M3 6h18M3 12h18M3 18h18"/>',close:'<path d="m6 6 12 12M18 6 6 18"/>',arrow:'<path d="m12 5-7 7 7 7M5 12h15"/>',eyeOff:'<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M1 12Q4.5 4 12 4T23 12Q19.5 20 12 20T1 12ZM7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0Z"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M3 21 21 3"/>',eye:'<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',route:'<circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M5 7v9a3 3 0 0 0 3 3h9M19 17V8a3 3 0 0 0-3-3H7"/>'};return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${paths[name]||paths.globe}</svg>`}

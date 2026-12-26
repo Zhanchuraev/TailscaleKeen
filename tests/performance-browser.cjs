@@ -79,6 +79,10 @@ for(const [width,lang] of cases){
   const path=await charts.first().locator('.traffic-line').getAttribute('d');
   assert.equal(path.match(/M/g).length,3,'invalid reading and missing intervals break the curve');
   const cpu=charts.first().locator('[role=slider]'),temperature=charts.nth(2).locator('[role=slider]');
+  assert.deepEqual(await page.evaluate(()=>{
+   const points=[{at:10},{at:20},{at:90}];
+   return [-1,10,15,16,20,55,56,90,110].map(at=>nearestHistoryPoint(points,at));
+  }),[0,0,0,1,1,1,2,2,2],'follow the nearest real sample across gaps');
   assert.equal(await cpu.getAttribute('aria-valuenow'),'6');
   await cpu.press('Home');
   assert.match(await temperature.getAttribute('aria-valuetext'),/-2[.,]5 °C/);

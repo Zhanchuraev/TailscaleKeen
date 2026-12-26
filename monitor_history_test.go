@@ -81,6 +81,34 @@ func TestMonitorHistoryWeek(t *testing.T) {
 	}
 }
 
+func TestMonitorHistoryWindowAndStorage(t *testing.T) {
+	var h monitorHistory
+	base := time.Unix(1800000000, 0)
+	h.add(base, monitorPoint{}, monitorCounters{})
+	initial := cap(h.points)
+	if initial >= monitorCapacity {
+		t.Fatal("reserved a week for one sample")
+	}
+	for i := 1; i < monitorCapacity+30; i++ {
+		h.add(base.Add(time.Duration(i)*time.Minute), monitorPoint{online: i}, monitorCounters{int64(i) * 60})
+	}
+	if cap(h.points) != monitorCapacity {
+		t.Fatal("ring capacity", cap(h.points))
+	}
+	now := h.last.Add(-5 * time.Minute)
+	rows := nativeMaps(h.view(now, "hour", 3600, 60)["points"])
+	if len(rows) != 60 || rows[0]["at"] != now.Unix()-3540 || rows[59]["at"] != now.Unix() {
+		t.Fatal("unexpected wrapped range", len(rows))
+	}
+	if len(nativeMaps(h.view(base, "hour", 3600, 60)["points"])) != 0 {
+		t.Fatal("included future samples")
+	}
+	h.add(base, monitorPoint{}, monitorCounters{})
+	if cap(h.points) != initial || len(h.points) != 1 {
+		t.Fatal("clock reset retained stale samples")
+	}
+}
+
 func TestMonitorHistoryScopeAndTarget(t *testing.T) {
 	app := testPanel(t)
 	const history = "/api/monitor/history"

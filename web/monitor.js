@@ -1,5 +1,17 @@
 'use strict';
 
+// Both resource and network graphs receive chronological buckets. On a
+// pointer move inspect only the neighbours, retaining the earlier one on ties.
+function nearestHistoryPoint(points,at){
+ let l=0,r=points.length;
+ while(l<r){
+  const m=(l+r)>>>1;
+  if(points[m].at<at)l=m+1;else r=m;
+ }
+ if(l===0)return 0;
+ return l===points.length||at-points[l-1].at<=points[l].at-at?l-1:l;
+}
+
 // Passive data shares the dashboard clock. Client probes are opt-in.
 const panelMonitor=(()=>{
  const t=(ru,en)=>panelLanguage==='en'?en:ru;
@@ -312,7 +324,9 @@ const panelMonitor=(()=>{
    root.innerHTML='<p class="mon-note">'+(speed?t('Ждём первых замеров скорости.','Waiting for the first traffic samples.'):t('Пока нет результатов фоновых проверок.','No background probes recorded yet.'))+'</p>';
    return;
   }
-  const max=Math.max(1,...points.flatMap(p=>(speed?keys:['latency','jitter']).map(k=>metric(p[k])?p[k]:0)));
+  const scaledKeys=speed?keys:['latency','jitter'];
+  let max=1;
+  for(const p of points)for(const k of scaledKeys)if(metric(p[k])&&p[k]>max)max=p[k];
   const x=p=>Math.max(0,(p.at-start)*600/span).toFixed(2);
   const stampAt=at=>new Date(at*1000).toLocaleString(panelLocale,period==='week'?{day:'2-digit',month:'2-digit'}:{hour:'2-digit',minute:'2-digit'});
   function line(k,i){
@@ -351,7 +365,7 @@ const panelMonitor=(()=>{
   svg.onpointermove=svg.onpointerdown=e=>{
    const rect=svg.getBoundingClientRect();
    const at=start+span*(e.clientX-rect.left)/rect.width;
-   show(points.reduce((best,p,i)=>Math.abs(p.at-at)<Math.abs(points[best].at-at)?i:best,0));
+   show(nearestHistoryPoint(points,at));
   };
   svg.onkeydown=e=>{
    const next=chartKeyIndex(e,index,points.length);

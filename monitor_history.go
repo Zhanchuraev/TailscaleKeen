@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sort"
 	"time"
 )
 
@@ -77,7 +78,7 @@ func (h *monitorHistory) add(at time.Time, p monitorPoint, counts monitorCounter
 	wall := p.at - h.last.Unix()
 	if !h.last.IsZero() && (wall <= 0 || wall > 7*86400) {
 		h.next = 0
-		h.points = h.points[:0]
+		h.points = nil
 		h.events = monitorEvents{}
 	}
 	for i, n := range counts {
@@ -86,16 +87,24 @@ func (h *monitorHistory) add(at time.Time, p monitorPoint, counts monitorCounter
 			p.delta[i] = n - h.prev[i]
 		}
 	}
-	if h.points == nil {
-		h.points = make([]monitorPoint, 0, monitorCapacity)
-	}
+	h.appendPoint(p)
+	h.prev, h.last = counts, at
+}
+
+// Start with an hour of storage. Grow on demand, bounding the final backing
+// array at exactly one week even when append would reserve spare capacity.
+func (h *monitorHistory) appendPoint(p monitorPoint) {
 	if len(h.points) < monitorCapacity {
+		if len(h.points) == cap(h.points) {
+			grown := make([]monitorPoint, len(h.points), min(monitorCapacity, max(64, 2*len(h.points))))
+			copy(grown, h.points)
+			h.points = grown
+		}
 		h.points = append(h.points, p)
 	} else {
 		h.points[h.next] = p
 	}
 	h.next = (h.next + 1) % monitorCapacity
-	h.prev, h.last = counts, at
 }
 
 func (h *monitorHistory) setTarget(target string) {
@@ -117,6 +126,10 @@ type monitorBucket struct {
 }
 
 func (b *monitorBucket) include(p monitorPoint) {
+	b.includeSample(&p)
+}
+
+func (b *monitorBucket) includeSample(p *monitorPoint) {
 	b.resources.include(p.resources)
 	b.online, b.total = p.online, p.total
 	b.invalid = p.invalid
@@ -173,7 +186,6 @@ func pathRows(bytes [6]float64, seen [6]bool) []M {
 func (h *monitorHistory) view(now time.Time, period string, span, step int64) M {
 	var totals [6]float64
 	var seen [6]bool
-	points := make([]M, 0, span/step+1)
 	var bucket monitorBucket
 	ids := h.monitoredIDs()
 	var quality [monitorMaxPeers]qualityHistory
@@ -181,10 +193,21 @@ func (h *monitorHistory) view(now time.Time, period string, span, step int64) M 
 	if len(h.points) == monitorCapacity {
 		start = h.next
 	}
-	for i := range h.points {
-		p := h.points[(start+i)%monitorCapacity]
-		if p.at <= now.Unix()-span || p.at > now.Unix() {
-			continue
+	// The ring is chronological from start, even after wrapping. add resets
+	// on clock reversal and restored blocks have strictly ordered timestamps.
+	end := now.Unix()
+	first := sort.Search(len(h.points), func(i int) bool {
+		return h.points[(start+i)%monitorCapacity].at > end-span
+	})
+	size := min(len(h.points)-first, int(span/step)+1)
+	points := make([]M, 0, size)
+	for i := range ids {
+		quality[i].points = make([]M, 0, size)
+	}
+	for i := first; i < len(h.points); i++ {
+		p := &h.points[(start+i)%monitorCapacity]
+		if p.at > end {
+			break
 		}
 		stamp := p.at - p.at%step
 		if stamp != bucket.stamp {
@@ -193,7 +216,7 @@ func (h *monitorHistory) view(now time.Time, period string, span, step int64) M 
 			}
 			bucket = monitorBucket{stamp: stamp}
 		}
-		bucket.include(p)
+		bucket.includeSample(p)
 		for k := range ids {
 			quality[k].include(stamp, p.at, p.quality(k))
 		}
@@ -225,9 +248,9 @@ func (s *Service) monitorExportSnapshot() M {
 	if len(h.points) == 0 {
 		return nil
 	}
-	latest := h.points[(h.next+monitorCapacity-1)%monitorCapacity]
+	latest := &h.points[(h.next+monitorCapacity-1)%monitorCapacity]
 	b := monitorBucket{stamp: latest.at}
-	b.include(latest)
+	b.includeSample(latest)
 	v := b.point()
 	if !latest.invalid {
 		v["up"] = latest.up

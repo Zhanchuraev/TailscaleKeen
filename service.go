@@ -183,6 +183,10 @@ func machineName() string {
 }
 
 func (s *Service) dashboard() (M, error) {
+	return s.dashboardView(false)
+}
+
+func (s *Service) dashboardView(compact bool) (M, error) {
 	snap, err := s.ts.snapshot(false)
 	if err != nil {
 		snap = M{
@@ -196,9 +200,12 @@ func (s *Service) dashboard() (M, error) {
 		return nil, err
 	}
 	lan := s.lanCurrent()
-	jobs := s.jobs.list()
-	if len(jobs) > 8 {
-		jobs = jobs[:8]
+	var jobs any
+	if compact {
+		jobs = s.jobs.dashboardRows()
+	} else {
+		all := s.jobs.list()
+		jobs = all[:min(8, len(all))]
 	}
 	kernel := ""
 	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {

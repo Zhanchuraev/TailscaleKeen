@@ -17,9 +17,10 @@ const panelPerformance=(()=>{
   return Number.isFinite(n)&&(key==='Temp'?n>=-400:n>=0)?n/scale:null;
  }
  const fmt=(n,unit)=>Number.isFinite(n)?num(n)+unit:'—';
- function plot(series,step,left,right,lo,hi,title){
+ function plot(series,step,left,right,lo,hi,title,field){
   let d='',prev=null;
-  for(const [stamp,n] of series){
+  for(const p of series){
+   const stamp=field?p.at:p[0],n=field?value(p.resources,field):p[1];
    if(!Number.isFinite(n)){prev=null;continue}
    const x=Math.max(0,Math.min(300,300*(stamp-left)/(right-left)));
    const y=55-50*(n-lo)/(hi-lo);
@@ -34,19 +35,23 @@ const panelPerformance=(()=>{
  const historyStart=data=>data.server_time-({hour:3600,day:86400,week:604800}[data.period]);
  function graph(data,field){
   const [key,name,,unit]=field,points=data.points||[];
-  const series=points.map(p=>[p.at,value(p.resources,field)]);
-  const values=series.map(x=>x[1]).filter(Number.isFinite);
-  const title=`<figcaption>${name} <b>${fmt(series.at(-1)?.[1],unit)}</b></figcaption>`;
-  if(!values.length)return `<figure>${title}<span>${t('Пока нет замеров','No samples yet')}</span></figure>`;
-  const min=Math.min(...values),max=Math.max(...values);
+  let min=Infinity,max=-Infinity;
+  for(const p of points){
+   const n=value(p.resources,field);
+   if(n==null)continue;
+   min=Math.min(n,min);max=Math.max(n,max);
+  }
+  const title=`<figcaption>${name} <b>—</b></figcaption>`;
+  if(min===Infinity)return `<figure>${title}<span>${t('Пока нет замеров','No samples yet')}</span></figure>`;
   const end=data.server_time,start=historyStart(data);
   const lo=key==='Temp'?Math.floor(min/5)*5:0,hi=unit==='%'?100:Math.max(lo+5,Math.ceil(max/5)*5);
   const legend=t('Мин. ','Min ')+fmt(min,unit)+t(' · макс. ',' · max ')+fmt(max,unit);
-  return `<figure>${title}${plot(series,data.step,start,end,lo,hi,name+' · '+legend)}<time></time><span>${legend}</span></figure>`;
+  return `<figure>${title}${plot(points,data.step,start,end,lo,hi,name+' · '+legend,field)}<time></time><span>${legend}</span></figure>`;
  }
  function inspectResources(root,data){
   const points=data.points||[],start=historyStart(data),span=data.server_time-start;
   const metrics=fields(),charts=[];
+  const readingFormat=new Intl.NumberFormat(panelLocale,{maximumFractionDigits:2});
   root.querySelectorAll('.perf-charts figure').forEach((figure,n)=>{
    const svg=figure.querySelector('svg');
    if(!svg)return;
@@ -61,7 +66,7 @@ const panelPerformance=(()=>{
    svg.onpointermove=svg.onpointerdown=e=>{
     const box=svg.getBoundingClientRect();
     const at=start+span*(e.clientX-box.left)/box.width;
-    show(points.reduce((best,p,i)=>Math.abs(p.at-at)<Math.abs(points[best].at-at)?i:best,0));
+    show(nearestHistoryPoint(points,at));
    };
    svg.onkeydown=e=>{
     const next=chartKeyIndex(e,index,points.length);
@@ -76,7 +81,7 @@ const panelPerformance=(()=>{
    const stamp=chartPeriodLabel(p.at,data.step,data.server_time);
    for(const {svg,field,cursor,reading,time} of charts){
     const v=value(p.resources,field);
-    const text=v==null?'—':v.toLocaleString(panelLocale,{maximumFractionDigits:2})+field[3];
+    const text=v==null?'—':readingFormat.format(v)+field[3];
     reading.textContent=text;
     time.textContent=stamp;
     cursor.setAttribute('d','M'+x.toFixed(2)+' 2V58');

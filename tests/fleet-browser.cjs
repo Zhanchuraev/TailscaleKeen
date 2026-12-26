@@ -168,6 +168,78 @@ test('Disconnected panels allow revoking permissions but cannot add or escalate 
  await page.waitForSelector('#confirm[open]');
  assert.deepEqual(plans,[{action:'fleet-access',params:{revision:'rev1',grants:[]}}]);
 });
+test('Tabs share one in-flight fleet refresh and use its new permissions',async t=>{
+ const {page,state}=await start(t,'en');
+ let finish,count=0;
+ const hold=new Promise(resolve=>{finish=resolve});
+ await page.route('**/api/fleet',async route=>{
+  count++;
+  await hold;
+  await route.fulfill({json:{...state,peers:[{...office,status:'locked',role:'none'}]}}).catch(()=>{});
+ });
+ const refresh=page.waitForRequest('**/api/fleet');
+ await poll(page);
+ await refresh;
+ await page.click('[data-fleet-tab=performance]');
+ await page.locator('.perf-compare').waitFor();
+ await page.click('[data-fleet-tab=access]');
+ assert.equal(await page.locator('#fleet-access').count(),0);
+ await page.click('[data-fleet-tab=routers]');
+ await page.locator(openOffice).waitFor();
+ await page.evaluate(()=>document.activeElement.blur());
+ await poll(page);
+ finish();
+ await page.waitForSelector('[data-fleet-refresh]:enabled');
+ assert.equal(await page.locator(openOffice).count(),0);
+ assert.equal(count,1);
+});
+test('A shared summary is cancelled on realm change and cannot populate a new session',async t=>{
+ const {page,state}=await start(t,'en');
+ let finish;
+ const hold=new Promise(resolve=>{finish=resolve});
+ await page.route('**/api/fleet',async route=>{
+  await hold;
+  await route.fulfill({json:state}).catch(()=>{});
+ },{times:1});
+ const started=page.waitForRequest('**/api/fleet');
+ await poll(page);
+ const stale=await started;
+ await page.click('[data-fleet-tab=performance]');
+ const aborted=page.waitForEvent('requestfailed',{predicate:r=>r===stale});
+ await page.evaluate(()=>clearNetworkView());
+ await aborted;
+ await page.route('**/api/fleet',r=>r.fulfill({json:{...state,realm:'new',peers:[],choices:[]}}));
+ await page.evaluate(()=>refresh());
+ await page.waitForSelector('[data-fleet-open=self1]');
+ finish();
+ assert.equal(await page.locator(openOffice).count(),0);
+ assert.equal(await page.locator('.perf-compare').count(),0);
+});
+test('Changing the copy source or topic aborts reads without applying anything',async t=>{
+ const {page,plans}=await start(t,'en',{peers:[{...office,role:'admin'}]});
+ const settings={accept_dns:false,accept_routes:true,snat:true,stateful:false};
+ const waiting=[];
+ await page.route('**/api/fleet-control',route=>{
+  const {source}=route.request().postDataJSON();
+  const answer=()=>route.fulfill({json:{source,revision:'r1',network:{settings},maintenance:{}}}).catch(()=>{});
+  if(source===office.id)return answer();
+  return new Promise(resolve=>waiting.push(()=>answer().finally(resolve)));
+ });
+ await page.click('[data-fleet-admin=peer1]');
+ const topic='[data-control-content] [name=topic]',source='[data-control-section] [name=source]';
+ await page.selectOption(topic,'copy');
+ for(const [selector,value] of [[source,''],[topic,'settings']]){
+  const started=page.waitForRequest('**/api/fleet-control');
+  await page.selectOption(source,base.id);
+  const request=await started;
+  const aborted=page.waitForEvent('requestfailed',{predicate:r=>r===request});
+  await page.selectOption(selector,value);
+  await aborted;
+  await waiting.shift()();
+ }
+ assert.equal(await page.locator('[data-copy-status]').count(),0);
+ assert.deepEqual(plans,[]);
+});
 test('Background refresh preserves the chosen router and does not interrupt filtering',async t=>{
  const {page,reads}=await start(t,'ru');
  await page.click(openOffice);
@@ -363,6 +435,19 @@ test('Editing a paused schedule keeps saved fields and disables stale resume',as
  assert.equal(await page.isDisabled(reviewUpdates),false);
  assert.deepEqual(plans,[]);
 });
+test('Unchanged progress keeps history focus, changed progress is painted even at the same revision',async t=>{
+ const {page,queue}=await updates(t,'en',{},{busy:true,history:[structuredClone(historyItem)]});
+ const summary=page.locator('[data-fleet-history] summary');
+ await summary.focus();
+ const reply=page.waitForResponse('**/api/fleet-updates');
+ await poll(page);
+ await (await reply).finished();
+ await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ assert.ok(await summary.evaluate(el=>document.activeElement===el));
+ queue.history[0].items[2].status='failed';
+ await poll(page);
+ await page.locator('[data-fleet-history] li').filter({hasText:'Failed'}).waitFor();
+});
 test('The cooldown shows a wait instead of a permission error only on the current target',async t=>{
  const {page,plans,queue}=await updates(t,'en',{},{busy:true,history:[historyItem],waiting_id:'peer4',retry_after:98});
  assert.match(await page.textContent('[data-fleet-wait]'),/Waiting · 98 s/);
@@ -499,6 +584,27 @@ test('Router journal collects only compatible admin sources, filters events and 
  await page.click('[data-fleet-open=peer1]');
  await page.waitForSelector('[data-fleet-view=clients]');
  assert.equal(await page.locator('[data-fleet-view=files],[data-fleet-view=services]').count(),0);
+});
+test('A filtered journal refresh fetches just that router and widening reads fresh entries',async t=>{
+ const peers=['one','two','three'].map((id,i)=>({...office,id,name:id,role:'admin',extras:{},ip:'100.64.1.'+(i+2)}));
+ const {page}=await start(t,'en',{peers});
+ const calls=[];
+ await page.route('**/api/fleet-extra',route=>{
+  calls.push(route.request().postDataJSON().source);
+  return route.fulfill({json:{logs:[],alerts:[],events:[{kind:'dns',at:1700000200,subject:'sample '+calls.length}]}});
+ });
+ await page.click('[data-fleet-tab=journal]');
+ const selector='[data-journal-router]';
+ await page.selectOption(selector,'two');
+ assert.equal(calls.length,4);
+ await page.evaluate(()=>document.activeElement.blur());
+ await poll(page);
+ await page.locator('[data-journal-rows]').filter({hasText:'sample 5'}).waitFor();
+ assert.deepEqual(calls.slice(4),['two']);
+ await page.selectOption(selector,'');
+ await page.locator('[data-journal-rows]').filter({hasText:'sample 9'}).waitFor();
+ assert.deepEqual(calls.slice(5).sort(),['one','self1','three','two']);
+ assert.equal(await page.locator('.fleet-journal tbody tr').count(),4);
 });
 test('Leaving the journal discards late replies',async t=>{
  const {page}=await start(t,'en');

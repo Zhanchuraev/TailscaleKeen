@@ -10,7 +10,7 @@ const publicationPanel=(()=>{
  const invalid='Проверьте названия списков, адреса и повторы.';
  const tooLarge='Каталог занимает больше 512 КиБ. Уменьшите объём списков.';
  // Match encoding/json with HTML escaping off, including the two line separators.
- const byteSize=list=>new TextEncoder().encode(JSON.stringify(list).replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029')).length;
+ const byteSize=json=>new TextEncoder().encode(json.replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029')).length;
  const incomplete='Роутер вернул неполный ответ. Проверьте соединение.';
  const headers=keys=>'<thead><tr>'+keys.map(k=>'<th scope="col">'+tr(k)+'</th>').join('')+'</tr></thead>';
  const table=(labels,rows,empty)=>rows?`<table class="pub-table">${headers(labels)}<tbody>${rows}</tbody></table>`:
@@ -115,7 +115,11 @@ const publicationPanel=(()=>{
     r.policy===a.policy&&JSON.stringify(r.entries)===JSON.stringify(a.entries);
   });
  }
- const active=list=>[...new Set(list.filter(r=>r.enabled).flatMap(r=>r.entries.filter(s=>!s.includes(':'))))];
+ function active(list){
+  const entries=new Set();
+  for(const row of list)if(row.enabled)for(const value of row.entries)if(!value.includes(':'))entries.add(value);
+  return [...entries];
+ }
  const size=list=>list.reduce((n,r)=>n+r.entries.length,0);
  const v6only='IPv6 хранится в списке. Для публикации добавьте домен или публичный IPv4.';
  const policyOf=r=>r.kind==='list'?r.policy:'system';
@@ -159,11 +163,11 @@ const publicationPanel=(()=>{
   }
   return {values:[...values]};
  }
- function validate(list,parse){
+ function validate(list,parse,bytes,previous){
   if(!Array.isArray(list))return invalid;
-  if(byteSize(list)>catalogBytes)return tooLarge;
+  if(bytes>catalogBytes)return tooLarge;
   const keys=new Set();
-  for(const r of list){
+  for(const [index,r] of list.entries()){
    if(!r||Object.keys(r).length!==(r.kind==='list'?5:4)||typeof r.enabled!=='boolean'||typeof r.name!=='string'||
     r.name!==r.name.trim()||[...r.name].length>64||/[\p{Cc}\p{Cf}]/u.test(r.name)||
     !Array.isArray(r.entries)||!r.entries.length||!r.entries.every(s=>typeof s==='string'))return invalid;
@@ -173,8 +177,13 @@ const publicationPanel=(()=>{
     if(!r.name||typeof r.policy!=='string'||(!r.policy&&r.enabled)||r.policy&&!/^(system|policy:[a-zA-Z0-9_-]{1,32})$/.test(r.policy))return invalid;
     if(r.enabled&&r.entries.every(v=>v.includes(':')))return v6only;
    }else if(r.kind!=='dns'||!r.name||r.entries.some(s=>s.includes('/')))return invalid;
-   const values=r.kind==='list'?parseMixed(r.entries.join('\n'),parse).values:parse(r.entries.join('\n'),r.entries.length);
-   if(JSON.stringify(values)!==JSON.stringify(r.entries))return invalid;
+   // Edits replace entire entry arrays. Policy/toggle changes keep the
+   // validated array, but still need metadata, IPv6 and size checks.
+   const old=previous?.[index];
+   if(old?.kind!==r.kind||old.entries!==r.entries){
+    const values=r.kind==='list'?parseMixed(r.entries.join('\n'),parse).values:parse(r.entries.join('\n'),r.entries.length);
+    if(!values||values.length!==r.entries.length||values.some((v,i)=>v!==r.entries[i]))return invalid;
+   }
    const key=r.kind==='ipv4'?'ip:'+r.entries[0]:'list:'+r.name.toLowerCase();
    if(keys.has(key))return tr('Список с таким именем уже есть.');
    keys.add(key);
@@ -323,8 +332,16 @@ const publicationPanel=(()=>{
       const x=indexed.get(key);
       return `<div><label><input type="checkbox" value="${E(key)}" ${selected.has(key)?'checked':''}>
        <span>${E(names.get(key))}<small>${E(key.slice(0,6))}${x?' · '+tr('Домены')+' · '+x.domains.length+' · IPv4 · '+x.routes.length:''}</small></span></label>
-       ${x?`<details><summary>${tr('Домены и сети')}</summary><div class="pub-addresses">${[...x.domains,...x.routes].map(E).join('<br>')}</div></details>`:''}</div>`;
+       ${x?`<details data-addresses="${E(key)}"><summary>${tr('Домены и сети')}</summary><div class="pub-addresses"></div></details>`:''}</div>`;
      }).join('');
+     // Large catalogues can contain thousands of addresses in one row.
+     // Build a row's details once, when someone actually opens it.
+     for(const details of $$('[data-addresses]',out))details.ontoggle=()=>{
+      if(!details.open)return;
+      const x=indexed.get(details.dataset.addresses);
+      $('.pub-addresses',details).innerHTML=[...x.domains,...x.routes].map(E).join('<br>');
+      details.ontoggle=null;
+     };
      $$('input[type=checkbox]',out).forEach(item=>item.onchange=()=>{
       if(item.checked)selected.add(item.value);else selected.delete(item.value);
       chosen.set(id,[...selected].sort());
@@ -342,11 +359,11 @@ const publicationPanel=(()=>{
    }
    all.onchange=()=>{
     if(all.checked)chosen.delete(id);else chosen.set(id,[]);
-    show();if(!all.checked&&!rows.length)load();
+    if(!all.checked&&!rows.length&&!loading)load();else show();
    };
    refresh.onclick=load;
-   show();
-   if(chosen.has(id))load();
+   all.checked=!chosen.has(id);
+   if(all.checked)show();else load();
   }
   $$('[data-named]',form).forEach(activate);
  }
@@ -400,7 +417,9 @@ const publicationPanel=(()=>{
  }
  function draw(root,state,warnings,parse){
   let list=migrate(state);
-  if(validate(list,parse)||state.catalog!==null&&(JSON.stringify(active(list))!==JSON.stringify(state.entries)||state.enabled!==!!state.entries.length)||
+  if(!Array.isArray(list))throw Error(tr(incomplete));
+  let encoded=JSON.stringify(list),bytes=byteSize(encoded);
+  if(validate(list,parse,bytes)||state.catalog!==null&&(JSON.stringify(active(list))!==JSON.stringify(state.entries)||state.enabled!==!!state.entries.length)||
     !Array.isArray(state.live)||!state.live.every(x=>typeof x==='string'))throw Error(tr(incomplete));
   root.innerHTML=`<form id="public-routes-form">
    <section class="pub-editor"></section>
@@ -413,7 +432,7 @@ const publicationPanel=(()=>{
   ${state.reader_revision?`<div class="pub-share"><button type="button" id="share-lists">${tr('Доступ к спискам')}</button><span class="muted small" id="share-status" role="status"></span></div>`:''}`;
   shareAccess(root,state);
   const form=$('#public-routes-form',root),error=$('#public-error');
-  const snapshot=()=>JSON.stringify(list);
+  const snapshot=()=>encoded;
   let initial=snapshot();
   const changed=()=>form.isConnected&&initial!==snapshot();
   const editor={snapshot,changed,saved(value){initial=value;if(form.isConnected)paint()}};
@@ -428,10 +447,11 @@ const publicationPanel=(()=>{
    if(form.isConnected)error.textContent=tr('Настройки или профиль изменились. Обновите список маршрутов.');
   };
   showLive(state);
-  const replace=(next)=>{
-   const problem=validate(next,parse);
+  const replace=(next,toggled)=>{
+   const json=JSON.stringify(next),length=byteSize(json);
+   const problem=validate(next,parse,length,list);
    if(problem)return problem;
-   list=next;error.textContent='';paint();return '';
+   list=next;encoded=json;bytes=length;error.textContent='';paint(toggled);return '';
   };
   const targets=(state.policy_choices||[]).filter(v=>v&&v.id&&v.label);
   const targetName=id=>egressLabel(id,targets.find(v=>v.id===id)?.label||id);
@@ -492,9 +512,9 @@ const publicationPanel=(()=>{
    $(selected()?'#pub-policy button':'#pub-list button',f).focus();
   }
   const withoutRule=r=>({...r,kind:'list',name:r.name||titleOf(r),enabled:false,policy:''});
-  function paint(){
+  function paint(toggled){
    $('.pub-count',form).textContent=tr('Записей')+' · '+size(list)+' · '+tr('В активных правилах')+' · '+active(list).length+
-    ' · '+tr('Размер каталога')+' · '+Math.ceil(byteSize(list)/1024)+' / '+(catalogBytes/1024)+' '+tr('КиБ')+
+    ' · '+tr('Размер каталога')+' · '+Math.ceil(bytes/1024)+' / '+(catalogBytes/1024)+' '+tr('КиБ')+
     (changed()?' · '+tr('Изменения не сохранены'):'');
    $('#pub-reset').hidden=!changed();
    $('[type=submit]',form).disabled=!changed()&&!state.drift&&!state.degraded&&!state.pending;
@@ -510,10 +530,20 @@ const publicationPanel=(()=>{
    share.hidden=!limit||empty;
    if(limit)share.textContent=tr('Активных списков для обмена')+' · '+count+' / '+limit+' · '+tr('Размер ответа до')+' '+Math.floor(state.reader_byte_limit/1024)+' '+tr('КиБ')+(notice?' · '+notice:'');
    share.classList.toggle('warn',!!notice);
+   // The checkbox already reflects this change. Preserve both tables,
+   // keyboard focus and the user's position in long lists.
+   if(toggled!==undefined){
+    const row=list[toggled],label=$('[data-edit="'+toggled+'"] + small',section);
+    if(label){
+     label.textContent=row.enabled?targetName(policyOf(row)):t('Правило выключено','Rule off');
+     return;
+    }
+   }
    let rules='';
    const rows=list.map((r,i)=>{
     const title=E(titleOf(r)),policy=policyOf(r);
-    const v6=r.entries.filter(v=>v.includes(':')).length,v4=r.entries.filter(v=>v.includes('/')&&!v.includes(':')).length;
+    let v6=0,v4=0;
+    for(const entry of r.entries)if(entry.includes(':'))v6++;else if(entry.includes('/'))v4++;
     if(policy){
      const choice=targets.find(v=>v.id===policy);
      rules+=`<tr><td><label class="check-row"><input type="checkbox" aria-label="${tr('Включено')} · ${title}" data-enable="${i}" ${r.enabled?'checked':''}></label></td>
@@ -561,7 +591,7 @@ const publicationPanel=(()=>{
    $$('[data-enable]',form).forEach(box=>box.onchange=()=>{
     const i=Number(box.dataset.enable),next=list.slice();
     next[i]={...next[i],enabled:box.checked};
-    const problem=replace(next);
+    const problem=replace(next,i);
     if(problem){box.checked=!box.checked;error.textContent=tr(problem);toast(tr(problem),true)}
     else $('[data-enable="'+i+'"]',form).focus({preventScroll:true});
    });
@@ -569,7 +599,7 @@ const publicationPanel=(()=>{
   $('#pub-reset').onclick=()=>replace(JSON.parse(initial));
   form.onsubmit=e=>{
    e.preventDefault();
-   const problem=validate(list,parse);
+   const problem=validate(list,parse,bytes);
    if(problem){error.textContent=tr(problem);return}
    const entries=active(list);
    plan('public_routes',{enabled:!!entries.length,entries,catalog:list,revision:state.revision},undefined,editor);
@@ -765,8 +795,9 @@ const publicationPanel=(()=>{
     const groups=rules.slice(),base=new Map(filters);
     if(grouped)groups[index]=rule;
     const assigned=groupAssignments(devices,groups);
+    const markedRows=grouped?null:new Set(marked.map(c=>c.row));
     const targets=grouped?devices.filter(row=>assigned.get(row)===rule):
-     devices.filter(row=>scope.value==='all'||marked.some(c=>c.row===row)===(scope.value==='selected'));
+     devices.filter(row=>scope.value==='all'||markedRows.has(row)===(scope.value==='selected'));
     if(!grouped)for(const row of targets)base.set(row,lists);
     return {targets,rule,used:budget(assigned,base,groups)};
    }

@@ -290,8 +290,10 @@ const fleetPanel=(()=>{
   const active=()=>alive(state)&&state.control===c&&pane.isConnected&&state.selected===r.id;
   const target={realm:state.s.realm,source:r.id};
   const refresh=(message='')=>{if(active())void control(state,r,pane,c.topic,message)};
-  const readView=async source=>{
-   const response=await api('/api/fleet-control',{...target,source},AbortSignal.any([c.abort.signal,AbortSignal.timeout(45000)]));
+  const readView=async (source,signal)=>{
+   const signals=[c.abort.signal,AbortSignal.timeout(45000)];
+   if(signal)signals.push(signal);
+   const response=await api('/api/fleet-control',{...target,source},AbortSignal.any(signals));
    return checkView(response,source);
   };
   pane.innerHTML='<div class="fleet-control"><div class="section-heading"><h3>'+E(label(r))+'</h3>'+
@@ -314,6 +316,7 @@ const fleetPanel=(()=>{
   decorateFields(content);
   function open(topic){
    if(!active())return;
+   c.scope?.copyRequest?.abort();
    settingsEditors.delete('fleet');
    c.topic=topic;
    const scope={};c.scope=scope;
@@ -397,7 +400,7 @@ const fleetPanel=(()=>{
      el.elements.mode.onchange=sync;sync();break;
     }
     case 'copy':
-     copySettings(state,r,section,form,readView,live,settings);break;
+     copySettings(state,r,section,form,readView,live,settings,scope);break;
     case 'health':
      diagnostics(section,m);break;
     case 'backups':
@@ -462,9 +465,9 @@ const fleetPanel=(()=>{
   }
   show(0);
  }
- function copySettings(state,r,section,form,readView,live,to){
+ function copySettings(state,r,section,form,readView,live,to,scope){
   const sources=[state.s.self,...state.s.peers.filter(x=>x.id!==r.id&&canRead(x)&&x.role==='admin')];
-  let selected='',reading=0;
+  let selected='';
   function show(source,from){
    const keys=from?prefs.filter(k=>from[k]!==to[k]):[];
    let markup=chooser('source',t('Откуда копировать','Copy from'),[option('',t('Выберите роутер','Select a router'),!source),
@@ -478,16 +481,20 @@ const fleetPanel=(()=>{
    selected=source;
    el.elements.source.onchange=async e=>{
     if(!discard()){e.target.value=selected;return}
-    const id=e.target.value,seq=++reading;
+    if(!live())return;
+    scope.copyRequest?.abort();
+    const id=e.target.value;
     show(id,null);
     if(!id)return;
+    const request=scope.copyRequest=new AbortController();
     const status=$('[data-copy-status]',section);status.textContent=waiting;
     try{
-     const response=await readView(id);
-     if(!live()||seq!==reading)return;
+     const response=await readView(id,request.signal);
+     if(!live()||request.signal.aborted)return;
      if(response.pending){status.textContent=t('Дождитесь подтверждения настроек на источнике.','Wait for the source settings to be confirmed.');return}
      show(id,response.network.settings);
-    }catch(error){if(live()&&seq===reading)status.textContent=error.message}
+    }catch(error){if(live()&&!request.signal.aborted)status.textContent=error.message}
+    finally{if(scope.copyRequest===request)scope.copyRequest=null}
    };
    decorateFields(el);
   }
@@ -531,7 +538,13 @@ const fleetPanel=(()=>{
  }
  async function journal(state){
   const scope=startExtra(state),{body,s}=state;
-  const routers=peerList(s),queue=routers.filter(r=>r===s.self||canRead(r)&&r.role==='admin'&&r.extras);
+  const routers=peerList(s),eligible=routers.filter(r=>r===s.self||canRead(r)&&r.role==='admin'&&r.extras);
+  const filter=state.journalFilter??={id:'',type:'all'};
+  if(!eligible.some(r=>r.id===filter.id))filter.id='';
+  // After the next refresh fetch only the selected journal. Never keep
+  // another router's entries around to serve a later filter change.
+  const only=filter.id;
+  const queue=eligible.filter(r=>!only||r.id===only);
   const seen=new Set(),rows=[];
   body.innerHTML=note(t('Собираю события с роутеров…','Collecting router events…'));
   async function collect(){
@@ -559,14 +572,12 @@ const fleetPanel=(()=>{
   await Promise.all(Array.from({length:Math.min(3,queue.length)},collect));
   if(!scope.alive())return;
   rows.sort((a,b)=>b.at-a.at);
-  const missing=routers.filter(r=>!seen.has(r.id));
+  const missing=routers.filter(r=>(!only||r.id===only)&&!seen.has(r.id));
   const types={all:t('Все события','All entries'),alerts:t('Активные предупреждения','Active alerts'),events:t('События сети','Network events'),logs:t('Управление','Management')};
-  const filter=state.journalFilter??={id:'',type:'all'};
-  if(!seen.has(filter.id))filter.id='';
   const option=(id,name,on)=>`<option value="${E(id)}"${on?' selected':''}>${E(name)}</option>`;
   body.innerHTML=`<h2>${t('Журнал роутеров','Router journal')}</h2>
    <div class="fleet-journal-filter">
-   <label>${t('Роутер','Router')}<select data-journal-router>${option('',t('Все роутеры','All routers'),!filter.id)}${routers.filter(r=>seen.has(r.id)).map(r=>option(r.id,r.name||r.ip,r.id===filter.id)).join('')}</select></label>
+   <label>${t('Роутер','Router')}<select data-journal-router>${option('',t('Все роутеры','All routers'),!filter.id)}${eligible.map(r=>option(r.id,r.name||r.ip,r.id===filter.id)).join('')}</select></label>
    <label>${t('События','Entries')}<select data-journal-type>${Object.entries(types).map(([id,name])=>option(id,name,id===filter.type)).join('')}</select></label>
    </div><div data-journal-rows aria-live="polite"></div>`+
    (missing.length?note(t('Нет данных. Проверьте подключение, версию панели и право администратора. ','No data. Check connection, version and administrator access. ')+missing.map(r=>r.name||r.ip).join(', '),true):'');
@@ -575,6 +586,11 @@ const fleetPanel=(()=>{
   function renderRows(){
    if(!scope.alive())return;
    filter.id=source.value;filter.type=type.value;
+   if(only&&only!==filter.id){
+    leaveExtra(state);
+    void journal(state);
+    return;
+   }
    const items=rows.filter(v=>(!filter.id||v.router.id===filter.id)&&(filter.type==='all'||filter.type===v.kind));
    $('[data-journal-rows]',body).innerHTML=items.length?table(columns,items.map(v=>{
     const status=v.kind==='logs'?types.logs:v.resolved?t('Восстановлено','Resolved'):v.kind==='alerts'?t('Активно','Active'):t('Сбой','Issue');
@@ -904,14 +920,19 @@ const fleetPanel=(()=>{
    if(!valid())return;
    if(queue?.realm!==s.realm||!queue.revision||!queue.schedule||typeof queue.busy!=='boolean'||!Array.isArray(queue.history))
     throw Error(t('Не удалось проверить очередь обновлений. Обновите список.','Unable to verify the update queue. Refresh the list.'));
-   const replaced=scope.queue&&scope.queue.revision!==queue.revision;
+   const previous=scope.queue;
+   const replaced=previous&&previous.revision!==queue.revision;
    const finished=scope.queue?.busy&&!queue.busy;
    const editing=settingsEditors.get('fleet')?.changed()||scope.check;
    scope.queue=queue;
    if(finished&&!editing){void read(state);return}
-   if(initial||!scope.refresh||replaced&&!editing)updateEditor(state,scope);
+   const rebuild=initial||!scope.refresh||replaced&&!editing;
+   if(rebuild)updateEditor(state,scope);
    scope.refresh();
-   updateLog(state,queue);
+   // The server revision covers the schedule, not queue progress. Preserve
+   // keyboard focus and expanded rows on unchanged four-second polls.
+   if(rebuild||previous.busy!==queue.busy||previous.waiting_id!==queue.waiting_id||
+    previous.retry_after!==queue.retry_after||JSON.stringify(previous.history)!==JSON.stringify(queue.history))updateLog(state,queue);
    status.textContent='';
   }catch(e){
    if(!valid())return;
@@ -943,14 +964,17 @@ const fleetPanel=(()=>{
   settingsEditors.delete('fleet');
  }
  const alive=state=>current===state&&state.root.isConnected&&state.account===session&&session.authenticated&&data&&networkIdentity(data)===state.network&&data.list_realm===state.realm;
+ function markTab(state){
+  for(const b of $$('[data-fleet-tab]',state.root))b.setAttribute('aria-pressed',String(b.dataset.fleetTab===state.tab));
+ }
  function draw(state){
-  const {body,root,s,tab}=state;
+  const {body,s,tab}=state;
   const expandedMenus=new Set($$('.fleet-quick[open]',body).map(menu=>menu.dataset.router));
   leaveExtra(state);
   leaveControl(state);
   leaveUpdates(state);
   settingsEditors.delete('fleet');
-  for(const b of $$('[data-fleet-tab]',root))b.setAttribute('aria-pressed',String(b.dataset.fleetTab===tab));
+  markTab(state);
   if(!s)return;
   if(tab==='access')access(state);
   else if(tab==='updates')updates(state);
@@ -974,7 +998,7 @@ const fleetPanel=(()=>{
   leaveControl(state);
   leaveUpdates(state);
   state.pending?.abort();
-  state.pending=null;state.busy=false;state.button.disabled=false;
+  state.pending=null;state.summaryPending=false;state.busy=false;state.button.disabled=false;
   state.status.textContent='';
  }
  async function read(state,id='',navigate=false){
@@ -984,7 +1008,7 @@ const fleetPanel=(()=>{
   const valid=()=>alive(state)&&state.pending===request;
   const previous=state.s,source=id&&previous?peerList(previous).find(p=>p.id===id):null;
   if(id&&!canRead(source)){state.selected='';draw(state);return}
-  state.pending=request;state.busy=true;button.disabled=true;
+  state.pending=request;state.summaryPending=!id;state.busy=true;button.disabled=true;
   const timer=setTimeout(()=>request.abort(),40000);
   const loading=t('Получаю данные…','Loading…');
   status.textContent=loading;
@@ -1018,7 +1042,7 @@ const fleetPanel=(()=>{
    settingsEditors.delete('fleet');
   }finally{
    clearTimeout(timer);
-   if(valid()){button.disabled=false;state.pending=null;state.busy=false;state.last=Date.now()}
+   if(valid()){button.disabled=false;state.pending=null;state.summaryPending=false;state.busy=false;state.last=Date.now()}
   }
  }
  function bind(){
@@ -1044,6 +1068,15 @@ const fleetPanel=(()=>{
    const tab=b.dataset.fleetTab;
    if(tab||b.hasAttribute('data-fleet-back')){
     if(tab===state.tab&&!state.selected&&!state.busy||!discard())return;
+    // A summary polls the entire fleet. It belongs to the session and
+    // network, not the originating tab. Mount editors only after it arrives.
+    if(tab&&state.summaryPending){
+     if(tab===state.tab)return;
+     state.tab=tab;
+     if(state.s&&['routers','performance'].includes(tab))draw(state);
+     else{markTab(state);state.body.replaceChildren()}
+     return;
+    }
     if(state.s)cancel(state);
     const previous=state.selected;
     state.tab=tab||state.tab;state.selected='';

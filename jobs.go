@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +13,8 @@ import (
 var jobIDRE = regexp.MustCompile(`^[0-9a-f]{24}$`)
 
 type Jobs struct {
+	rowsMu             sync.Mutex
+	rows               map[string]cachedJobRow
 	state              string
 	dir                string
 	lock               sync.Mutex
@@ -78,6 +81,57 @@ func (j *Jobs) list() []M {
 		items = []M{}
 	}
 	return items
+}
+
+// Dashboard buttons need neither the command output nor the full job result.
+// Only retain terminal summaries. Job files can also be replaced by a detached
+// worker, so compare the actual file identity on every read.
+type jobRow struct {
+	ID      string  `json:"id"`
+	Label   string  `json:"label"`
+	State   string  `json:"state"`
+	Started float64 `json:"started_at"`
+}
+
+type cachedJobRow struct {
+	info os.FileInfo
+	row  jobRow
+}
+
+func (j *Jobs) dashboardRows() []jobRow {
+	j.rowsMu.Lock()
+	cached := j.rows
+	j.rowsMu.Unlock()
+	paths := j.files()
+	next := make(map[string]cachedJobRow, min(100, len(paths)))
+	rows := make([]jobRow, 0, len(paths))
+	for _, name := range paths {
+		info, err := os.Stat(name)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		entry, ok := cached[name]
+		if !ok || !os.SameFile(info, entry.info) || entry.info.Size() != info.Size() || !entry.info.ModTime().Equal(info.ModTime()) {
+			raw, err := os.ReadFile(name)
+			var row jobRow
+			if err != nil || json.Unmarshal(raw, &row) != nil || row.ID == "" {
+				continue
+			}
+			entry = cachedJobRow{info, row}
+		}
+		switch entry.row.State {
+		case "done", "error", "interrupted":
+			if len(next) < 100 {
+				next[name] = entry
+			}
+		}
+		rows = append(rows, entry.row)
+	}
+	j.rowsMu.Lock()
+	j.rows = next
+	j.rowsMu.Unlock()
+	sort.SliceStable(rows, func(a, b int) bool { return rows[a].Started > rows[b].Started })
+	return rows[:min(5, len(rows))]
 }
 
 func (j *Jobs) prune() {

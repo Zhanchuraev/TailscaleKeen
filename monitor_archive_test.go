@@ -166,6 +166,56 @@ func TestMonitorArchiveHourBoundaryAndTarget(t *testing.T) {
 	}
 }
 
+func TestMonitorArchiveSkipOnlyUnchanged(t *testing.T) {
+	s, h, now := monitorArchiveFixture(t)
+	first := now.Add(-time.Minute)
+	h.add(first, monitorPoint{up: true}, monitorCounters{})
+	s.persistMonitor(h, false)
+	slot := archiveSlot(s.monitorArchiveDir(h.realm), first.Unix()/3600)
+	original, err := os.Stat(slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.persistMonitor(h, true)
+	h.add(now, monitorPoint{up: true}, monitorCounters{})
+	s.persistMonitor(h, false)
+	after, err := os.Stat(slot)
+	if err != nil || !os.SameFile(original, after) || h.archive.fault || h.archive.saved != now.Unix() {
+		t.Fatal("rewrote unchanged previous hour or failed to start next", err, h.archive)
+	}
+	slot = archiveSlot(s.monitorArchiveDir(h.realm), now.Unix()/3600)
+	h.setTarget("another")
+	s.persistMonitor(h, true)
+	raw, err := os.ReadFile(slot)
+	var block archiveBlock
+	if err != nil || json.Unmarshal(raw, &block) != nil || block.Targets != h.targetRevision() {
+		t.Fatal("target revision did not reach disk", err)
+	}
+	if err = os.WriteFile(slot, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.persistMonitor(h, true)
+	if !sameCheckpoint(slot, block) {
+		t.Fatal("failed to restore a damaged checkpoint")
+	}
+	h.add(now.Add(14*time.Minute), monitorPoint{}, monitorCounters{})
+	s.persistMonitor(h, false)
+	if h.archive.saved != now.Unix() {
+		t.Fatal("premature save")
+	}
+	h.add(now.Add(15*time.Minute), monitorPoint{}, monitorCounters{})
+	s.persistMonitor(h, false)
+	if h.archive.saved != h.last.Unix() || h.archive.fault {
+		t.Fatal("missed interval", h.archive)
+	}
+	var fresh monitorHistory
+	fresh.realm = h.realm
+	s.openMonitorArchive(&fresh, h.last)
+	if fresh.archive.restored != 4 || fresh.last.Unix() != h.last.Unix() {
+		t.Fatal(fresh.archive)
+	}
+}
+
 func TestMonitorArchiveCorruptionAndIsolation(t *testing.T) {
 	s, h, now := monitorArchiveFixture(t)
 	h.add(now, monitorPoint{up: true}, monitorCounters{})

@@ -6,6 +6,12 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## Panel performance
+
+Starting in 1.51.0, editors, files and logs request the general dashboard every 15 seconds after the first poll on a stable connection. System monitor and Clients retain their 5-second interval. Hidden tabs pause dashboard polling and catch up on return if the last response is at least 5 seconds old. Server checks and VPN availability are independent of this timer.
+
+Release builds include precompressed UI files for browsers that support gzip. History storage grows on demand. The optional archive keeps its existing format and skips identical checkpoints. Selecting one router in the journal narrows subsequent journal requests to that router.
+
 ## Quick navigation
 
 Select a sidebar group heading to collapse it. The browser remembers the setting. Use the magnifier or **Ctrl+K** (**⌘K** on Mac) outside text fields to find a setting. Try “speed test” or “archive”. Search runs locally and can retry the other Russian or English keyboard layout when there are no matches.

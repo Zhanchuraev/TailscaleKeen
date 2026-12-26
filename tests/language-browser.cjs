@@ -843,3 +843,43 @@ for(const lang of ['ru','en'])test('damaged backup cannot hide valid items and a
  await table.locator('[data-backup-page="1"]').click();
  await table.getByText('First').waitFor();
 });
+
+test('editors reduce dashboard reads while live pages, hidden tabs and resume keep their cadence', async t=>{
+    const p=await fixture(t,true);
+    const reads=[];
+    p.on('request',req=>{if(req.url().endsWith('/api/dashboard'))reads.push(req.headers()['x-panel-jobs'])});
+    await p.clock.install();
+    await p.goto(origin+'/?lang=en#system');
+    await p.locator('#panel-port-form').waitFor();
+    await p.clock.pauseAt(new Date(await p.evaluate(()=>Date.now()+500)));
+    async function next(){
+        const response=p.waitForResponse('**/api/dashboard');
+        await p.clock.fastForward(5000);
+        await response;
+        for(let i=0;i<80&&await p.evaluate(()=>!!refreshBusy);i++)await new Promise(resolve=>setImmediate(resolve));
+        assert.ok(await p.evaluate(()=>!refreshBusy));
+    }
+    await next();
+    await p.clock.fastForward(5000);
+    await p.clock.fastForward(5000);
+    assert.deepEqual(reads,['summary','summary']);
+    await next();
+    assert.equal(reads.length,3);
+    await p.evaluate(()=>location.hash='overview');
+    await p.locator('#overview-state').waitFor();
+    await next();await next();
+    assert.equal(reads.length,5);
+    await p.evaluate(()=>{
+        Object.defineProperty(document,'hidden',{value:true,configurable:true});
+        document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await p.clock.fastForward(21000);
+    assert.equal(reads.length,5);
+    const resumed=p.waitForResponse('**/api/dashboard');
+    await p.evaluate(()=>{
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await resumed;
+    assert.equal(reads.length,6);
+});

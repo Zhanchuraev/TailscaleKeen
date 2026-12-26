@@ -148,7 +148,25 @@ func build() error {
 		if e = os.MkdirAll(filepath.Dir(dest), 0755); e != nil {
 			return e
 		}
-		return os.WriteFile(dest, b, 0644)
+		if err := os.WriteFile(dest, b, 0644); err != nil {
+			return err
+		}
+		// Store a second, immutable representation only in the temporary
+		// build tree. No compression work or disk cache on the router.
+		if need[name] && strings.HasPrefix(name, "web/") && len(b) >= 512 {
+			var encoded bytes.Buffer
+			zw := gzip.NewWriter(&encoded)
+			if _, err := zw.Write(b); err != nil {
+				return err
+			}
+			if err := zw.Close(); err != nil {
+				return err
+			}
+			if encoded.Len() < len(b) {
+				return os.WriteFile(dest+".gz", encoded.Bytes(), 0644)
+			}
+		}
+		return nil
 	}
 	if e = filepath.WalkDir(".", copyPaths); e != nil {
 		return e

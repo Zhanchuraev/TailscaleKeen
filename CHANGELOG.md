@@ -1,5 +1,25 @@
 # Изменения
 
+## 1.51.0
+
+**Русский**
+
+- Панель отправляет заранее сжатые файлы интерфейса браузерам с поддержкой gzip. Сжатие выполняется при сборке. Содержимое API и пользовательских файлов не меняется.
+- В редакторах, файлах и журналах общая сводка обновляется реже при стабильном соединении. В системном мониторе интервал сохранился. Для последних операций панель запрашивает только краткие строки, подробности доступны по нажатию.
+- Переключение одного правила публикации сохраняет обе таблицы и фокус. Длинные списки адресов открываются по запросу. Поиск по карте маршрутов повторно использует индекс до обновления данных.
+- «Мои роутеры» использует один общий запрос при переключении вкладок во время опроса. Журнал с выбранным роутером при обновлении читает только его события. Неизменившаяся очередь обновлений сохраняет фокус.
+- Память истории растёт по мере поступления замеров. Ускорен поиск по временному диапазону и графикам. Повторная запись идентичного блока архива на USB пропускается после проверки файла.
+- Клиент Tailscale, права, маршруты, форматы существующих настроек и архивов сохранены.
+
+**English**
+
+- Release builds include precompressed static assets for gzip clients. API replies and shared files are not compressed by this change.
+- Stable editors, logs and files poll the dashboard less frequently. System monitor keeps its interval. Recent operations use short summaries with details on demand.
+- Toggling a publishing rule preserves both tables and keyboard focus. Large address lists render on expansion. Route search reuses an index until data changes.
+- My routers shares in-flight summary reads across tabs, limits journal refreshes to the selected router, and keeps focus when the update queue has not changed.
+- History storage grows on demand. Time range and chart lookups use ordered samples. The optional USB archive skips verified identical checkpoints.
+- Existing permissions, routes, client version, configuration and archive formats are preserved.
+
 ## 1.50.0
 
 **Русский**

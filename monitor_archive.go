@@ -78,7 +78,9 @@ func packPoint(p monitorPoint) archivePoint {
 	return a
 }
 func (a archivePoint) unpack(same bool) monitorPoint {
-	p := monitorPoint{at: a.At, seconds: a.Seconds, latency: -1, invalid: a.Invalid, up: a.Up, online: int(a.Online), total: int(a.Total), routes: int(a.Routes), delta: a.Delta, resources: &a.Resources}
+	// A pointer into a keeps the entire decoded record alive for seven days.
+	resources := a.Resources
+	p := monitorPoint{at: a.At, seconds: a.Seconds, latency: -1, invalid: a.Invalid, up: a.Up, online: int(a.Online), total: int(a.Total), routes: int(a.Routes), delta: a.Delta, resources: &resources}
 	if same {
 		p.attempted, p.latency, p.peerSamples = a.Attempted, a.Latency, a.Peers
 	}
@@ -126,6 +128,8 @@ func (s *Service) openMonitorArchive(h *monitorHistory, now time.Time) {
 	dir := s.monitorArchiveDir(h.realm)
 	targets := h.targetRevision()
 	hour := now.Unix() / 3600
+	size := binary.Size(archivePoint{})
+	var records [90]archivePoint
 	for slot := hour - archiveHours + 1; slot <= hour; slot++ {
 		raw, e := readInitFile(archiveSlot(dir, slot), 32<<10)
 		if os.IsNotExist(e) {
@@ -139,13 +143,12 @@ func (s *Service) openMonitorArchive(h *monitorHistory, now time.Time) {
 		if b.Hour != slot || b.Realm != h.realm || b.Revision != a.Revision {
 			continue
 		}
-		size := binary.Size(archivePoint{})
-		if len(b.Data) == 0 || len(b.Data)%size != 0 || len(b.Data) > size*90 {
+		if len(b.Data) == 0 || len(b.Data)%size != 0 || len(b.Data) > size*len(records) {
 			h.archive.skipped++
 			continue
 		}
-		rows := make([]archivePoint, len(b.Data)/size)
-		if binary.Read(bytes.NewReader(b.Data), binary.LittleEndian, rows) != nil {
+		rows := records[:len(b.Data)/size]
+		if _, err := binary.Decode(b.Data, binary.LittleEndian, rows); err != nil {
 			h.archive.skipped++
 			continue
 		}
@@ -164,15 +167,7 @@ func (s *Service) openMonitorArchive(h *monitorHistory, now time.Time) {
 			if p.At > now.Unix() || p.At <= now.Unix()-7*86400 {
 				continue
 			}
-			if len(h.points) == 0 {
-				h.points = make([]monitorPoint, 0, monitorCapacity)
-			}
-			if len(h.points) < monitorCapacity {
-				h.points = append(h.points, p.unpack(b.Targets == targets))
-			} else {
-				h.points[h.next] = p.unpack(b.Targets == targets)
-			}
-			h.next = (h.next + 1) % monitorCapacity
+			h.appendPoint(p.unpack(b.Targets == targets))
 			h.archive.saved = p.At
 		}
 	}
@@ -191,6 +186,21 @@ func (s *Service) flushMonitorArchive() {
 	m.historyMu.Lock()
 	defer m.historyMu.Unlock()
 	s.persistMonitor(&m.history, true)
+}
+
+// A clean shutdown or a boundary between hours can revisit a checkpoint
+// already on USB. Only skip the atomic write for a complete, identical,
+// private file. A changed target, stale slot or damaged file must be replaced.
+func sameCheckpoint(path string, b archiveBlock) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return false
+	}
+	raw, err := readInitFile(path, 32<<10)
+	var prev archiveBlock
+	return err == nil && catalogDecode(bytes.NewReader(raw), 32<<10, &prev) &&
+		prev.Version == b.Version && prev.Hour == b.Hour && prev.Realm == b.Realm &&
+		prev.Revision == b.Revision && prev.Targets == b.Targets && prev.Digest == b.Digest && bytes.Equal(prev.Data, b.Data)
 }
 
 // Called under historyMu. Recheck the generation on disk before writing.
@@ -214,25 +224,37 @@ func (s *Service) persistMonitor(h *monitorHistory, force bool) {
 	if a.saved > 0 && a.saved/3600 == from-1 {
 		from--
 	}
+	targets := h.targetRevision()
+	var records [90]archivePoint
 	for hour := from; hour <= last/3600; hour++ {
-		var buf bytes.Buffer
+		entries := records[:0]
 		for i := min(len(h.points), 180); i >= 1; i-- {
 			p := h.points[(h.next+monitorCapacity-i)%monitorCapacity]
 			if p.at/3600 != hour {
 				continue
 			}
 			entry := packPoint(p)
-			if !entry.valid() || binary.Write(&buf, binary.LittleEndian, entry) != nil {
+			if !entry.valid() || len(entries) == cap(entries) {
 				a.fault = true
 				return
 			}
+			entries = append(entries, entry)
 		}
-		if buf.Len() == 0 {
+		if len(entries) == 0 {
 			continue
 		}
-		b := archiveBlock{Version: 1, Hour: hour, Revision: a.Revision, Realm: h.realm, Targets: h.targetRevision(), Data: buf.Bytes()}
+		data, err := binary.Append(nil, binary.LittleEndian, entries)
+		if err != nil {
+			a.fault = true
+			return
+		}
+		b := archiveBlock{Version: 1, Hour: hour, Revision: a.Revision, Realm: h.realm, Targets: targets, Data: data}
 		b.Digest = b.digest()
-		if buf.Len() > 90*binary.Size(archivePoint{}) || writeJSON(archiveSlot(dir, hour), b) != nil {
+		path := archiveSlot(dir, hour)
+		if hour == a.saved/3600 && entries[len(entries)-1].At == a.saved && sameCheckpoint(path, b) {
+			continue
+		}
+		if writeJSON(path, b) != nil {
 			a.fault = true
 			return
 		}

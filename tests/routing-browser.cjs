@@ -77,6 +77,26 @@ for(const [width,lang] of [[1440,'ru'],[375,'en'],[320,'ru']]){
   assert.deepEqual(state.plans,[{action:'routing',params:{mode:'via',site:'7',host:'192.168.10.25',local:'192.168.10.0/24',remote:'',ha:'',revision:'a'.repeat(64)}}]);
  });
 }
+test('filter reuses the map and refreshes its search text after reload',async t=>{
+ const {page,state}=await fixture(t,860,'en');
+ const query=page.locator('#routing-filter');
+ await query.fill('NORTH');
+ assert.equal(await page.locator('[data-prefix]:visible').count(),1);
+ await query.fill('west');
+ assert.ok(await page.isVisible('#routing-empty'));
+ const html=(await page.locator('#routing').innerHTML()).replace('Branch North','Branch West');
+ await page.route('**/api/routing?*',r=>r.fulfill({json:{epoch:state.epoch,html}}));
+ await page.click('#routing-reload');
+ await page.getByText('Branch West',{exact:true}).first().waitFor();
+ assert.equal(await query.inputValue(),'west');
+ assert.ok(await page.isHidden('#routing-empty'));
+ assert.equal(await page.locator('[data-prefix]:visible').count(),1);
+ await query.fill('north');
+ assert.ok(await page.isVisible('#routing-empty'));
+ await query.fill('');
+ assert.equal(await page.locator('[data-prefix]:visible').count(),3);
+ assert.equal(state.plans.length,0);
+});
 test('duplicate needs explicit same-site confirmation and another preview',async t=>{
  const {page,state}=await fixture(t,860,'ru');
  await fillVia(page);state.kind='conflict';await submit(page,'via');

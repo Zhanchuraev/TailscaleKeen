@@ -27,6 +27,7 @@ import (
 var webFS embed.FS
 
 type asset struct {
+	gzip  *asset
 	file  string
 	ctype string
 	etag  string
@@ -124,15 +125,31 @@ func NewApp(state string, svc *Service) (*App, error) {
 	for k, v := range staticFiles {
 		paths[k] = v
 	}
+	buf := make([]byte, 16*1024)
 	for name, ctype := range paths {
-		b, err := webFS.ReadFile("web/" + name)
+		as, err := indexAsset("web/"+name, ctype, buf)
 		if err != nil {
 			return nil, err
 		}
-		sum := sha256.Sum256(b)
-		a.assets[name] = &asset{file: "web/" + name, ctype: ctype, etag: `"` + hex.EncodeToString(sum[:]) + `"`, size: int64(len(b))}
+		// A regular go build and older releases only embed the originals.
+		as.gzip, _ = indexAsset(as.file+".gz", ctype, buf)
+		a.assets[name] = as
 	}
 	return a, nil
+}
+
+func indexAsset(file, ctype string, buf []byte) (*asset, error) {
+	f, err := webFS.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	hash := sha256.New()
+	n, err := io.CopyBuffer(hash, f, buf)
+	if err != nil {
+		return nil, err
+	}
+	return &asset{file: file, ctype: ctype, etag: `"` + hex.EncodeToString(hash.Sum(nil)) + `"`, size: n}, nil
 }
 
 // ---- сессии ----
@@ -319,13 +336,15 @@ func (a *App) changeAccount(ip string, fields M) (string, *Session, error) {
 // ---- HTTP ----
 
 type reply struct {
-	status   int
-	body     []byte
-	ctype    string
-	cookie   string
-	download string
-	etag     string
-	asset    *asset
+	encoded      bool
+	varyEncoding bool
+	status       int
+	body         []byte
+	ctype        string
+	cookie       string
+	download     string
+	etag         string
+	asset        *asset
 }
 
 func jsonReply(status int, v any) reply {
@@ -344,6 +363,12 @@ const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 's
 func (a *App) write(w http.ResponseWriter, r *http.Request, rp reply) {
 	h := w.Header()
 	size := int64(len(rp.body))
+	if rp.varyEncoding {
+		h.Add("Vary", "Accept-Encoding")
+	}
+	if rp.encoded {
+		h.Set("Content-Encoding", "gzip")
+	}
 	if rp.asset != nil && rp.status == 200 {
 		size = rp.asset.size
 	}
@@ -472,25 +497,59 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func acceptsGzip(headers []string) bool {
+	wildcard := false
+	for _, header := range headers {
+		for item := range strings.SplitSeq(header, ",") {
+			name, weight, weighted := strings.Cut(item, ";")
+			name = strings.TrimSpace(name)
+			if name != "*" && !strings.EqualFold(name, "gzip") {
+				continue
+			}
+			allowed := true
+			if weighted {
+				key, value, ok := strings.Cut(weight, "=")
+				q, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+				allowed = ok && strings.EqualFold(strings.TrimSpace(key), "q") && err == nil && q > 0 && q <= 1
+			}
+			if name != "*" {
+				return allowed
+			}
+			wildcard = allowed
+		}
+	}
+	return wildcard
+}
+
 func (a *App) staticReply(r *http.Request, name string) reply {
 	as := a.assets[name]
 	if as == nil {
 		return jsonReply(404, M{"error": "Файл не найден"})
 	}
+	out := reply{status: 200, ctype: as.ctype, varyEncoding: as.gzip != nil}
+	if as.gzip != nil && acceptsGzip(r.Header.Values("Accept-Encoding")) {
+		as = as.gzip
+		out.encoded = true
+	}
+	out.asset = as
+	if name == "index.html" {
+		return out
+	}
+	out.etag = as.etag
 	for _, t := range strings.Split(r.Header.Get("If-None-Match"), ",") {
 		if strings.TrimSpace(t) == as.etag {
-			return reply{status: 304, etag: as.etag}
+			out.status = 304
+			return out
 		}
 	}
-	return reply{status: 200, ctype: as.ctype, etag: as.etag, asset: as}
+	return out
 }
 
 func (a *App) doGet(r *http.Request) reply {
 	path := r.URL.Path
 	query := r.URL.Query()
 	if path == "/" || path == "/login" {
-		as := a.assets["index.html"]
-		return reply{status: 200, ctype: as.ctype, asset: as}
+		return a.staticReply(r, "index.html")
 	}
 	if strings.HasPrefix(path, "/static/") {
 		name := strings.TrimPrefix(path, "/static/")
@@ -553,7 +612,7 @@ func (a *App) doGet(r *http.Request) reply {
 	case path == "/api/profiles":
 		data, err = svc.readOperation("profiles", nil)
 	case path == "/api/dashboard":
-		data, err = svc.dashboard()
+		data, err = svc.dashboardView(r.Header.Get("X-Panel-Jobs") == "summary")
 	case path == "/api/policy-hook":
 		data = svc.hooks.inspect().public()
 	case path == "/api/awg":

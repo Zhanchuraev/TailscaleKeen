@@ -20,11 +20,24 @@ const routeMap=(()=>{
    reload.disabled=false;
    root.removeAttribute('aria-busy');
   }
-  function filter(){
-   const query=$('#routing-filter',root)?.value.trim().toLowerCase();
-   const rows=$$('[data-prefix]',root);
-   for(const row of rows)row.hidden=!!query&&!row.textContent.toLowerCase().includes(query);
-   $('#routing-empty',root).hidden=rows.some(row=>!row.hidden);
+  function bindFilter(search){
+   if(!search)return;
+   const empty=$('#routing-empty',root);
+   let index;
+   search.oninput=()=>{
+    const query=search.value.trim().toLowerCase();
+    // The map stays immutable until load() replaces it. Only index it
+    // on first search, then avoid reading and rewriting each DOM subtree.
+    index??=$$('[data-prefix]',root).map(row=>[row,row.textContent.toLowerCase()]);
+    let found=false;
+    for(const [row,text] of index){
+     const hidden=!!query&&!text.includes(query);
+     if(row.hidden!==hidden)row.hidden=hidden;
+     if(!hidden)found=true;
+    }
+    if(empty.hidden!==found)empty.hidden=found;
+   };
+   if(search.value)search.oninput();
   }
   function bindReview(form,preview){
    const review=$('#routing-review',form);
@@ -62,7 +75,7 @@ const routeMap=(()=>{
     const search=$('#routing-filter',root);
     if(search)search.value=filterValue;
     decorateFields(root);
-    filter();
+    bindFilter(search);
     if(form){
      const active=$('#'+form.id,root);
      bindReview(active,preview);
@@ -82,7 +95,7 @@ const routeMap=(()=>{
   reload.onclick=()=>load();
   root.onsubmit=e=>{e.preventDefault();void load(e.target);};
   root.oninput=e=>{
-   if(e.target.id==='routing-filter'){filter();return;}
+   if(e.target.id==='routing-filter')return;
    invalidate();
    if(e.target.name!=='ha')$('#routing-ha',root)?.remove();
   };

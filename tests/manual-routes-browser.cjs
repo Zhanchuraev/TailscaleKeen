@@ -322,6 +322,16 @@ test('named lists isolate devices, allow sharing and preserve LAN',async t=>{
  assert.deepEqual(params.grants[b],['192.168.7.0/24']);
 });
 
+test('a cached list still rejects enabling an IPv6-only rule without changing the draft',async t=>{
+ const item={kind:'list',enabled:false,policy:'system',name:'IPv6',entries:['2001:4860:4805::/48']};
+ const {page,state}=await fixture(t,{...catalog,overrides:{catalog:[item]}});
+ const box=page.locator('[data-enable="0"]');
+ await box.click();
+ assert.equal(await box.isChecked(),false);
+ assert.match(await page.innerText('#public-error'),/IPv6/);
+ assert.ok(await page.isDisabled(submit));
+ assert.equal(state.plans.length,0);
+});
 test('257 named lists warn about legacy clients and keep choices between pages',async t=>{
  const key=i=>i.toString(16).padStart(32,'0');
  const items=Array.from({length:257},(_,i)=>({kind:'list',enabled:true,policy:'system',name:'List '+i,entries:['video.example']}));
@@ -331,8 +341,21 @@ test('257 named lists warn about legacy clients and keep choices between pages',
  const warning=page.locator('#pub-share-size');
  await warning.waitFor();
  assert.match(await warning.innerText(),/257 \/ 2048.*1\.36\.2/);
- await page.uncheck('[data-enable="0"]');
+ const toggle=page.locator('[data-enable="0"]');
+ const label=page.locator('[data-edit="0"] + small');
+ const before=await label.innerText();
+ const other=await page.locator('[data-edit="256"]').elementHandle();
+ await toggle.focus();
+ await page.keyboard.press('Space');
+ assert.equal(await other.evaluate(el=>el.isConnected),true);
+ assert.equal(await label.innerText(),'Rule off');
+ assert.equal(await page.locator('[data-enable="0"]:focus').count(),1);
  assert.doesNotMatch(await warning.innerText(),/1\.36\.2/);
+ await page.keyboard.press('Space');
+ assert.equal(await label.innerText(),before);
+ assert.ok(await page.isDisabled(submit));
+ assert.match(await warning.innerText(),/257 \/ 2048.*1\.36\.2/);
+ await page.keyboard.press('Space');
  await page.click('#pub-receive');
  await page.click('#pub-assign');
  await page.selectOption(dlg+' [name=scope]','all');
@@ -344,6 +367,10 @@ test('257 named lists warn about legacy clients and keep choices between pages',
  await box.locator('[name=allRoutes]').uncheck();
  await box.locator('[data-choices] input[type=checkbox]').first().check();
  assert.equal(await box.locator('[data-choices] input[type=checkbox]').count(),50);
+ assert.equal(await box.locator('.pub-addresses:not(:empty)').count(),0);
+ await box.locator('summary').first().click();
+ await box.locator('.pub-addresses:not(:empty)').waitFor();
+ assert.match(await box.locator('.pub-addresses').first().innerText(),/video\.example[\s\S]*8\.8\.0\.0\/16/);
  await box.locator('[data-next]').click();
  await box.locator('input[type=search]').fill('List 256');
  await box.locator('[data-choices] input[type=checkbox]').check();

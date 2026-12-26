@@ -25,7 +25,7 @@ const panelTraffic = (() => {
   selected=null;
   rates=[];
  }
- function sample(dashboard){
+ function sample(dashboard,paint=true){
   const ts=dashboard?.tailscale, metrics=dashboard?.metrics;
   const rx=metrics?.rx_bytes,tx=metrics?.tx_bytes;
   if(ts?.backend_state!=='Running'||![rx,tx].every(n=>Number.isSafeInteger(n)&&n>=0)){
@@ -50,7 +50,7 @@ const panelTraffic = (() => {
    previous={at:now,rx,tx,node,tun,uptime};
   }
   // Focused dashboard controls may suppress a full panel render.
-  const chart=document.getElementById('traffic-chart');
+  const chart=paint&&document.getElementById('traffic-chart');
   if(chart){
    const focused=chart.querySelector('svg:focus');
    chart.innerHTML=content();
@@ -144,7 +144,7 @@ const panelTraffic = (() => {
  return {sample,reset,view};
 })();
 
-function sampleTraffic(dashboard){panelTraffic.sample(dashboard)}
+function sampleTraffic(dashboard,paint){panelTraffic.sample(dashboard,paint)}
 function trafficView(){return panelTraffic.view()}
 function resetTraffic(){
  panelTraffic.reset();
