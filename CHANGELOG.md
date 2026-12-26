@@ -1,5 +1,15 @@
 # Изменения
 
+## 1.49.1
+
+**Русский**
+
+- Исправлена ошибка 502 в разделе «Мои роутеры → Управление» после первого замера ресурсов на удалённом роутере. Обновите принимающую панель до 1.49.1. Формат ответа управления снова совместим с предыдущими версиями. Графики ресурсов и права доступа сохранены.
+
+**English**
+
+- Fixed a 502 when opening remote administration after the first resource sample. Update the remote panel to 1.49.1. Control replies retain their original format while performance graphs and access permissions remain available.
+
 ## 1.49.0
 
 **Русский**

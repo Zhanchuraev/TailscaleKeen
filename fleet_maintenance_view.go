@@ -110,7 +110,13 @@ func (s *Service) fleetMonitoring(realm string) (M, []M, []M) {
 	b := monitorBucket{stamp: last.at}
 	b.include(last)
 	alerts, events := h.events.lists(time.Now())
-	return b.point(), fleetTrimNotices(alerts), fleetTrimNotices(events)
+	// Control has a closed schema shared with older panels. Only the history
+	// endpoint and the negotiated fleet summary carry performance samples.
+	point, legacy := b.point(), M{}
+	for _, key := range []string{"at", "online", "total", "latency", "loss", "rx", "tx"} {
+		legacy[key] = point[key]
+	}
+	return legacy, fleetTrimNotices(alerts), fleetTrimNotices(events)
 }
 
 // This workflow restores only reversible boolean preferences. It never

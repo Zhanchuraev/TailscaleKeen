@@ -37,7 +37,7 @@ func TestFleetMaintenanceMonitoringScopeAndWire(t *testing.T) {
 	h := s.bindMonitor(realm)
 	at := time.Now()
 	h.add(at.Add(-time.Minute), monitorPoint{}, monitorCounters{})
-	h.add(at, monitorPoint{online: 2, total: 3, attempted: true, latency: 25}, monitorCounters{600, 180})
+	h.add(at, monitorPoint{online: 2, total: 3, attempted: true, latency: 25, resources: &performanceSample{CPU: 375, Temp: 620}}, monitorCounters{600, 180})
 	h.events.update(at.Unix(), "route", "192.0.2.0/24", "192.0.2.0/24", true, true)
 	h.events.update(at.Unix(), "peer", "node", "hskey-not-shared", true, true)
 	h.events.update(at.Unix(), "self", "", "https://hidden.domain/test", true, true)
@@ -46,6 +46,12 @@ func TestFleetMaintenanceMonitoringScopeAndWire(t *testing.T) {
 		t.Fatal(view)
 	}
 	latest := gm(view, "monitor")
+	if len(latest) != 7 || latest["resources"] != nil {
+		t.Fatal("extended local history in legacy control reply")
+	}
+	if perf := s.performanceReport(snap, at); perf == nil || perf.Slots[11].Metrics == nil || perf.Slots[11].Metrics.Temp != 620 {
+		t.Fatal("resource measurements missing from the negotiated report")
+	}
 	if latest["rx"] != float64(10) || latest["tx"] != float64(3) || latest["latency"] != float64(25) || latest["loss"] != float64(0) {
 		t.Fatal(latest)
 	}
@@ -57,6 +63,7 @@ func TestFleetMaintenanceMonitoringScopeAndWire(t *testing.T) {
 	}
 	for _, bad := range []func(M){
 		func(v M) { v["extra"] = true },
+		func(v M) { gm(v, "monitor")["resources"] = M{} },
 		func(v M) { v["logs"] = nil },
 		func(v M) { gl(v, "logs")[0].(M)["details"] = "extra" },
 		func(v M) { gl(v, "logs")[0].(M)["event"] = "unknown" },
