@@ -51,6 +51,7 @@ async function fixture(t,width,lang){
 for(const [width,lang] of [[320,'ru'],[390,'en'],[1440,'en']])test('Interactive network map '+width,async t=>{
  const {p,state}=await fixture(t,width,lang);
  assert.equal(state.calls.length,0);
+ assert.equal(await p.locator('#main.page-topology h1').innerText(),lang==='ru'?'Карта сети':'Network map');
  assert.equal(await p.locator('[data-topo-id]').count(),8);
  assert.equal(await p.locator('#topo img').count(),0);
  for(const type of ['derp','direct','relay','offline'])assert.ok(await p.locator('.topo-'+type).count());
