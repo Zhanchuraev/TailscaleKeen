@@ -43,6 +43,7 @@ func TestPathChoiceKernel(t *testing.T) {
 	}
 	run("ip route add " + dst + " dev zt0 table main")
 	run("ip route add " + dst + " dev opkgtun0 table 52")
+	run("ip -4 rule add pref 6 to 192.168.211.5 lookup 1515")
 	start := run("ip -4 rule show")
 	v := &choiceScan{eligible: map[string]string{}, realm: "fixture", tun: "opkgtun0"}
 	v.collect(run("ip -4 route show table 52"), run("ip -4 route show table main"), false)

@@ -158,7 +158,7 @@ func (cfg *choiceState) desired(scan *choiceScan) map[string]string {
 // priority, flush a table or adopt a rule found at first installation.
 func (s *Service) reconcileChoices(ctx context.Context, cfg *choiceState, scan *choiceScan) error {
 	run := s.pathChoice.runner()
-	live, err := choiceRead(ctx, run)
+	live, err := choiceRead(ctx, run, scan)
 	if err != nil {
 		return err
 	}
@@ -211,8 +211,8 @@ func (s *Service) reconcileChoices(ctx context.Context, cfg *choiceState, scan *
 			return err
 		}
 	}
-	actual, err := choiceRead(ctx, run)
-	if err != nil || actual.occupied(cfg.Owned) || !maps.Equal(actual.entries, wanted) {
+	actual, err := choiceRead(ctx, run, scan)
+	if err != nil || actual.occupied(cfg.Owned) || !maps.Equal(actual.entries, wanted) || !maps.Equal(wanted, cfg.desired(scan)) {
 		// If iproute2 displays a selector differently, immediately undo the exact
 		// additions made by this process, without trusting the ambiguous listing.
 		for _, key := range additions {
@@ -325,7 +325,7 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 		}
 		return M{"ok": true}, s.choiceRestore(cfg, v)
 	}
-	live, err := choiceRead(ctx, run)
+	live, err := choiceRead(ctx, run, v)
 	if err != nil {
 		return nil, err
 	}

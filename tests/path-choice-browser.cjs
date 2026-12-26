@@ -91,3 +91,14 @@ test('Rule priority in use disables editing',async t=>{
  assert.equal(await p.locator('[data-path-edit]').count(),0);
  assert.deepEqual(state.calls,['view']);
 });
+
+test('A destination already reserved by the router leaves unrelated peers editable',async t=>{
+ const {p,state}=await fixture(t,390,'en',{rows:[
+  {ts:'10.0.0.0/24',zt:'10.0.0.0/24',device:'zt0',reason:'path_reserved'},
+  {ts:'10.0.1.0/24',zt:'10.0.1.0/24',device:'zt0'}
+ ]});
+ assert.equal(await p.locator('[data-path-edit]').count(),1);
+ assert.match(await p.locator('[data-path-edit]').getAttribute('aria-label'),/10\.0\.1\.0/);
+ assert.match(await p.locator('#path-choices tbody').textContent(),/priority 6/);
+ assert.deepEqual(state.calls,['view']);
+});

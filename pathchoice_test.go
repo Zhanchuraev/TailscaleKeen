@@ -193,3 +193,28 @@ func TestPathChoiceLifecycle(t *testing.T) {
 		t.Fatal("inactive preference retained")
 	}
 }
+
+func TestPathChoiceReservedDestinations(t *testing.T) {
+	for _, tc := range []struct {
+		line              string
+		foreign, excluded bool
+	}{
+		{"from all to 192.168.201.8 lookup 1515", false, true},
+		{"from all to 192.168.0.0/16 lookup 1515", false, true},
+		{"from all to 192.168.201.0/24 lookup 123", false, true},
+		{"from all to 192.168.200.0/24 lookup 123", false, false},
+		{"from all to 192.168.202.2 lookup 1515", false, false},
+		{"from all to 0.0.0.0/0 lookup 1515", true, false},
+		{"from all lookup 1515", true, false},
+		{"not from all to 192.168.200.8 lookup 1515", true, false},
+		{"from all to bad lookup 1515", true, false},
+		{"from all to 192.168.200.8 blackhole", true, false},
+	} {
+		l := choiceRules("6: " + tc.line + "\n")
+		v := &choiceScan{eligible: map[string]string{choiceTestPrefix: "zt0"}, rows: []choiceRow{{TS: choiceTestPrefix, ZT: choiceTestPrefix, Device: "zt0"}}}
+		l.excludeReserved(v)
+		if l.occupied(nil) != tc.foreign || (len(v.eligible) == 0) != tc.excluded || (v.rows[0].Reason == "path_reserved") != tc.excluded || len(l.entries) != 0 {
+			t.Error(tc)
+		}
+	}
+}

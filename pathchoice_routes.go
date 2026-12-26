@@ -200,8 +200,9 @@ func choiceSelector(key, mode string) []string {
 }
 
 type choiceLive struct {
-	entries map[string]string
-	foreign bool
+	entries  map[string]string
+	foreign  bool
+	reserved []netip.Prefix
 }
 
 func choiceRules(text string) choiceLive {
@@ -210,6 +211,17 @@ func choiceRules(text string) choiceLive {
 		f := strings.Fields(line)
 		if len(f) == 0 || f[0] != choicePref+":" {
 			continue
+		}
+		// Keenetic can use the same priority for an unrelated destination.
+		// Only a positive, exact "from all to prefix lookup numeric-table"
+		// has an unambiguous scope. Never claim it in the ownership journal.
+		if len(f) == 7 && f[1] == "from" && f[2] == "all" && f[3] == "to" && f[5] == "lookup" {
+			p, ok := nativePrefix(f[4])
+			table, e := strconv.ParseUint(f[6], 10, 32)
+			if ok && p.Addr().Is4() && p.Bits() > 0 && e == nil && table > 0 {
+				current.reserved = append(current.reserved, p.Masked())
+				continue
+			}
 		}
 		// iproute2 and busybox can format the same selector in different orders.
 		if len(f) != 13 {
@@ -252,12 +264,31 @@ func (l choiceLive) occupied(owned map[string]string) bool {
 	return false
 }
 
-func choiceRead(ctx context.Context, run choiceCommand) (choiceLive, error) {
+func (l choiceLive) excludeReserved(scan *choiceScan) {
+	if scan == nil || len(l.reserved) == 0 {
+		return
+	}
+	conflict := routeOverlapCheck(l.reserved)
+	for i := range scan.rows {
+		row := &scan.rows[i]
+		if row.Reason != "" || scan.eligible[row.TS] == "" {
+			continue
+		}
+		if p, ok := nativePrefix(row.TS); ok && conflict(p) {
+			row.Reason = "path_reserved"
+			delete(scan.eligible, row.TS)
+		}
+	}
+}
+
+func choiceRead(ctx context.Context, run choiceCommand, scan *choiceScan) (choiceLive, error) {
 	rules, err := run(ctx, "ip", "-4", "rule", "show")
 	if err != nil || strings.TrimSpace(rules) == "" {
 		return choiceLive{}, E("path_read", 503)
 	}
-	return choiceRules(rules), nil
+	live := choiceRules(rules)
+	live.excludeReserved(scan)
+	return live, nil
 }
 
 func choiceWrite(ctx context.Context, run choiceCommand, action, key, mode string) error {

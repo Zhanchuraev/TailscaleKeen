@@ -45,7 +45,7 @@ func (s *Service) pollPathChoices(stopping bool) error {
 	snap, _ := s.choiceSnapshot()
 	v, _ := choiceRoutes(ctx, run, s.tun, snap)
 	if t := cfg.Trial; t != nil {
-		live, e := choiceRead(ctx, run)
+		live, e := choiceRead(ctx, run, v)
 		if e != nil || t.ID != p.trial || time.Since(p.started) >= choiceTimeout || v == nil || cfg.Realm != v.realm ||
 			live.occupied(cfg.Owned) || live.entries[t.Prefix] != cfg.desired(v)[t.Prefix] || !choiceVerify(ctx, run, v, t) {
 			return s.choiceRestore(cfg, v)

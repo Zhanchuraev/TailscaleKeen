@@ -6,6 +6,7 @@ const pathChoicePanel=(()=>{
  const reason=code=>({
   nested:t('Вложенные сети','Nested prefixes'),scope:t('Только просмотр','Read only'),ambiguous:t('Есть другие маршруты','Other routes present'),
   local:t('Пересечение с локальной сетью','Overlaps a local network'),device:t('Интерфейс изменился','Interface changed'),
+  path_reserved:t('В этой сети есть отдельное правило роутера с приоритетом 6.','An existing router rule at priority 6 uses this network.'),
   path_busy:t('Приоритет 6 занят другим правилом.','Another rule uses priority 6.'),
   path_limit:t('Достигнут предел проверки или числа правил.','Inspection or preference limit reached.'),
   path_offline:t('Подключите Tailscale и разрешите приём маршрутов.','Connect Tailscale and enable route acceptance.'),

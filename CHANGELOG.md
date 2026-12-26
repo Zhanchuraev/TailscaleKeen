@@ -1,5 +1,17 @@
 # Изменения
 
+## 2.0.1
+
+**Русский**
+
+- Исправлена проверка занятости приоритета в разделе «Приоритет сетей». Если роутер использует тот же приоритет для отдельного адреса или подсети, панель защищает это направление и разрешает проверять независимые подсети. Общие и неизвестные правила по-прежнему блокируют изменения. Правила роутера сохраняются.
+- Включает все возможности 2.0.0. Обновление не включает автоматизацию и не меняет политику Headscale.
+
+**English**
+
+- Fixed network priority detection on routers with a destination-specific rule at the same priority. Overlapping prefixes remain protected. Unrelated subnets are available for trials. Unknown and global rules still block changes. Existing router rules are preserved.
+- Includes all 2.0.0 features. Updating leaves automation off on first install and does not change Headscale policy.
+
 ## 2.0.0
 
 **Русский**
