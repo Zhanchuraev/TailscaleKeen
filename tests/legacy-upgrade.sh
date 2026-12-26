@@ -87,7 +87,14 @@ assert waiting["worker_pid"] == rec["worker_pid"]
 assert pathlib.Path("/tmp/old-stopped").exists()
 assert (state/"auth.json").read_bytes() == auth and json.loads((state/"notes.json").read_text()) == {"custom":"retain"}
 app = pathlib.Path("/opt/share/tailscale-panel")
-assert not list(app.rglob("*.py")) and not (state/"panel-update/candidate").exists()
+assert not list(app.rglob("*.py"))
+# The detached worker records "done" before it removes its staging files.
+# Observe cleanup separately so the next upgrade cannot race that removal.
+staged = [state/"panel-update"/name for name in ("candidate", "candidate-server")]
+deadline = time.monotonic() + 5
+while any(path.exists() for path in staged) and time.monotonic() < deadline:
+    time.sleep(0.05)
+assert not any(path.exists() for path in staged), "legacy staging files remain after upgrade"
 assert hashlib.sha256((app/"tailscalekeen-server").read_bytes()).digest() == hashlib.sha256((root/names[-1]).read_bytes()).digest()
 with urllib.request.urlopen("http://127.0.0.1:8163/api/session", timeout=2) as response:
     session = json.load(response)
