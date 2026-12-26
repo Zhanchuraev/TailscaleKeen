@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -20,26 +21,27 @@ const (
 )
 
 type fleetReport struct {
-	Alerts          int              `json:"alerts,omitempty"`
-	ClientVersion   string           `json:"client_version"`
-	Uptime          int64            `json:"uptime"`
-	Load1           *float64         `json:"load1"`
-	MemoryTotal     int64            `json:"memory_total"`
-	MemoryAvailable int64            `json:"memory_available"`
-	Thermal         *thermalSample   `json:"thermal,omitempty"`
-	Recovery        *recoverySummary `json:"recovery,omitempty"`
-	AcceptDNS       bool             `json:"accept_dns"`
-	AcceptRoutes    bool             `json:"accept_routes"`
-	ExitAdvertised  bool             `json:"exit_advertised"`
-	ExitSelected    bool             `json:"exit_selected"`
-	AllowLAN        bool             `json:"allow_lan"`
-	ShieldsUp       bool             `json:"shields_up"`
-	NoSNAT          bool             `json:"no_snat"`
-	Routes          []string         `json:"routes"`
-	RouteCount      int              `json:"route_count"`
-	Clients         []fleetClient    `json:"clients,omitempty"`
-	ClientCount     int              `json:"client_count"`
-	ClientsError    bool             `json:"clients_error"`
+	Performance     *fleetPerformance `json:"performance,omitempty"`
+	Alerts          int               `json:"alerts,omitempty"`
+	ClientVersion   string            `json:"client_version"`
+	Uptime          int64             `json:"uptime"`
+	Load1           *float64          `json:"load1"`
+	MemoryTotal     int64             `json:"memory_total"`
+	MemoryAvailable int64             `json:"memory_available"`
+	Thermal         *thermalSample    `json:"thermal,omitempty"`
+	Recovery        *recoverySummary  `json:"recovery,omitempty"`
+	AcceptDNS       bool              `json:"accept_dns"`
+	AcceptRoutes    bool              `json:"accept_routes"`
+	ExitAdvertised  bool              `json:"exit_advertised"`
+	ExitSelected    bool              `json:"exit_selected"`
+	AllowLAN        bool              `json:"allow_lan"`
+	ShieldsUp       bool              `json:"shields_up"`
+	NoSNAT          bool              `json:"no_snat"`
+	Routes          []string          `json:"routes"`
+	RouteCount      int               `json:"route_count"`
+	Clients         []fleetClient     `json:"clients,omitempty"`
+	ClientCount     int               `json:"client_count"`
+	ClientsError    bool              `json:"clients_error"`
 }
 
 type fleetClient struct {
@@ -175,6 +177,7 @@ func (s *Service) fleetReport(snap M, detail bool) (fleetReport, error) {
 	v.Thermal = routerThermal("/sys/class/thermal")
 	status := s.recoverySummary(snap)
 	v.Recovery = &status
+	v.Performance = s.performanceReport(snap, time.Now())
 	if detail {
 		rows, e := s.routerClients()
 		if e != nil {
@@ -203,6 +206,7 @@ func (v fleetReport) valid(detail bool) bool {
 		v.MemoryTotal < 0 || v.MemoryTotal > 1<<50 || v.MemoryAvailable < 0 || v.MemoryAvailable > v.MemoryTotal ||
 		v.Thermal != nil && !v.Thermal.valid() ||
 		v.Recovery != nil && !v.Recovery.valid() ||
+		v.Performance != nil && !v.Performance.valid() ||
 		v.Routes == nil || v.RouteCount < 0 || v.RouteCount > 1<<20 || len(v.Routes) != min(v.RouteCount, fleetRouteLimit) {
 		return false
 	}

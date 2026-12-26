@@ -1,5 +1,23 @@
 # Изменения
 
+## 1.49.0
+
+**Русский**
+
+- **Мои роутеры → Производительность** сравнивает доступность Tailscale, время ответа, пропущенные пробы, температуру, загрузку процессора и памяти за последний час. Разрывы графика означают отсутствие данных.
+- **Мои роутеры → имя удалённого роутера → Скорость** запускает по подтверждению передачу 4 МиБ в каждую сторону. Нужны обе панели 1.49.0 или новее и право администратора на принимающей стороне. Тест использует существующий порт панели, без сторонних серверов проверки скорости.
+- **Состояние сети → История** показывает ресурсы роутера и клиента Tailscale. Для фоновых проб можно выбрать до четырёх устройств и сравнить задержку, потери и джиттер. При переходе на DERP доступна ручная проверка UDP и NAT.
+- По желанию можно сохранять замеры на накопитель Entware. По умолчанию история остаётся в памяти. Смена профиля разделяет архивы, отключение удаляет сохранённые замеры текущей сети.
+- В проверке маршрута разделены путь самого роутера и политика клиента. Добавлены подсказки для XKeen, HydraRoute, NeoFit и ZeroTier. Настройки сети и права доступа при обновлении сохраняются.
+
+**English**
+
+- **My routers → Performance** compares Tailscale availability, latency, missed probes, temperature, CPU and memory over the past hour. Gaps indicate missing data.
+- **My routers → remote router name → Speed** sends 4 MiB each way after confirmation. Requires both panels on 1.49.0 or later and router administrator permission on the receiving side. Uses the existing panel port without third-party speed test servers.
+- **Network health → History** shows router and Tailscale client resources. Choose up to four peers for background latency, loss and jitter samples. Check UDP and NAT manually on a DERP connection.
+- Optional Entware storage preserves samples across restarts. Memory only by default. Archives are scoped to a network and device. Disabling storage deletes that archive.
+- Route diagnostics distinguish the router’s own path from the client policy and add guidance for XKeen, HydraRoute, NeoFit and ZeroTier. Existing network settings and access grants are preserved.
+
 ## 1.48.0
 
 **Русский**

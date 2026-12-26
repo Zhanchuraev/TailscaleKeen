@@ -66,6 +66,8 @@ var staticFiles = map[string]string{
 	"routing.css":        "text/css; charset=utf-8",
 	"profiles.js":        "text/javascript; charset=utf-8",
 	"monitor.js":         "text/javascript; charset=utf-8",
+	"performance.js":     "text/javascript; charset=utf-8",
+	"fleet-speed.js":     "text/javascript; charset=utf-8",
 	"recovery.js":        "text/javascript; charset=utf-8",
 	"monitor-export.js":  "text/javascript; charset=utf-8",
 	"monitor.css":        "text/css; charset=utf-8",
@@ -451,6 +453,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.write(w, r, a.serveFleetPeer(r))
 		return
 	}
+	if r.URL.Path == fleetSpeedEndpoint {
+		a.serveFleetSpeed(w, r, listCaller)
+		return
+	}
 	if r.URL.Path == "/api/monitor/metrics" {
 		_, _, err := a.require(r, false)
 		a.svc.serveMonitorMetrics(w, r, err == nil)
@@ -729,6 +735,11 @@ func (a *App) doPost(r *http.Request) reply {
 		result, err = svc.fleetControlView(r.Context(), data)
 	case path == "/api/fleet-extra":
 		result, err = svc.fleetExtraView(r.Context(), data)
+	case path == "/api/fleet-speed":
+		if r.URL.RawQuery != "" || r.ContentLength > 1024 {
+			return errReply(E(fleetStale, 409), generic)
+		}
+		result, err = svc.fleetSpeed(r.Context(), data)
 	case path == "/api/fleet-decision":
 		result, err = svc.fleetDecision(r.Context(), data)
 	case path == "/api/fleet-read":
@@ -807,6 +818,10 @@ func (a *App) doPost(r *http.Request) reply {
 			return errReply(E("Нет параметров", 400), generic)
 		}
 		result, err = svc.recoveryView(data)
+	case path == "/api/monitor/archive":
+		result, err = svc.setMonitorArchive(data)
+	case path == "/api/monitor/peer-path":
+		result, err = svc.monitorPeerPath(data)
 	case path == "/api/monitor/target":
 		result, err = svc.setMonitorTarget(data)
 	case path == "/api/monitor/token":

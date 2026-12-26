@@ -143,6 +143,7 @@ func main() {
 	<-sig
 	app.stopping.Store(true)
 	stopExit()
+	svc.flushMonitorArchive()
 	close(stop)
 	app.ports.close()
 	svc.jobs.lock.Lock()

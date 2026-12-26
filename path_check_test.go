@@ -144,7 +144,7 @@ func TestTrafficPathFIB(t *testing.T) {
 		}
 	}
 	table := "default via 203.0.113.1 dev eth2\n10.1.0.0/16 dev br1\n10.1.1.0/24 dev opkgtun0"
-	if trafficPolicyDev(table, ip) != "opkgtun0" || trafficPolicyDev(table+"\n10.1.1.0/24 dev br2", ip) != "" || trafficPolicyDev(table+"\nunreachable 10.1.1.1", ip) != "" {
+	if trafficPolicyRoute(table, ip).device != "opkgtun0" || trafficPolicyRoute(table+"\n10.1.1.0/24 dev br2", ip).device != "" || trafficPolicyRoute(table+"\nunreachable 10.1.1.1", ip).device != "" {
 		t.Fatal("policy selection")
 	}
 }
@@ -174,7 +174,7 @@ func TestTrafficPathPeers(t *testing.T) {
 	if v["peer"] != "B" || v["peer_online"] != false || v["policy"] != "Office" || v["policy_table"] != "123" || v["policy_dev"] != "eth1" || v["kind"] != "other" {
 		t.Fatal(v)
 	}
-	for _, n := range []string{"overlap", "multiple", "other_path", "not_installed", "peer_offline"} {
+	for _, n := range []string{"overlap", "zerotier", "multiple", "other_path", "not_installed", "peer_offline", "policy_differs"} {
 		if !slices.Contains(strList(v["notes"]), n) {
 			t.Fatal(n, v)
 		}
@@ -189,6 +189,39 @@ func TestTrafficPathPeers(t *testing.T) {
 	v = e.describe(ip, trafficLookup{dev: e.tun}, "unknown", "")
 	if v["peer"] != "" || v["peer_online"] != nil || v["kind"] != "tailscale" {
 		t.Fatal("picked arbitrary owner", v)
+	}
+}
+
+func TestTrafficPathProviders(t *testing.T) {
+	raw := "1: eth2@eth0 inet 192.0.2.3/24 scope global eth2\n2: ppp1 inet 198.51.100.12 peer 203.0.113.1/32 scope global ppp1"
+	rows := M{
+		"WAN":  M{"global": true, "connected": "yes", "address": "192.0.2.3", "description": "ISP\n A", "token": "private"},
+		"PPP":  M{"global": true, "connected": true, "address": "198.51.100.12", "interface-name": "Backup"},
+		"Peer": M{"global": true, "connected": true, "address": "203.0.113.1", "description": "Peer"},
+	}
+	names := trafficProviders(raw, rows)
+	if len(names) != 2 || names["eth2"] != "ISP A" || names["ppp1"] != "Backup" {
+		t.Fatal(names)
+	}
+	if trafficProviders(raw+"\n3: eth3 inet 192.0.2.3/24", rows)["eth2"] != "" {
+		t.Fatal("duplicate device address")
+	}
+	rows["WAN2"] = rows["WAN"]
+	gm(rows, "PPP")["connected"] = false
+	if got := trafficProviders(raw, rows); got["eth2"] != "" || got["ppp1"] != "" {
+		t.Fatal("ambiguous or disconnected WAN", got)
+	}
+	ip := netip.MustParseAddr("203.0.113.7")
+	e := trafficEvidence{snapshot: M{"online": true}, source: routerClient{IP: "192.168.10.8", Policy: "Work", Online: true},
+		tun: "opkgtun0", providers: names, policyTable: "111", policyRoutes: "default dev eth2\n203.0.113.0/24 via 203.0.113.1 dev ppp1"}
+	v := e.describe(ip, trafficLookup{dev: "eth2", gateway: "192.0.2.1"}, "unknown", "")
+	if v["provider"] != "ISP A" || v["policy_provider"] != "Backup" || v["policy_prefix"] != "203.0.113.0/24" || v["policy_gateway"] != "203.0.113.1" || !slices.Contains(strList(v["notes"]), "policy_differs") {
+		t.Fatal(v)
+	}
+	e.policyRoutes += "\n203.0.113.0/24 dev eth2"
+	v = e.describe(ip, trafficLookup{dev: "eth2"}, "unknown", "")
+	if v["policy_provider"] != "" || v["policy_dev"] != "" || v["policy_prefix"] != "" || !slices.Contains(strList(v["notes"]), "policy_unknown") {
+		t.Fatal(v)
 	}
 }
 

@@ -10,10 +10,12 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"slices"
+	"sync"
 	"time"
 )
 
-// Only the selected stable peer ID and its network binding are persisted.
+// Only stable peer IDs and their network binding determine the probe targets.
 // Never accept an address, host name or executable from an API request.
 func (s *Service) monitorTargetPath() string { return filepath.Join(s.state, "monitor-target.json") }
 
@@ -40,21 +42,41 @@ func monitorPeer(snap M, target string) (M, string) {
 func (s *Service) bindMonitor(realm string) *monitorHistory {
 	h := &s.monitor.history
 	if h.realm != realm {
+		s.persistMonitor(h, true)
 		*h = monitorHistory{realm: realm, generation: h.generation + 1}
 		if realm != "" {
 			cfg := readJSON(s.monitorTargetPath())
 			if gs(cfg, "realm") == realm {
-				h.target = gs(cfg, "target")
+				h.selection = gs(cfg, "selection")
+				if raw, ok := cfg["targets"]; ok {
+					if ids, valid := monitorIDs(raw); valid && len(ids) > 0 {
+						h.target, h.others = ids[0], ids[1:]
+					}
+				} else if id := gs(cfg, "target"); len(id) <= 256 {
+					h.target = id
+				}
 			}
+		}
+		if realm != "" {
+			s.openMonitorArchive(h, time.Now())
 		}
 	}
 	return h
 }
 
 func (s *Service) setMonitorTarget(body M) (M, error) {
-	target, ok := body["target"].(string)
-	if !ok || len(body) != 2 || gs(body, "epoch") == "" || len(target) > 256 {
-		return nil, E("Выберите устройство из списка")
+	target, legacy := body["target"].(string)
+	ids, valid := monitorIDs(body["targets"])
+	if legacy && len(body) == 2 && len(target) <= 256 {
+		ids = []string{}
+		if target != "" {
+			ids = append(ids, target)
+		}
+	} else if legacy || len(body) != 3 || !valid || gs(body, "revision") == "" {
+		return nil, E("Выберите до четырёх устройств из списка")
+	}
+	if gs(body, "epoch") == "" {
+		return nil, E("Обновите список устройств")
 	}
 	if !s.profileGate.TryRLock() {
 		return nil, E("Дождитесь смены профиля", 409)
@@ -68,20 +90,31 @@ func (s *Service) setMonitorTarget(body M) (M, error) {
 	if realm == "" || monitorEpoch(snap) != gs(body, "epoch") {
 		return nil, E("Сеть изменилась. Обновите список устройств.", 409)
 	}
-	if peer, _ := monitorPeer(snap, target); target != "" && peer == nil {
-		return nil, E("Выберите известный узел сети", 409)
+	for _, id := range ids {
+		if peer, _ := monitorPeer(snap, id); peer == nil {
+			return nil, E("Выберите известный узел сети", 409)
+		}
 	}
 	m := &s.monitor
 	m.historyMu.Lock()
 	defer m.historyMu.Unlock()
 	h := s.bindMonitor(realm)
-	if h.target != target {
-		if err := writeJSON(s.monitorTargetPath(), M{"target": target, "realm": realm}); err != nil {
-			return nil, E("Не удалось сохранить выбор устройства", 500)
-		}
-		h.setTarget(target)
+	if (legacy && len(h.others) > 0) || (!legacy && gs(body, "revision") != h.targetRevision()) {
+		return nil, E("Список уже изменён. Обновите страницу.", 409)
 	}
-	return M{"target": target}, nil
+	if !slices.Equal(h.monitoredIDs(), ids) {
+		target = ""
+		if len(ids) > 0 {
+			target = ids[0]
+		}
+		selection := b64Token()
+		if err := writeJSON(s.monitorTargetPath(), M{"target": target, "targets": ids, "realm": realm, "selection": selection}); err != nil {
+			return nil, E("Не удалось сохранить выбор устройств", 500)
+		}
+		h.selection = selection
+		h.setTargets(ids)
+	}
+	return M{"target": h.target, "targets": h.monitoredIDs(), "target_revision": h.targetRevision()}, nil
 }
 
 func (s *Service) monitorAlerts(snap M) []M {
@@ -130,6 +163,7 @@ func (s *Service) monitorHistoryView(period string) (M, error) {
 	m.historyMu.Lock()
 	h := s.bindMonitor(monitorRealm(snap))
 	v := h.view(time.Now(), period, span, step)
+	v["archive"] = h.archive.view()
 	m.historyMu.Unlock()
 	v["epoch"] = monitorEpoch(snap)
 	v["token_enabled"] = s.monitorTokenEnabled()
@@ -154,53 +188,123 @@ func (s *Service) watchMonitor(ctx context.Context) {
 }
 
 func monitorTSMP(snap M, target string) (float64, bool) {
-	peer, ip := monitorPeer(snap, target)
-	if ip == "" || !gb(peer, "Online") || gb(peer, "Expired") || !gb(snap, "online") || gs(snap, "backend_state") != "Running" {
+	q := monitorPeerBatch(context.Background(), snap, []string{target})[0]
+	if !q.Tried {
 		return -1, false
+	}
+	return float64(q.RTT), true
+}
+
+func peerPathCode(path string) uint8 {
+	for i, k := range monitorPaths {
+		if path == k {
+			return uint8(i + 1)
+		}
+	}
+	return 0
+}
+
+func monitorActivePath(peer M) string {
+	if gb(peer, "Online") && gb(peer, "Active") {
+		switch {
+		case gs(peer, "CurAddr") != "":
+			return "direct"
+		case gs(peer, "PeerRelay") != "":
+			return "relay"
+		case gs(peer, "Relay") != "":
+			return "derp"
+		}
+	}
+	return "unknown"
+}
+
+// One slot and one clock per group. No per-tab probes or separate CLI
+// processes. Idle peers' configured home DERP region is not their active path.
+func monitorPeerBatch(ctx context.Context, snap M, ids []string) (out [monitorMaxPeers]peerQuality) {
+	if len(ids) == 0 || len(ids) > monitorMaxPeers || !gb(snap, "online") || gs(snap, "backend_state") != "Running" || ctx.Err() != nil {
+		return
+	}
+	var ips [monitorMaxPeers]string
+	anyOnline := false
+	for i, id := range ids {
+		peer, ip := monitorPeer(snap, id)
+		if ip != "" && gb(peer, "Online") && !gb(peer, "Expired") {
+			ips[i], out[i].Path, anyOnline = ip, peerPathCode(monitorActivePath(peer)), true
+		}
+	}
+	if !anyOnline {
+		return
 	}
 	select {
 	case clientToolSlot <- struct{}{}:
 		defer func() { <-clientToolSlot }()
 	default:
-		return -1, false
+		return
 	}
 	socket, err := awgSocket(idOf(gm(snap, "self")))
 	if err != nil {
-		return -1, false
+		return
 	}
-	return probeMonitorSocket(socket, ip, 5*time.Second)
+	var wg sync.WaitGroup
+	for i, ip := range ips {
+		if ip == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(i int, ip string) {
+			defer wg.Done()
+			q := probePeerSocket(ctx, socket, ip, 5*time.Second)
+			if q.Path == 0 {
+				q.Path = out[i].Path
+			}
+			out[i] = q
+		}(i, ip)
+	}
+	wg.Wait()
+	return
 }
 
-// Separate a timeout waiting for TSMP from a missing LocalAPI socket,
-// unsupported operation, malformed reply or daemon error.
 func probeMonitorSocket(socket, ip string, timeout time.Duration) (float64, bool) {
-	conn, err := net.DialTimeout("unix", socket, time.Second)
-	if err != nil {
+	q := probePeerSocket(context.Background(), socket, ip, timeout)
+	if !q.Tried {
 		return -1, false
+	}
+	return float64(q.RTT), true
+}
+
+// Only count a reply timeout as loss, never cancellation or a broken LocalAPI.
+func probePeerSocket(parent context.Context, socket, ip string, timeout time.Duration) peerQuality {
+	dialer := net.Dialer{Timeout: time.Second}
+	conn, err := dialer.DialContext(parent, "unix", socket)
+	if err != nil {
+		return peerQuality{}
 	}
 	defer conn.Close()
 	tx := &http.Transport{DisableKeepAlives: true, DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil }}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	q := url.Values{"type": {"TSMP"}, "ip": {ip}, "size": {"0"}}
 	req, err := http.NewRequestWithContext(ctx, "POST", "http://local-tailscaled.sock/localapi/v0/ping?"+q.Encode(), nil)
 	if err != nil {
-		return -1, false
+		return peerQuality{}
 	}
 	resp, err := tx.RoundTrip(req)
 	if err != nil {
-		return -1, errors.Is(err, context.DeadlineExceeded)
+		if parent.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return peerQuality{RTT: -1, Tried: true}
+		}
+		return peerQuality{}
 	}
 	defer resp.Body.Close()
 	var ping clientPong
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&ping) != nil {
-		return -1, false
+		return peerQuality{}
 	}
-	if ms, ok := ping.summary(ip)["ms"].(float64); ok {
-		return ms, true
+	summary := ping.summary(ip)
+	if ms, ok := summary["ms"].(float64); ok {
+		return peerQuality{RTT: float32(ms), Tried: true, Path: peerPathCode(gs(summary, "path"))}
 	}
-	// A broken LocalAPI or a mismatched reply is not a lost probe.
-	return -1, false
+	return peerQuality{}
 }
 
 func (s *Service) sampleMonitor(ctx context.Context) {
@@ -214,6 +318,7 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 		return
 	}
 	at := time.Now()
+	resources, ticks := readPerformance(at, s.state == liveState)
 	realm := monitorRealm(snap)
 	if err != nil || realm == "" {
 		m.historyMu.Lock()
@@ -221,7 +326,10 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 		if err == nil && (gs(snap, "backend_state") == "NeedsLogin" || gs(snap, "backend_state") == "NeedsMachineAuth") {
 			s.bindMonitor("")
 		} else if h.realm != "" {
-			h.add(at, monitorPoint{latency: -1, invalid: true}, monitorCounts(nil, nil))
+			resources.cpuDeltas(h.baseline, ticks)
+			h.baseline = ticks
+			h.add(at, monitorPoint{resources: &resources, latency: -1, invalid: true}, monitorCounts(nil, nil))
+			s.persistMonitor(h, false)
 			h.events.observe(at, nil, nil)
 		}
 		m.historyMu.Unlock()
@@ -229,7 +337,7 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 	}
 	m.historyMu.Lock()
 	h := s.bindMonitor(realm)
-	target, generation := h.target, h.generation
+	ids, generation := h.monitoredIDs(), h.generation
 	m.historyMu.Unlock()
 	// Collect a fresh baseline once per minute even if the UI just read the
 	// passive cache, so physical counters always use the actual sample interval.
@@ -267,18 +375,22 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	if target != "" {
-		p.latency, p.attempted = monitorTSMP(snap, target)
-	}
+	p.peerSamples = monitorPeerBatch(ctx, snap, ids)
+	p.primaryQuality()
 	m.historyMu.Lock()
 	defer m.historyMu.Unlock()
 	if h.realm != realm || ctx.Err() != nil {
 		return
 	}
 	if generation != h.generation {
+		p.peerSamples = [monitorMaxPeers]peerQuality{}
 		p.latency, p.attempted = -1, false
 	}
+	resources.cpuDeltas(h.baseline, ticks)
+	h.baseline = ticks
+	p.resources = &resources
 	h.add(at, p, monitorCounts(iface, metrics))
+	s.persistMonitor(h, false)
 	h.events.observe(at, snap, routing)
 	h.events.checks(at, M{"mtu_state": mtu})
 }

@@ -77,7 +77,7 @@ async function fixture(t,width,lang){
     }));
     await fixture.hold?.[period];
     return send({period,epoch,server_time:now,step,points:fixture.empty?[]:points,
-     target:fixture.target||'',alerts:fixture.alerts||[],events:fixture.events||[],
+     target:fixture.target||'',...fixture.multi,alerts:fixture.alerts||[],events:fixture.events||[],
      paths:fixture.preview?[{path:'direct',rx:3960000000,tx:800000000},{path:'derp',rx:214000000,tx:52000000},{path:'relay',rx:28300000,tx:6100000}]:
       [{path:'direct',rx:1250000,tx:300000},{path:'derp',rx:null,tx:null}],token_enabled:!!fixture.token});
    }
@@ -87,8 +87,26 @@ async function fixture(t,width,lang){
     fixture.token=action==='create';
     return send(fixture.token?{token_enabled:true,token:'sample-test-token'}:{token_enabled:false});
    }
+   case '/api/monitor/peer-path':{
+    assert.deepEqual(request.postDataJSON(),{epoch});
+    calls.push('peer-path');
+    return send({epoch,check:{at:now,data:{udp:true,mapping_varies:true}}});
+   }
    case '/api/monitor/target':{
     const req=request.postDataJSON();
+    if(fixture.multi){
+     assert.deepEqual(req,{targets:req.targets,epoch,revision:fixture.multi.target_revision});
+     assert.ok(req.targets.length<=4&&new Set(req.targets).size===req.targets.length);
+     calls.push('targets');
+     fixture.multi.targets=req.targets;
+     fixture.multi.target_revision+='x';
+     fixture.multi.peer_quality=req.targets.map((id,i)=>({
+      id,attempts:3,answers:2,loss:100/3,jitter:5,latency:12+i,
+      path:i===1?'derp':'direct',derp_since:i===1?now-90:undefined,
+      points:[{at:now-120,latency:9+i,jitter:null,loss:0},{at:now-60,latency:14+i,jitter:5,loss:0},{at:now,latency:null,jitter:null,loss:100}]
+     }));
+     return send(fixture.multi);
+    }
     assert.deepEqual(req,{target:req.target,epoch});
     assert.ok(!req.target||peers.some(p=>p.ID===req.target));
     if(fixture.reject)return send({},409);
@@ -464,3 +482,53 @@ test('duplicate ZeroTier paths are informational and IPv4 success stays visible'
  await page.check('#mon-overlap');
  assert.equal(await page.locator('.mon-row:not(.mon-heading)').count(),2);
 });
+
+
+for(const [width,lang] of [[320,'ru'],[390,'en'],[1490,'ru']]){
+ test('multi-peer background probes, jitter, explicit path check at '+width,async t=>{
+  const {page,calls,fixture:state}=await fixture(t,width,lang);
+  state.multi={targets:[],target_revision:'initial',peer_quality:[]};
+  await page.click('[data-mon="history"]');
+  await page.click('#mon-peer-picker summary');
+  assert.equal(await page.locator('#mon-watch').isVisible(),false);
+  const choice=i=>page.locator('#mon-peer-options input[value=device'+i+']');
+  for(const i of [0,1,2,4])await choice(i).check();
+  assert.equal(await choice(3).isDisabled(),true);
+  await page.evaluate(()=>panelMonitor.tick());
+  assert.equal(await choice(4).isChecked(),true);
+  assert.deepEqual(state.multi.targets,[]);
+  await visual(page,width,'multi-select');
+  await page.click('#mon-apply');
+  await page.locator('[data-quality=device0]').waitFor();
+  assert.deepEqual(state.multi.targets,['device0','device1','device2','device4']);
+  assert.equal(await page.locator('#mon-latency .traffic-line.traffic-jitter').count(),1);
+  const plot=page.locator('#mon-latency svg');
+  assert.match(await plot.getAttribute('aria-valuetext'),/(Jitter|Джиттер) —/);
+  await plot.press('ArrowLeft');
+  assert.match(await plot.getAttribute('aria-valuetext'),/(Jitter|Джиттер) 5/);
+  await page.click('[data-quality=device1]');
+  assert.match(await page.locator('.mon-peer-stats').innerText(),/13/);
+  assert.match(await page.locator('.mon-path-detail').innerText(),/DERP/);
+  assert.ok(!calls.includes('peer-path')&&!calls.includes('ping'));
+  await page.click('#mon-peer-check');
+  await page.locator('.mon-path-detail time').waitFor();
+  assert.match(await page.locator('.mon-path-detail').innerText(),/(зависимости от назначения|varies by destination)/);
+  await visual(page,width,'multi-quality');
+  await page.click('[data-quality=device2]');
+  assert.equal(await page.locator('.mon-path-detail').count(),0);
+  assert.equal(calls.filter(v=>v==='peer-path').length,1);
+  await page.click('#mon-peer-picker summary');
+  await choice(1).uncheck();
+  state.multi.target_revision='another-tab';
+  await page.click('[data-period=week]');
+  await page.locator('#mon-peer-reload').waitFor();
+  assert.equal(await page.locator('#mon-apply').isDisabled(),true);
+  await page.click('#mon-peer-reload');
+  assert.equal(await choice(1).isChecked(),true);
+  for(const i of [0,1,2,4])await choice(i).uncheck();
+  await page.click('#mon-apply');
+  await page.locator('#mon-latency svg').waitFor({state:'detached'});
+  assert.deepEqual(state.multi.targets,[]);
+  assert.equal(calls.filter(v=>v==='targets').length,2);
+ });
+}

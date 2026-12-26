@@ -31,10 +31,13 @@ async function fixture(t,lang){
    case '/api/router-clients':
     return send(['.1','.2','.2'].map((suffix,i)=>({name:'<img onerror=alert()>',ip:'192.0.2'+suffix,mac:'02:00:00:00:00:0'+i,online:true,bridge:'br0'})));
    case '/api/coexistence':
-    return send({epoch:'r1',sample:{at:1700000000,data:{components:{xray:['running'],zerotier:['interface']},findings:{'priority-69':2,proxy:1,'overlay-overlap':1},unread:['filter-6']}}});
+    return send({epoch:'r1',sample:{at:1700000000,data:{components:{xray:['running'],zerotier:['interface'],hydraroute:['chain'],neofit:['chain'],xkeen:['chain']},
+     effects:{xkeen:['proxy'],zerotier:['subnet'],hydraroute:['mark'],neofit:['block','dns']},
+     findings:{'priority-69':2,proxy:1,'overlay-overlap':1},overlay_prefixes:['10.1.0.0/16'],unread:['filter-6','chains']}}});
    case '/api/traffic-path':
     if(ctx.wait)await ctx.wait;
     if(ctx.dns)return send({error:'dns'},400);
+    if(ctx.paths)return send({...req.postDataJSON(),epoch:'r1',checked_at:1700000000,resolved:ctx.paths.length,paths:ctx.paths});
     return send({...req.postDataJSON(),epoch:'r1',checked_at:1700000000,resolved:1,paths:[{ip:'2001:db8::11',kind:'tailscale',lookup:'forward',dev:'opkgtun0',access:'denied',table:'52',prefix:'2001:db8::/64',peer:'<img src=x>',policy:'Lab',policy_dev:'eth0',policy_table:'111',notes:['port','multiple']}]});
    default:
     if(req.method()!=='GET')errors.push(url.pathname);
@@ -46,6 +49,25 @@ async function fixture(t,lang){
  return ctx;
 }
 for(const lang of ['ru','en']){
+ test('WAN labels and unresolved policy paths stay distinct, '+lang,async t=>{
+  const ctx=await fixture(t,lang),page=ctx.page;
+  ctx.paths=[
+   {ip:'192.0.2.40',kind:'direct',lookup:'forward',dev:'eth1',provider:'<img src=x>ISP A',access:'unknown',policy:'Work',policy_dev:'ppp0',policy_prefix:'192.0.2.0/24',policy_gateway:'198.51.100.1',policy_provider:'ISP B',notes:['policy_differs']},
+   {ip:'198.51.100.2',kind:'other',lookup:'forward',dev:'ppp9',access:'unknown',policy:'Work',notes:['policy_unknown']}
+  ];
+  await page.selectOption('#traffic-source','192.0.2.1');
+  await page.fill('#traffic-destination','example.org');
+  await page.click('#traffic-run');
+  const box=page.locator('#traffic-output');
+  await box.locator('summary').last().click();
+  const text=await box.innerText();
+  assert.match(text,/ISP A/);assert.match(text,/192\.0\.2\.0\/24 · ppp0 · 198\.51\.100\.1 · ISP B/);
+  assert.match(text,lang==='ru'?/разные пути/:/unmarked lookup differ/);
+  assert.match(text,lang==='ru'?/однозначно определить/:/No unique policy route/);
+  assert.match(text,lang==='ru'?/сопоставить интерфейс/:/Interface could not be matched/);
+  assert.equal(await box.locator('img').count(),0);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+ });
  test('traffic check uses selected client, port and protocol, '+lang,async t=>{
   const ctx=await fixture(t,lang),page=ctx.page;
   assert.equal(await page.locator('#traffic-source option').count(),2);
@@ -73,6 +95,10 @@ for(const lang of ['ru','en']){
   await page.locator('#coexist-output .tr-result').waitFor();
   const text=await page.locator('#coexist-output').innerText();
   assert.match(text,/69/);assert.match(text,/TPROXY/);assert.match(text,/filter IPv6/);
+  assert.match(text,lang==='ru'?/маски меток/:/mark masks/);
+  assert.match(text,/DROP/);assert.match(text,/MagicDNS/);assert.match(text,/10\.1\.0\.0\/16/);
+  assert.match(text,lang==='ru'?/часть цепочек/:/some chains/);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
   assert.match(text,lang==='ru'?/процесс запущен/:/running process/);
   await page.click('[data-tr-fix]');
   assert.equal(await page.evaluate(()=>document.activeElement.id),'policy-hook-action');

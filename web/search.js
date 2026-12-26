@@ -62,6 +62,8 @@ function initSettingsSearch(){
   ['files','#drop-send-title','Отправить файл','taildrop передача файлов send upload'],
   ['native','h1','Подключение Keenetic','opkgtun opkgtun0 туннель tunnel интерфейс netcraze'],
   ['awg','h1','AmneziaWG','awg 3.1 wireguard профиль'],
+  ['fleet','[data-fleet-tab="performance"]','Производительность','сравнение доступность загрузка температура роутеры cpu ram performance'],
+  ['monitor','[data-mon="history"]','История ресурсов','графики память процессор температура измерения задержка джиттер потери archive performance'],
   ['monitor','[data-mon="recovery"]','Восстановление','автовосстановление перезапуск маршрутов dns температура automatic recovery restart alerts'],
   ['monitor','h1','Состояние сети','мониторинг задержка потери доступность latency loss'],
   ['overview','h1','Системный монитор','обзор статус трафик скорость температура датчик cpu soc temperature traffic status dashboard'],
@@ -116,7 +118,7 @@ function initSettingsSearch(){
  function focusTarget(item){
   if(item.page==='publish')publicationPanel.focus(item.selector);
   if(item.page==='files')$(item.selector.startsWith('[data-file-tab=')?item.selector:'[data-file-tab="taildrop"]')?.click();
-  if(item.page==='monitor'&&item.selector==='[data-mon="recovery"]')$(item.selector)?.click();
+  if(item.page==='monitor'&&item.selector.startsWith('[data-mon='))$(item.selector)?.click();
   if(item.page==='fleet')$(item.selector)?.click();
   if(item.page==='serve')$(item.selector)?.click();
   if(item.page==='peers'&&item.selector==='#router-clients-tab')$('#router-clients-tab')?.click();

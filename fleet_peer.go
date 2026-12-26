@@ -25,8 +25,12 @@ const (
 // equal "control" exactly. Negotiate temperature independently.
 type fleetThermalKey struct{}
 type fleetRecoveryKey struct{}
+type fleetPerformanceKey struct{}
 
 func (v *fleetReport) limitFeatures(ctx context.Context) {
+	if ctx.Value(fleetPerformanceKey{}) != true {
+		v.Performance = nil
+	}
 	if ctx.Value(fleetRecoveryKey{}) != true {
 		v.Recovery = nil
 	}
@@ -178,6 +182,9 @@ func (a *App) serveFleetPeer(r *http.Request) reply {
 		return no
 	}
 	ctx := r.Context()
+	if r.Header.Get("X-Fleet-Performance") == "1" {
+		ctx = context.WithValue(ctx, fleetPerformanceKey{}, true)
+	}
 	if r.Header.Get("X-Fleet-Recovery") == "1" {
 		ctx = context.WithValue(ctx, fleetRecoveryKey{}, true)
 	}
@@ -308,14 +315,13 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 	return rp
 }
 
-// Only the selected, authenticated node may answer. Never forward a browser
-// header, request body, cookie or redirect to another router.
-func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port int, q fleetRequest) (fleetReply, error) {
-	var result fleetReply
+// Both metadata and throughput probes must target the exact current peer
+// on the tunnel. Never forward a browser URL, cookie or redirect.
+func fleetTransport(snap M, tun string, peer netip.Addr, port int, q fleetRequest) (*http.Transport, string, error) {
 	fail := E(fleetOffline, 502)
 	host := net.JoinHostPort(peer.String(), strconv.Itoa(port))
 	if !q.valid() || !netTun.MatchString(tun) || !lanServiceTunnelIP(peer) || catalogPeer(snap, q.Target) != peer || port != fleetPort {
-		return result, fail
+		return nil, "", fail
 	}
 	dial := listDialer(tun, snap)
 	transport := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 8192,
@@ -333,6 +339,16 @@ func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port in
 			}
 			return conn, nil
 		}}
+	return transport, host, nil
+}
+
+func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port int, q fleetRequest) (fleetReply, error) {
+	var result fleetReply
+	fail := E(fleetOffline, 502)
+	transport, host, e := fleetTransport(snap, tun, peer, port, q)
+	if e != nil {
+		return result, e
+	}
 	defer transport.CloseIdleConnections()
 	req, e := http.NewRequestWithContext(ctx, "POST", "http://"+host+fleetEndpoint, bytes.NewReader(jsonBytes(q)))
 	if e != nil {
@@ -342,6 +358,7 @@ func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port in
 	req.Header.Set("X-Fleet-Features", "control")
 	req.Header.Set("X-Fleet-Thermal", "1")
 	req.Header.Set("X-Fleet-Recovery", "1")
+	req.Header.Set("X-Fleet-Performance", "1")
 	req.Header.Set("X-Fleet-Extras", "1")
 	req.Header.Set("Content-Type", "application/json")
 	// RoundTrip never follows redirects and never retries this POST.

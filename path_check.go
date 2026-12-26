@@ -135,7 +135,7 @@ func trafficIP(ctx context.Context, args ...string) (string, bool) {
 	cmd.WaitDelay = 200 * time.Millisecond
 	out := monitorCommandBuffer{limit: monitorRouteTableSize}
 	cmd.Stdout = &out
-	if cmd.Run() != nil || ctx.Err() != nil {
+	if cmd.Run() != nil || out.overflow || ctx.Err() != nil {
 		return "", false
 	}
 	return out.text.String(), true
@@ -178,22 +178,23 @@ func lookupTraffic(read trafficRead, source routerClient, ip netip.Addr) traffic
 
 // The default in a native policy is not proof of the effective route. Report
 // only unambiguous longest matches; reject multipart and down routes.
-func trafficPolicyDev(text string, ip netip.Addr) string {
-	best, dev := -1, ""
+func trafficPolicyRoute(text string, ip netip.Addr) keenRoute {
+	best := -1
+	var selected keenRoute
 	for line := range strings.Lines(text) {
 		f := strings.Fields(line)
 		if len(f) == 0 {
 			continue
 		}
 		if slices.Contains(f, "nexthop") {
-			return ""
+			return keenRoute{}
 		}
 		if f[0] == "default" || (len(f) > 1 && f[1] == "default") {
 			line = strings.Replace(line, "default", "0.0.0.0/0", 1)
 		}
 		routes := keenRoutes(line)
 		if len(routes) != 1 {
-			return ""
+			return keenRoute{}
 		}
 		rt := routes[0]
 		if !rt.prefix.Contains(ip) || rt.prefix.Bits() < best {
@@ -201,13 +202,16 @@ func trafficPolicyDev(text string, ip netip.Addr) string {
 		}
 		if rt.prefix.Bits() == best || rt.kind != "unicast" || !ifaceRE.MatchString(rt.device) ||
 			slices.Contains(f, "linkdown") || slices.Contains(f, "dead") {
-			dev = ""
+			selected = keenRoute{}
 		} else {
-			dev = rt.device
+			if gateway, err := netip.ParseAddr(rt.gateway); err != nil || !gateway.Is4() {
+				rt.gateway = ""
+			}
+			selected = rt
 		}
 		best = rt.prefix.Bits()
 	}
-	return dev
+	return selected
 }
 
 func trafficLimit(raw any, q trafficQuery, now time.Time) string {
@@ -332,12 +336,14 @@ type trafficEvidence struct {
 	installed                 map[netip.Prefix]bool
 	peers                     map[string]M
 	policyTable, policyRoutes string
+	providers                 map[string]string
 	snapshot                  M
 	source                    routerClient
 	tun                       string
 }
 
 func (e *trafficEvidence) collect(read trafficRead, meta M, ips []netip.Addr) {
+	e.policyTable, e.policyRoutes = "", ""
 	e.routes = monitorRouteMap{rows: make(map[monitorRouteKey]*monitorRoute), complete: true}
 	e.routes.snapshot(e.snapshot)
 	e.peers = map[string]M{}
@@ -448,6 +454,12 @@ func (e *trafficEvidence) describe(ip netip.Addr, rt trafficLookup, access, caus
 	}
 	if local && (route != nil || multiple) {
 		notes = append(notes, "overlap")
+		for _, r := range e.routes.rows {
+			if r.source == "local" && r.prefix.Contains(ip) && lanZT.MatchString(r.via) {
+				notes = append(notes, "zerotier")
+				break
+			}
+		}
 	}
 	var peer M
 	prefix := ""
@@ -487,12 +499,23 @@ func (e *trafficEvidence) describe(ip netip.Addr, rt trafficLookup, access, caus
 			}
 		}
 	}
-	policyDev := ""
-	if ip.Is4() && e.policyTable != "" {
-		policyDev = trafficPolicyDev(e.policyRoutes, ip)
+	var policy keenRoute
+	policyPrefix := ""
+	if ip.Is4() && e.source.Policy != "" {
+		policy = trafficPolicyRoute(e.policyRoutes, ip)
+		if policy.device == "" {
+			notes = append(notes, "policy_unknown")
+		} else {
+			policyPrefix = policy.prefix.String()
+			if rt.dev != "" && (rt.dev != policy.device || rt.gateway != policy.gateway) {
+				notes = append(notes, "policy_differs")
+			}
+		}
 	}
 	return M{"ip": ip.String(), "dev": rt.dev, "gateway": rt.gateway, "table": rt.table, "lookup": rt.mode, "kind": kind,
-		"prefix": prefix, "peer": label, "peer_online": online, "policy": e.source.Policy, "policy_table": e.policyTable, "policy_dev": policyDev, "access": access, "notes": notes}
+		"prefix": prefix, "peer": label, "peer_online": online, "access": access, "notes": notes, "provider": e.providers[rt.dev],
+		"policy": e.source.Policy, "policy_table": e.policyTable, "policy_dev": policy.device,
+		"policy_prefix": policyPrefix, "policy_gateway": policy.gateway, "policy_provider": e.providers[policy.device]}
 }
 
 func (s *Service) checkTrafficPath(ctx context.Context, data M) (M, error) {
@@ -531,6 +554,9 @@ func (s *Service) checkTrafficPath(ctx context.Context, data M) (M, error) {
 	}
 	read := func(args ...string) (string, bool) { return trafficIP(ctx, args...) }
 	ev.collect(read, meta, ips)
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) > 2*time.Second && s.state == liveState {
+		ev.providers = readTrafficProviders(ctx)
+	}
 	now := time.Now()
 	paths := make([]M, 0, len(ips))
 	grants := trafficGrants{c: config, source: ev.source}

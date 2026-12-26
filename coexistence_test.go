@@ -131,11 +131,12 @@ func TestCoexistEvidence(t *testing.T) {
 	var s coexistScan
 	s.evidence(r, M{"integrations": r.monitorIntegrations(true, true), "routes": []M{
 		{"source": "local", "issues": []string{"local-overlap"}},
-		{"source": "peer", "issues": []string{"overlay-overlap", "duplicate", "nested", "private-marker"}},
+		{"source": "peer", "prefix": "10.1.0.0/16", "issues": []string{"overlay-overlap", "duplicate", "nested", "private-marker"}},
 	}})
 	if !slices.Equal(s.unread, []string{"routes"}) || !slices.Equal(s.signs["xray"], []string{"binary"}) ||
 		!slices.Equal(s.signs["xkeen"], []string{"hook"}) || !slices.Contains(s.signs["zerotier"], "route") ||
-		s.hits["overlay-overlap"] != 1 || s.hits["duplicate"] != 1 || len(s.hits) != 2 {
+		s.hits["overlay-overlap"] != 1 || s.hits["duplicate"] != 1 || len(s.hits) != 2 ||
+		!slices.Equal(s.overlay, []string{"10.1.0.0/16"}) || !slices.Equal(s.effects["zerotier"], []string{"subnet"}) {
 		t.Fatal(s)
 	}
 }
@@ -173,5 +174,32 @@ func TestCoexistLocalAndExitMarks(t *testing.T) {
 	s.rules(text, "-4", keenOwned{}, lanOff(), "opkgtun0")
 	if s.hits["bypass-mark"] != 1 || s.hits["exit-mark"] != 1 {
 		t.Fatal(s.hits)
+	}
+}
+
+func TestCoexistServiceEffects(t *testing.T) {
+	const text = `-A PREROUTING -i br0 -j xkeen_force
+-A xkeen_force -j shared
+-A PREROUTING -i opkgtun0 -j HRNEO_TUN
+-A HRNEO_TUN -j shared
+-A shared -j TPROXY
+-A shared -j MARK --set-xmark 0x123/0xff
+-A OUTPUT -p udp --dport 53 -j neofit-dns
+-A neofit-dns -j REDIRECT
+-A neofit-dns ! -i opkgtun0 -j HELPER
+-A HELPER -i opkgtun0 -j TPROXY
+-A zerotier -j REDIRECT
+-A PREROUTING -j notxkeen
+-A notxkeen -j DNAT`
+	var scan coexistScan
+	scan.filter("mangle", text, "opkgtun0")
+	if !slices.Equal(scan.effects["xkeen"], []string{"proxy", "mark"}) ||
+		!slices.Equal(scan.effects["hydraroute"], []string{"tunnel", "proxy", "mark"}) ||
+		!slices.Equal(scan.effects["neofit"], []string{"dns"}) || len(scan.effects) != 3 {
+		t.Fatal(scan.effects)
+	}
+	scan.filter("filter", "-A FORWARD -i opkgtun0 -j neofit\n-A neofit -j REJECT", "opkgtun0")
+	if !slices.Contains(scan.effects["neofit"], "block") {
+		t.Fatal(scan.effects)
 	}
 }

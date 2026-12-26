@@ -25,6 +25,14 @@ Checks run about once a minute. Two consecutive failures trigger an alert and th
 
 ## My routers
 
+### Comparison and throughput
+
+Open **Performance** to compare panel statistics over the last hour. The report uses existing view access and requires panel 1.49.0 or later. Online counts only known Tailscale connection states. Latency and loss refer to each router’s first background probe target, which may differ across routers. Twelve five-minute summaries omit target names and addresses. The resource columns cover the last five minutes.
+
+Open a remote router and select **Speed** to confirm a test. Both panels require 1.49.0 or later. The receiving panel must grant **Router administrator** to the initiating node. This permission covers the entire node and also allows network changes. Each transfer sends 4 MiB each way over Tailscale on port 8092, at most once per minute on each end, with a 20-second deadline. Results reflect short-transfer throughput under the current load and Direct, DERP or Peer Relay path.
+
+When checking a site or IP, compare the Linux route with the device policy. An interface name is shown only when the local IPv4 uniquely identifies an active WAN via RCI. Incomplete evidence or signs of interference from another service require investigation. No third-party rules are changed.
+
 ### Manage routers from one panel in 1.47.0
 
 1. Upgrade both panels. On the router to be managed, open **My routers → Router access**. Choose a trusted node and a role. The new permissions are initially off even for administrators and apply to the entire Tailscale node.
@@ -163,10 +171,12 @@ Open **Status → Network health** to troubleshoot a peer that appears online bu
 3. **Run checks** tests IPv4 and IPv6 HTTPS and Headscale health, DNS, MagicDNS, AdGuard indicators, DERP region timings and interface MTU. Headscale checks do not apply to Tailscale Cloud. Results stay in memory for up to five minutes. Requests within 15 seconds reuse the previous check.
 4. **History** shows the last hour, day or week at 1, 5 or 30 minute resolution. The router samples traffic and peer availability every minute even with the browser closed. Rates need two samples. Gaps and counter resets do not produce spikes. Direct, DERP and Peer Relay totals require client counters.
 5. **Download report** on this page saves a local JSON summary without addresses, device names, domains, raw messages, keys or subnet lists.
-6. Optionally select one peer in **History** and save to enable one TSMP request per minute while online. Loss is the fraction of requests that time out after five seconds. Local API errors and skipped checks do not count. A change of target clears only probe data. Manual checks send five ICMP requests and keep up to 30 results in the tab.
+6. Select up to four peers in **History** and save. Each online target gets one TSMP request per minute in parallel, with a five-second timeout. The charts show latency, unanswered probes and jitter between successive responses. Skipped checks and local API failures do not count as losses. On DERP, use **Check UDP and NAT** to inspect the local side. Results are reused for one minute.
 7. **Events** shows open issues, failures and recoveries with duration. A second observation confirms outages and lost primary routes. A healthy replacement for a route counts as continuity. DNS and DERP warnings use client health, interface MTU uses the local link, and key expiry requires a reported date. **Run checks** repeats the active DNS, MagicDNS and DERP tests.
 
-Seven days of samples and the last 256 events stay in RAM until the panel restarts or the network changes. The selected peer is saved with its network identity. Monitoring does not change routing or access rules.
+Resource plots show interval averages. Client CPU is a share of all cores and memory is process RSS. A decrease in actual traffic alone does not establish a bandwidth problem. Compare timing with path changes, probes and CPU usage.
+
+Seven days of samples and the last 256 events stay in RAM. **Save history to storage** writes samples from the current hour, then checkpoints approximately every 15 minutes and on clean shutdown. Power loss may discard recent samples. Events remain in RAM. Each network and device has its own archive. After changing targets, older blocks with a different probe selection restore only general metrics. Disabling storage removes this archive and keeps live graphs in memory.
 
 ### Prometheus and Grafana
 

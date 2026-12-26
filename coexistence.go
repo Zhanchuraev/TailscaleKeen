@@ -13,9 +13,37 @@ import (
 // Read only fixed local facts. Never run third-party hooks or send raw shell
 // output, rule bodies, process arguments or configuration paths to a client.
 type coexistScan struct {
-	signs  map[string][]string
-	hits   map[string]int
-	unread []string
+	signs   map[string][]string
+	effects map[string][]string
+	overlay []string
+	hits    map[string]int
+	unread  []string
+}
+
+// Installation markers alone are insufficient. Attribute a possible effect
+// only to a reachable, explicitly named chain, never to an arbitrary process.
+func coexistComponent(chain string) string {
+	name, _, _ := strings.Cut(strings.ToLower(chain), "_")
+	name, _, _ = strings.Cut(name, "-")
+	switch name {
+	case "hrneo", "hydraroute":
+		return "hydraroute"
+	case "xkeen", "neofit", "zerotier":
+		return name
+	}
+	return ""
+}
+
+func (s *coexistScan) effect(id, kind string) {
+	if id == "" {
+		return
+	}
+	if s.effects == nil {
+		s.effects = map[string][]string{}
+	}
+	if !slices.Contains(s.effects[id], kind) {
+		s.effects[id] = append(s.effects[id], kind)
+	}
 }
 
 func (s *coexistScan) mark(id, sign string) {
@@ -68,6 +96,12 @@ func (s *coexistScan) evidence(r *keenRouter, routing M) {
 			switch issue {
 			case "overlay-overlap", "local-overlap", "duplicate":
 				s.hit(issue)
+				if issue == "overlay-overlap" {
+					s.effect("zerotier", "subnet")
+					if p, ok := nativePrefix(gs(row, "prefix")); ok && len(s.overlay) < 4 && !slices.Contains(s.overlay, p.String()) {
+						s.overlay = append(s.overlay, p.String())
+					}
+				}
 			}
 		}
 	}
@@ -171,8 +205,8 @@ func coexistMarkMatches(s string, value uint64) bool {
 // redirect may still have extra selectors, so it remains a hint, not a verdict.
 func (s *coexistScan) filter(table, text, tun string) {
 	type edge struct {
-		target, iface string
-		dns           bool
+		target                            string
+		dns, tunnel, excludesTunnel, mark bool
 	}
 	routes := map[string][]edge{}
 	for line := range strings.SplitSeq(text, "\n") {
@@ -188,13 +222,8 @@ func (s *coexistScan) filter(table, text, tun string) {
 		if target == "" {
 			continue
 		}
-		switch strings.ToLower(chain) {
-		case "xkeen", "xkeen_force":
-			s.mark("xkeen", "chain")
-		case "hrneo", "hydraroute":
-			s.mark("hydraroute", "chain")
-		case "neofit":
-			s.mark("neofit", "chain")
+		if id := coexistComponent(chain); id != "" {
+			s.mark(id, "chain")
 		}
 		positive := func(flag string) string {
 			i := slices.Index(row, flag)
@@ -203,9 +232,22 @@ func (s *coexistScan) filter(table, text, tun string) {
 			}
 			return row[i+1]
 		}
-		iface := positive("-i")
+		tunnel, excludes := false, false
+		if i := slices.Index(row, "-i"); i > 0 && i+1 < len(row) {
+			iface := row[i+1]
+			matches := iface == tun || strings.HasSuffix(iface, "+") && strings.HasPrefix(tun, strings.TrimSuffix(iface, "+"))
+			tunnel = matches && row[i-1] != "!"
+			excludes = matches == (row[i-1] == "!")
+		}
 		dns := positive("--dport") == "53" || slices.Contains(strings.Split(positive("--dports"), ","), "53")
-		routes[chain] = append(routes[chain], edge{target, iface, dns})
+		mark := (target == "MARK" || target == "CONNMARK") && slices.ContainsFunc(row, func(flag string) bool {
+			switch flag {
+			case "--set-mark", "--set-xmark", "--or-mark", "--and-mark", "--xor-mark", "--restore-mark":
+				return true
+			}
+			return false
+		})
+		routes[chain] = append(routes[chain], edge{target, dns, tunnel, excludes, mark})
 	}
 	for _, pair := range [][2]string{{"FORWARD", "TSK_FORWARD"}, {"POSTROUTING", "TSK_SNAT"}} {
 		first := false
@@ -219,17 +261,19 @@ func (s *coexistScan) filter(table, text, tun string) {
 			}
 		}
 	}
-	if table == "filter" {
-		return
-	}
-	// Each chain has at most four visits, even in a cyclic fixture. A
-	// selector can be on the jump or in the destination chain.
+	// Inherit selectors and the nearest component through helper chains.
+	// Never infer a packet match from a graph path. Bound shared chains,
+	// cycles and duplicate jumps even if a third party generates huge sets.
 	type step struct {
-		chain       string
-		dns, tunnel bool
+		chain, owner                string
+		dns, tunnel, excludesTunnel bool
 	}
 	q := []step{{chain: "PREROUTING"}, {chain: "OUTPUT"}}
+	if table == "filter" {
+		q = []step{{chain: "FORWARD"}}
+	}
 	seen := map[step]bool{}
+	visits := 0
 	for len(q) != 0 {
 		c := q[0]
 		q = q[1:]
@@ -238,24 +282,50 @@ func (s *coexistScan) filter(table, text, tun string) {
 		}
 		seen[c] = true
 		for _, e := range routes[c.chain] {
+			visits++
+			if visits > 32768 || len(q) >= 8192 {
+				if !slices.Contains(s.unread, "chains") {
+					s.unread = append(s.unread, "chains")
+				}
+				return
+			}
 			dns := c.dns || e.dns
-			tunnel := c.tunnel || e.iface != "" && e.iface == tun
-			if c.tunnel && e.iface != "" && e.iface != tun {
+			tunnel := c.tunnel || e.tunnel
+			excludes := c.excludesTunnel || e.excludesTunnel
+			if tunnel && excludes {
 				continue
 			}
 			if len(routes[e.target]) > 0 {
-				q = append(q, step{e.target, dns, tunnel})
+				owner := coexistComponent(e.target)
+				if owner == "" {
+					owner = c.owner
+				}
+				q = append(q, step{e.target, owner, dns, tunnel, excludes})
+			}
+			if table == "filter" {
+				if tunnel && (e.target == "DROP" || e.target == "REJECT") {
+					s.effect(c.owner, "block")
+				}
+				continue
+			}
+			if e.mark {
+				s.effect(c.owner, "mark")
 			}
 			switch e.target {
 			case "TPROXY", "DNAT", "REDIRECT":
 				if dns {
 					s.hit("dns")
+					s.effect(c.owner, "dns")
 				}
 				if tunnel {
 					s.hit("tunnel")
+					s.effect(c.owner, "tunnel")
 				}
 				if e.target == "TPROXY" {
 					s.hit("proxy")
+					s.effect(c.owner, "proxy")
+				} else if !dns && !tunnel {
+					s.effect(c.owner, "redirect")
 				}
 			}
 		}
@@ -318,7 +388,7 @@ func (s *Service) scanCoexistence(ctx context.Context, routing M) M {
 			scan.filter(t, raw, s.tun)
 		}
 	}
-	return M{"components": scan.signs, "findings": scan.hits, "unread": scan.unread}
+	return M{"components": scan.signs, "effects": scan.effects, "overlay_prefixes": scan.overlay, "findings": scan.hits, "unread": scan.unread}
 }
 
 func (s *Service) coexistence(ctx context.Context) (M, error) {

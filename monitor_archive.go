@@ -1,0 +1,290 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// Per-network, opt-in. Write at most the last hour per checkpoint, never
+// rewrite a week on every sample. Slot names and encoded sizes are bounded.
+const archiveHours = 7*24 + 1
+const archiveStale = "Настройки истории или сеть изменились. Обновите страницу."
+const archiveFailure = "Не удалось записать историю. Проверьте накопитель Entware."
+
+type monitorArchive struct {
+	Revision string `json:"revision"`
+	Enabled  bool   `json:"enabled"`
+	saved    int64
+	fault    bool
+	skipped  int
+	restored int
+}
+
+func (a monitorArchive) view() M {
+	return M{"enabled": a.Enabled, "revision": a.Revision, "saved": a.saved, "error": a.fault, "skipped": a.skipped, "restored": a.restored}
+}
+
+type archivePoint struct {
+	At                     int64
+	Seconds                float64
+	Latency                float64
+	Attempted, Invalid, Up bool
+	Online, Total, Routes  int32
+	Delta                  monitorCounters
+	Resources              performanceSample
+	Peers                  [monitorMaxPeers]peerQuality
+}
+type archiveBlock struct {
+	Version                  int
+	Hour                     int64
+	Realm, Revision, Targets string
+	Data                     []byte
+	Digest                   string
+}
+
+func (b archiveBlock) digest() string {
+	return policyRevision(M{"version": b.Version, "hour": b.Hour, "realm": b.Realm, "revision": b.Revision, "targets": b.Targets, "data": b.Data})
+}
+func (a archivePoint) valid() bool {
+	if a.At <= 0 || math.IsNaN(a.Seconds) || a.Seconds < 0 || a.Seconds > 110 || math.IsNaN(a.Latency) || a.Latency < -1 || a.Latency > 60000 ||
+		a.Online < 0 || a.Online > a.Total || a.Total > 1<<20 || a.Routes < -1 || a.Routes > 1<<20 || !a.Resources.valid() {
+		return false
+	}
+	for _, p := range a.Peers {
+		if math.IsNaN(float64(p.RTT)) || p.RTT < -1 || p.RTT > 60000 || p.Path > 3 {
+			return false
+		}
+	}
+	for _, n := range a.Delta {
+		if n < -1 {
+			return false
+		}
+	}
+	return true
+}
+func packPoint(p monitorPoint) archivePoint {
+	a := archivePoint{p.at, p.seconds, p.latency, p.attempted, p.invalid, p.up, int32(p.online), int32(p.total), int32(p.routes), p.delta, unknownPerformance(), p.peerSamples}
+	if p.resources != nil {
+		a.Resources = *p.resources
+	}
+	if a.Seconds > 100 || a.Seconds < 0 {
+		a.Seconds = 0
+	}
+	return a
+}
+func (a archivePoint) unpack(same bool) monitorPoint {
+	p := monitorPoint{at: a.At, seconds: a.Seconds, latency: -1, invalid: a.Invalid, up: a.Up, online: int(a.Online), total: int(a.Total), routes: int(a.Routes), delta: a.Delta, resources: &a.Resources}
+	if same {
+		p.attempted, p.latency, p.peerSamples = a.Attempted, a.Latency, a.Peers
+	}
+	return p
+}
+func (s *Service) monitorArchiveDir(realm string) string {
+	return filepath.Join(s.state, "monitor-archive-"+realm)
+}
+func archiveSlot(dir string, hour int64) string {
+	return filepath.Join(dir, fmt.Sprintf("hour-%03d.json", hour%archiveHours))
+}
+func (s *Service) archiveConfig(realm string) (monitorArchive, error) {
+	a := monitorArchive{Revision: policyRevision(M{"empty": realm})}
+	if !serviceScopeRE.MatchString(realm) {
+		return a, E(archiveStale, 409)
+	}
+	dir := s.monitorArchiveDir(realm)
+	info, e := os.Lstat(dir)
+	if os.IsNotExist(e) {
+		return a, nil
+	}
+	if e != nil || !info.IsDir() {
+		return a, E(archiveFailure, 409)
+	}
+	data, e := readInitFile(filepath.Join(dir, "settings.json"), 1024)
+	if os.IsNotExist(e) {
+		return a, nil
+	}
+	var c monitorArchive
+	if e != nil || !catalogDecode(bytes.NewReader(data), 1024, &c) || !serviceScopeRE.MatchString(c.Revision) {
+		return a, E(archiveFailure, 409)
+	}
+	return c, nil
+}
+func (s *Service) openMonitorArchive(h *monitorHistory, now time.Time) {
+	a, e := s.archiveConfig(h.realm)
+	h.archive = a
+	if e != nil {
+		h.archive.fault = true
+		return
+	}
+	if !a.Enabled {
+		return
+	}
+	dir := s.monitorArchiveDir(h.realm)
+	targets := h.targetRevision()
+	hour := now.Unix() / 3600
+	for slot := hour - archiveHours + 1; slot <= hour; slot++ {
+		raw, e := readInitFile(archiveSlot(dir, slot), 32<<10)
+		if os.IsNotExist(e) {
+			continue
+		}
+		var b archiveBlock
+		if e != nil || !catalogDecode(bytes.NewReader(raw), 32<<10, &b) || b.Version != 1 || b.Digest != b.digest() {
+			h.archive.skipped++
+			continue
+		}
+		if b.Hour != slot || b.Realm != h.realm || b.Revision != a.Revision {
+			continue
+		}
+		size := binary.Size(archivePoint{})
+		if len(b.Data) == 0 || len(b.Data)%size != 0 || len(b.Data) > size*90 {
+			h.archive.skipped++
+			continue
+		}
+		rows := make([]archivePoint, len(b.Data)/size)
+		if binary.Read(bytes.NewReader(b.Data), binary.LittleEndian, rows) != nil {
+			h.archive.skipped++
+			continue
+		}
+		ok := true
+		for i, p := range rows {
+			if p.At/3600 != slot || !p.valid() || i > 0 && rows[i-1].At >= p.At {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			h.archive.skipped++
+			continue
+		}
+		for _, p := range rows {
+			if p.At > now.Unix() || p.At <= now.Unix()-7*86400 {
+				continue
+			}
+			if len(h.points) == 0 {
+				h.points = make([]monitorPoint, 0, monitorCapacity)
+			}
+			if len(h.points) < monitorCapacity {
+				h.points = append(h.points, p.unpack(b.Targets == targets))
+			} else {
+				h.points[h.next] = p.unpack(b.Targets == targets)
+			}
+			h.next = (h.next + 1) % monitorCapacity
+			h.archive.saved = p.At
+		}
+	}
+	h.archive.restored = len(h.points)
+	// Never turn a daemon restart into an artificial counter spike.
+	if h.archive.saved > 0 {
+		h.last = time.Unix(h.archive.saved, 0)
+		for i := range h.prev {
+			h.prev[i] = -1
+		}
+	}
+}
+
+func (s *Service) flushMonitorArchive() {
+	m := &s.monitor
+	m.historyMu.Lock()
+	defer m.historyMu.Unlock()
+	s.persistMonitor(&m.history, true)
+}
+
+// Called under historyMu. Recheck the generation on disk before writing.
+func (s *Service) persistMonitor(h *monitorHistory, force bool) {
+	a := &h.archive
+	if !a.Enabled || len(h.points) == 0 || h.last.IsZero() {
+		return
+	}
+	last := h.last.Unix()
+	if !force && last >= a.saved && last-a.saved < 900 && last/3600 == a.saved/3600 {
+		return
+	}
+	cfg, e := s.archiveConfig(h.realm)
+	if e != nil || cfg.Revision != a.Revision || !cfg.Enabled {
+		a.fault = true
+		return
+	}
+	dir := s.monitorArchiveDir(h.realm)
+	// Finish the previous hour when the timer crossed an hour boundary.
+	from := last / 3600
+	if a.saved > 0 && a.saved/3600 == from-1 {
+		from--
+	}
+	for hour := from; hour <= last/3600; hour++ {
+		var buf bytes.Buffer
+		for i := min(len(h.points), 180); i >= 1; i-- {
+			p := h.points[(h.next+monitorCapacity-i)%monitorCapacity]
+			if p.at/3600 != hour {
+				continue
+			}
+			entry := packPoint(p)
+			if !entry.valid() || binary.Write(&buf, binary.LittleEndian, entry) != nil {
+				a.fault = true
+				return
+			}
+		}
+		if buf.Len() == 0 {
+			continue
+		}
+		b := archiveBlock{Version: 1, Hour: hour, Revision: a.Revision, Realm: h.realm, Targets: h.targetRevision(), Data: buf.Bytes()}
+		b.Digest = b.digest()
+		if buf.Len() > 90*binary.Size(archivePoint{}) || writeJSON(archiveSlot(dir, hour), b) != nil {
+			a.fault = true
+			return
+		}
+	}
+	a.saved = last
+	a.fault = false
+}
+
+func (s *Service) setMonitorArchive(body M) (M, error) {
+	enabled, ok := body["enabled"].(bool)
+	if !ok || len(body) != 4 || body["confirm"] != true || !s.profileGate.TryRLock() {
+		return nil, E(archiveStale, 409)
+	}
+	defer s.profileGate.RUnlock()
+	snap, e := s.ts.snapshot(true)
+	realm := monitorRealm(snap)
+	if e != nil || realm == "" || gs(body, "epoch") != monitorEpoch(snap) {
+		return nil, E(archiveStale, 409)
+	}
+	m := &s.monitor
+	m.historyMu.Lock()
+	defer m.historyMu.Unlock()
+	h := s.bindMonitor(realm)
+	cfg, e := s.archiveConfig(realm)
+	if e != nil {
+		return nil, e
+	}
+	if cfg.Revision != gs(body, "revision") || cfg.Revision != h.archive.Revision {
+		return nil, E(archiveStale, 409)
+	}
+	if enabled == cfg.Enabled && !h.archive.fault {
+		return h.archive.view(), nil
+	}
+	dir := s.monitorArchiveDir(realm)
+	next := monitorArchive{Enabled: enabled, Revision: randHex(32)}
+	if e = writeJSON(filepath.Join(dir, "settings.json"), next); e != nil {
+		return nil, E(archiveFailure, 500)
+	}
+	h.archive = next
+	if enabled {
+		s.persistMonitor(h, true)
+	} else {
+		for i := int64(0); i < archiveHours; i++ {
+			path := archiveSlot(dir, i)
+			info, err := os.Lstat(path)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil || !info.Mode().IsRegular() || os.Remove(path) != nil {
+				h.archive.fault = true
+			}
+		}
+	}
+	return h.archive.view(), nil
+}

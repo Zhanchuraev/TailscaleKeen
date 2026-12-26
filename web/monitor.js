@@ -171,8 +171,9 @@ const panelMonitor=(()=>{
  function latency(){
   const probes=samples.filter(v=>v.ms!==null);
   const lost=samples.length-probes.length;
+  const changes=samples.flatMap((v,i)=>i&&v.ms!==null&&samples[i-1].ms!==null&&v.at-samples[i-1].at<=3&&v.at>=samples[i-1].at?[Math.abs(v.ms-samples[i-1].ms)]:[]);
   const max=Math.max(1,...probes.map(v=>v.ms));
-  const stats=samples.length?`<p>${t('Ответы','Replies')} <b>${probes.length} / ${samples.length}</b> · ${t('Без ответа','Unanswered')} <b>${Math.round(100*lost/samples.length)}%</b> · ${t('Среднее','Average')} <b>${ms(probes.reduce((n,x)=>n+x.ms,0)/probes.length)}</b></p>
+  const stats=samples.length?`<p>${t('Ответы','Replies')} <b>${probes.length} / ${samples.length}</b> · ${t('Без ответа','Unanswered')} <b>${Math.round(100*lost/samples.length)}%</b> · ${t('Среднее','Average')} <b>${ms(probes.reduce((n,x)=>n+x.ms,0)/probes.length)}</b> · ${t('Джиттер','Jitter')} <b>${ms(changes.reduce((a,b)=>a+b,0)/changes.length)}</b></p>
   <div class="mon-plot" role="list" aria-label="ICMP">${samples.map(x=>{
     const alt=stamp(x.at)+' · '+(x.ms===null?t('Без ответа','No reply'):ms(x.ms));
     return `<div role="listitem" title="${alt}" aria-label="${alt}" class="${x.ms===null?'lost':''}"><progress max="${max}" value="${x.ms===null?max:Math.max(max*.04,x.ms)}"></progress></div>`;
@@ -296,20 +297,22 @@ const panelMonitor=(()=>{
  }
  // Leave holes for missing intervals and breaks in each series. Position
  // samples by router timestamps even when the browser clock is different.
- function chart(root,kind){
+ function chart(root,kind,source=historyData.points){
   const speed=kind==='speed';
   const keys=speed?['rx','tx']:['latency','loss'];
   const legend=speed?[t('Приём','Download'),t('Передача','Upload')]:[t('Задержка','Latency'),t('Без ответа','Unanswered')];
   const format=speed?[rate,rate]:[ms,n=>metric(n)?n.toLocaleString(panelLocale,{maximumFractionDigits:1})+'%':'—'];
+  if(kind==='peer'){keys.push('jitter');legend.push(t('Джиттер','Jitter'));format.push(ms)}
+  const traces=['rx','tx','jitter'];
   const end=historyData.server_time,span=periods[period],start=end-span;
   // The server timestamps a bucket at its opening. The initial partial
   // bucket may begin just before the requested period.
-  const points=(historyData.points||[]).filter(p=>p.at>start-historyData.step&&p.at<=end);
+  const points=(source||[]).filter(p=>p.at>start-historyData.step&&p.at<=end);
   if(!points.some(p=>keys.some(k=>metric(p[k])))){
    root.innerHTML='<p class="mon-note">'+(speed?t('Ждём первых замеров скорости.','Waiting for the first traffic samples.'):t('Пока нет результатов фоновых проверок.','No background probes recorded yet.'))+'</p>';
    return;
   }
-  const max=Math.max(1,...points.flatMap(p=>(speed?keys:['latency']).map(k=>metric(p[k])?p[k]:0)));
+  const max=Math.max(1,...points.flatMap(p=>(speed?keys:['latency','jitter']).map(k=>metric(p[k])?p[k]:0)));
   const x=p=>Math.max(0,(p.at-start)*600/span).toFixed(2);
   const stampAt=at=>new Date(at*1000).toLocaleString(panelLocale,period==='week'?{day:'2-digit',month:'2-digit'}:{hour:'2-digit',minute:'2-digit'});
   function line(k,i){
@@ -321,10 +324,10 @@ const panelMonitor=(()=>{
     d+=(adjacent?'L':'M')+x(p)+' '+y.toFixed(2)+(adjacent?'':'h0');
     prev=p;
    }
-   return d?'<path class="traffic-line traffic-'+(i?'tx':'rx')+'" d="'+d+'"/>':'';
+   return d?'<path class="traffic-line traffic-'+traces[i]+'" d="'+d+'"/>':'';
   }
   root.innerHTML='<figure class="mon-history-plot"><figcaption><time></time>'+
-   legend.map((s,i)=>'<span class="traffic-legend traffic-'+(i?'tx':'rx')+'">'+s+' <b></b></span>').join('')+
+   legend.map((s,i)=>'<span class="traffic-legend traffic-'+traces[i]+'">'+s+' <b></b></span>').join('')+
    (speed?'<span class="mon-online"></span>':'')+'</figcaption><div class="traffic-plot">'+
    '<div class="traffic-axis"><span>'+format[0](max)+'</span><span>'+format[0](max/2)+'</span><span>0</span></div>'+
    '<div class="traffic-traces"><svg role="slider" tabindex="0" aria-label="'+legend.join(', ')+'" aria-valuemin="1" aria-valuemax="'+points.length+'" viewBox="0 0 600 100" preserveAspectRatio="none">'+
@@ -363,17 +366,122 @@ const panelMonitor=(()=>{
    '<div class="mon-period" role="group" aria-label="'+t('Период','Time period')+'">'+
    Object.keys(periods).map(p=>'<button type="button" data-period="'+p+'">'+titles[p]+'</button>').join('')+'</div></div>'+
    '<p id="mon-history-state" class="mon-note" role="status"></p><div id="mon-speed"></div>'+
-   '<p class="mon-note">'+t('Панель собирает данные каждую минуту, даже если браузер закрыт. История за семь дней хранится в памяти до перезапуска панели.','The panel samples every minute, even with your browser closed. Up to seven days of data are kept in memory until the panel restarts.')+'</p>'+
+   '<div id="mon-performance"></div>'+
    '<div id="mon-paths"></div><h2>'+t('Фоновая проверка связи','Background connection check')+'</h2>'+
-   '<div class="mon-controls"><label class="outlined-field"><span class="field-caption">'+t('Устройство Tailscale','Tailscale device')+'</span>'+
+   '<div class="mon-controls"><details id="mon-peer-picker" hidden><summary></summary><div id="mon-peer-options"></div></details>'+
+   '<label class="outlined-field"><span class="field-caption">'+t('Устройство Tailscale','Tailscale device')+'</span>'+
    '<select id="mon-watch" disabled></select></label><button type="button" id="mon-apply" class="primary" disabled>'+uiText('Сохранить')+'</button></div>'+
-   '<p id="mon-watch-note" class="mon-note"></p><div id="mon-latency"></div>';
+   '<p id="mon-watch-note" class="mon-note"></p><div id="mon-peer-results"></div><div id="mon-latency"></div>';
+ }
+ let targetRevision='',qualityID='',pathCheck=null,checkingPath=false;
+ const samePeers=(a,b)=>Array.isArray(a)&&a.length===b.length&&a.every((id,i)=>id===b[i]);
+ function syncPeerPicker(btn){
+  const picker=$('#mon-peer-picker'),root=$('#mon-peer-options');
+  const current=historyData.targets,draft=targetDraft??current;
+  const stale=targetDraft!==null&&targetRevision!==historyData.target_revision;
+  const list=peers().filter(p=>p.ID&&address(p));
+  const unknown=draft.filter(id=>!list.some(p=>p.ID===id));
+  const caption=t('Выбрать устройства','Select devices')+' · '+draft.length+' / 4';
+  $('summary',picker).textContent=caption;
+  replace(root,[...unknown.map(ID=>({ID})),...list].map(p=>{
+   const info=address(p)?E(name(p))+'<small>'+E(address(p))+(p.Online===false?t(' · Не в сети',' · Offline'):'')+'</small>':t('Устройство недоступно','Device unavailable');
+   return '<label><input type="checkbox" value="'+E(p.ID)+'"><span>'+info+'</span></label>';
+  }).join('')||'<p class="mon-note">'+t('Нет доступных устройств','No available devices')+'</p>');
+  for(const item of $$('input',root)){
+   item.checked=draft.includes(item.value);
+   item.disabled=targetBusy||historyFailed||stale||(!item.checked&&draft.length>=4);
+  }
+  btn.disabled=targetBusy||historyFailed||stale||unknown.length>0||samePeers(current,draft);
+  const deleting=current.some(id=>!draft.includes(id));
+  const warning=deleting?t('После сохранения история снятых с проверки устройств будет удалена. ','Saving removes the history of deselected devices. '):'';
+  const note=$('#mon-watch-note');
+  note.classList.toggle('mon-attention',stale||deleting);
+  if(stale){
+   replace(note,t('В другой вкладке изменили выбор. ','Selection changed in another tab. ')+'<button type="button" class="link" id="mon-peer-reload">'+t('Принять изменения','Load changes')+'</button>');
+  }else replace(note,warning+t('По одному запросу TSMP в минуту для каждого устройства в сети. Пропущенные проверки в потери не входят.','One TSMP probe per minute for each online device. Skipped probes do not count as loss.'));
+ }
+ function pathEvidence(row){
+  const recent=pathCheck&&historyData.server_time-pathCheck.at<300?pathCheck.data:null;
+  const transition=row.derp_since?t('Переход на DERP · ','Switched to DERP · ')+date(row.derp_since):t('Соединение через DERP','Connected via DERP');
+  let detail=t('Прямой путь не установлен. Проверьте UDP и NAT на этом роутере и на втором устройстве.','No direct path established. Check UDP and NAT on this router and on the other device.');
+  if(recent?.busy)detail=t('Диагностика занята. Повторите через минуту.','Diagnostics busy. Retry in a minute.');
+  else if(recent?.udp===false)detail=t('Роутер не получил ответа по UDP. Фильтрация UDP может мешать прямому соединению.','This router received no UDP reply. UDP filtering can prevent a direct connection.');
+  else if(recent?.mapping_varies===true)detail=t('Внешний адрес или порт UDP меняется в зависимости от назначения. Такой NAT может мешать прямому соединению.','The external UDP address or port varies by destination. This kind of NAT can prevent a direct connection.');
+  else if(recent?.udp===true)detail=t('UDP на этом роутере отвечает. Причина перехода не установлена. Проверьте NAT и сетевые ограничения второго устройства.','UDP responded on this router. The cause is unknown. Check NAT and network restrictions on the other device.');
+  else if(recent)detail=t('Нет данных о доступности UDP. Причина перехода не установлена.','No UDP data available. The cause is unknown.');
+  return '<div class="mon-path-detail"><strong>'+transition+'</strong><p>'+detail+'</p><button id="mon-peer-check" type="button" '+(checkingPath?'disabled':'')+'>'+
+   (checkingPath?t('Идёт проверка…','Checking…'):t('Проверить UDP и NAT','Check UDP and NAT'))+'</button>'+(recent?' <time>'+stamp(pathCheck.at)+'</time>':'')+'</div>';
+ }
+ function paintPeerQuality(){
+  const rows=historyData.peer_quality,root=$('#mon-peer-results'),plot=$('#mon-latency');
+  const selectedRow=rows.find(p=>p.id===qualityID)||rows[0];
+  qualityID=selectedRow?.id||'';
+  if(!selectedRow){replace(root,'');plot.replaceChildren();return}
+  const choice=rows.map(row=>{
+   const p=peers().find(p=>p.ID===row.id);
+   const desc=p?name(p):t('Недоступно','Unavailable');
+   const connection=!p||p.Online===false?labels().offline:labels()[row.path]||'—';
+   return '<button type="button" data-quality="'+E(row.id)+'" aria-pressed="'+(row.id===qualityID)+'"><strong>'+E(desc)+'</strong><small>'+E(connection)+' · '+ms(row.latency)+'</small></button>';
+  }).join('');
+  const q=selectedRow;
+  const stats=[[t('Ответы','Replies'),q.answers+' / '+q.attempts],[t('Задержка','Latency'),ms(q.latency)],
+   [t('Потери','Loss'),metric(q.loss)?q.loss.toLocaleString(panelLocale,{maximumFractionDigits:1})+'%':'—'],[t('Джиттер','Jitter'),ms(q.jitter)]];
+  const connected=peers().some(p=>p.ID===q.id&&p.Online);
+  replace(root,'<div class="mon-peer-list" role="group" aria-label="'+t('Устройства','Devices')+'">'+choice+'</div>'+
+   '<dl class="mon-peer-stats">'+stats.map(([label,value])=>'<div><dt>'+label+'</dt><dd>'+E(value)+'</dd></div>').join('')+'</dl>'+
+   (connected&&q.path==='derp'?pathEvidence(q):'')+
+   '<p class="mon-note">'+t('За выбранный период. Джиттер — средняя разница задержек между соседними успешными проверками.','For the selected period. Jitter is the mean absolute latency change between adjacent successful probes.')+'</p>');
+  chart(plot,'peer',q.points);
+ }
+ async function checkPeerPath(){
+  if(!historyData||checkingPath||!epoch||!session.authenticated)return;
+  const gen=generation;
+  checkingPath=true;
+  paintPeerQuality();
+  try{
+   const reply=await api('/api/monitor/peer-path',{epoch});
+   if(gen!==generation||!session.authenticated||reply?.epoch!==epoch)return;
+   pathCheck=reply.check;
+  }catch{
+   if(gen===generation)toast(t('Не удалось проверить UDP и NAT','Could not check UDP and NAT'),true);
+  }finally{
+   if(gen===generation){
+    checkingPath=false;
+    if(tab==='history'&&historyData?.peer_quality&&$('#mon-peer-results'))paintPeerQuality();
+   }
+  }
+ }
+ function bindPeers(){
+  $('#mon-peer-options').onchange=e=>{
+   if(!historyData||targetBusy||!e.target.matches('input[type=checkbox]'))return;
+   const id=e.target.value,draft=targetDraft??historyData.targets;
+   if(!targetDraft)targetRevision=historyData.target_revision;
+   targetDraft=e.target.checked?[...draft,id]:draft.filter(v=>v!==id);
+   if(samePeers(targetDraft,historyData.targets)){targetDraft=null;targetRevision=''}
+   syncWatch();
+  };
+  $('#mon-watch-note').onclick=e=>{
+   if(e.target.id!=='mon-peer-reload')return;
+   targetDraft=null;targetRevision='';syncWatch();
+  };
+  $('#mon-peer-results').onclick=e=>{
+   if(e.target.id==='mon-peer-check'){void checkPeerPath();return}
+   const item=e.target.closest('button[data-quality]');
+   if(!item||!historyData)return;
+   qualityID=item.dataset.quality;
+   paintPeerQuality();
+   $('[data-quality][aria-pressed=true]')?.focus({preventScroll:true});
+  };
  }
  function syncWatch(){
   const menu=$('#mon-watch');
   if(!menu)return;
   const btn=$('#mon-apply');
   if(!historyData){menu.disabled=btn.disabled=true;return}
+  const multi=Array.isArray(historyData.targets)&&!!historyData.target_revision;
+  $('#mon-peer-picker').hidden=!multi;
+  menu.parentElement.hidden=multi;
+  if(multi){syncPeerPicker(btn);return}
   const current=historyData.target||'',draft=targetDraft??current;
   const list=peers().filter(p=>p.ID&&address(p));
   const available=id=>!id||list.some(p=>p.ID===id);
@@ -403,15 +511,19 @@ const panelMonitor=(()=>{
   const root=$('#mon-speed');
   if(!historyData){
    root.replaceChildren();
+   $('#mon-performance').replaceChildren();
    $('#mon-latency').replaceChildren();
+   if($('#mon-peer-results'))replace($('#mon-peer-results'),'');
    $('#mon-paths').replaceChildren();
    return;
   }
   if(root._sample===historyData||$('.mon-history-plot svg:focus'))return;
   root._sample=historyData;
   chart(root,'speed');
+  if(typeof panelPerformance!=='undefined')panelPerformance.history($('#mon-performance'),historyData,()=>{historyAt=-Infinity;void loadHistory(true)});
   $('#mon-paths').innerHTML=pathTotals();
-  if(historyData.target)chart($('#mon-latency'),'quality');
+  if(Array.isArray(historyData.peer_quality))paintPeerQuality();
+  else if(historyData.target)chart($('#mon-latency'),'quality');
   else $('#mon-latency').replaceChildren();
   const exporter=$('#mon-export-section');
   if(exporter&&!exporter.hasChildNodes()&&typeof panelMonitorExport!=='undefined'){
@@ -440,15 +552,17 @@ const panelMonitor=(()=>{
  }
  async function saveTarget(){
   if(!historyData||targetBusy||targetDraft==null||targetDraft===historyData.target||!session.authenticated||!epoch)return;
-  const gen=generation,target=targetDraft;
+  const gen=generation,target=targetDraft,multi=Array.isArray(target);
+  if(multi&&($('#mon-apply').disabled||targetRevision!==historyData.target_revision))return;
   ++historySeq;
   targetBusy=true;historyBusy=false;
   syncWatch();
   try{
-   const saved=await api('/api/monitor/target',{target,epoch});
+   const saved=await api('/api/monitor/target',multi?{targets:target,epoch,revision:targetRevision}:{target,epoch});
    if(gen!==generation||!session.authenticated)return;
-   if(saved?.target!==target)throw Error();
-   targetDraft=null;
+   if(multi?!samePeers(saved?.targets,target):saved?.target!==target)throw Error();
+   targetDraft=null;targetRevision='';
+   if(multi)$('#mon-peer-picker')?.removeAttribute('open');
    historyData=null;
    toast(t('Фоновая проверка сохранена','Background check saved'));
   }catch{
@@ -469,6 +583,7 @@ const panelMonitor=(()=>{
    paintHistory();
    void loadHistory(true);
   };
+  bindPeers();
   $('#mon-watch').onchange=e=>{targetDraft=e.target.value;syncWatch()};
   $('#mon-apply').onclick=saveTarget;
  }
@@ -594,6 +709,7 @@ const panelMonitor=(()=>{
   panelRecovery.reset();generation++;epoch='';snapshot=null;active=passive=failed=checkError=false;
   historySeq++;historyData=null;historyBusy=historyFailed=targetBusy=false;
   historyAt=-Infinity;targetDraft=null;period='hour';
+  targetRevision=qualityID='';pathCheck=null;checkingPath=false;
   if(typeof panelMonitorExport!=='undefined')panelMonitorExport.reset();
   lastRequest=-Infinity;previouslyChecked=false;filter='';issuesOnly=false;tab='map';selectPeer('');
  }

@@ -10,11 +10,11 @@ import (
 // Snapshots are shared by all browser tabs, never written to flash.
 // Active checks must not block readers of the passive snapshot.
 type networkMonitor struct {
-	passive, active monitorSample
-	coexist         monitorSample
-	exportMu        sync.Mutex
-	historyMu       sync.Mutex
-	history         monitorHistory
+	passive, active   monitorSample
+	coexist, peerPath monitorSample
+	exportMu          sync.Mutex
+	historyMu         sync.Mutex
+	history           monitorHistory
 }
 
 type monitorSample struct {

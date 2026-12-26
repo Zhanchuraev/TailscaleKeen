@@ -12,6 +12,8 @@ var monitorPaths = [...]string{"direct", "derp", "relay"}
 
 type monitorCounters [8]int64 // interface, direct, DERP, peer relay (rx, tx)
 type monitorPoint struct {
+	resources             *performanceSample
+	peerSamples           [monitorMaxPeers]peerQuality
 	at                    int64
 	seconds               float64
 	delta                 monitorCounters // -1 for an unknown interval, 0 for measured idle
@@ -22,6 +24,10 @@ type monitorPoint struct {
 	online, total, routes int
 }
 type monitorHistory struct {
+	selection     string
+	baseline      performanceTicks
+	archive       monitorArchive
+	others        []string
 	realm, target string
 	generation    uint64
 	events        monitorEvents
@@ -93,18 +99,15 @@ func (h *monitorHistory) add(at time.Time, p monitorPoint, counts monitorCounter
 }
 
 func (h *monitorHistory) setTarget(target string) {
-	if h.target == target {
-		return
-	}
-	h.generation++
-	h.target = target
-	for i := range h.points {
-		h.points[i].attempted = false
-		h.points[i].latency = -1
+	if target == "" {
+		h.setTargets(nil)
+	} else {
+		h.setTargets([]string{target})
 	}
 }
 
 type monitorBucket struct {
+	resources           performanceBucket
 	stamp               int64
 	invalid             bool
 	online, total       int
@@ -114,6 +117,7 @@ type monitorBucket struct {
 }
 
 func (b *monitorBucket) include(p monitorPoint) {
+	b.resources.include(p.resources)
 	b.online, b.total = p.online, p.total
 	b.invalid = p.invalid
 	for i := range b.bytes {
@@ -132,6 +136,9 @@ func (b *monitorBucket) include(p monitorPoint) {
 }
 func (b *monitorBucket) point() M {
 	v := M{"at": b.stamp, "online": b.online, "total": b.total, "rx": nil, "tx": nil, "latency": nil, "loss": nil}
+	if r := b.resources.sample(); r != nil {
+		v["resources"] = r
+	}
 	if b.invalid {
 		v["online"], v["total"] = nil, nil
 	}
@@ -168,6 +175,8 @@ func (h *monitorHistory) view(now time.Time, period string, span, step int64) M 
 	var seen [6]bool
 	points := make([]M, 0, span/step+1)
 	var bucket monitorBucket
+	ids := h.monitoredIDs()
+	var quality [monitorMaxPeers]qualityHistory
 	start := 0
 	if len(h.points) == monitorCapacity {
 		start = h.next
@@ -185,6 +194,9 @@ func (h *monitorHistory) view(now time.Time, period string, span, step int64) M 
 			bucket = monitorBucket{stamp: stamp}
 		}
 		bucket.include(p)
+		for k := range ids {
+			quality[k].include(stamp, p.at, p.quality(k))
+		}
 		for j, x := range p.delta[2:] {
 			if x >= 0 {
 				totals[j] += float64(x)
@@ -196,7 +208,12 @@ func (h *monitorHistory) view(now time.Time, period string, span, step int64) M 
 		points = append(points, bucket.point())
 	}
 	alerts, events := h.events.lists(now)
+	series := make([]M, len(ids))
+	for i, id := range ids {
+		series[i] = quality[i].view(id, now.Unix())
+	}
 	return M{"period": period, "server_time": now.Unix(), "step": step, "points": points,
+		"targets": ids, "target_revision": h.targetRevision(), "peer_quality": series,
 		"paths": pathRows(totals, seen), "target": h.target, "alerts": alerts, "events": events}
 }
 

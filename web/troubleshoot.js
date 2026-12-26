@@ -37,7 +37,10 @@ const troublePanel=(function(){
    offline:t('Клиент отключён. Проверьте подключение.','Client offline. Check its connection.'),
    ipv6:t('У клиента нет исходного IPv6 для проверки.','No client IPv6 address for the lookup.'),
    limited:t('Доступна только часть данных.','Incomplete data.'),
-   overlap:t('Есть пересечение с LAN или ZeroTier.','Overlaps LAN or ZeroTier.'),
+   overlap:t('Адрес есть и в локальной таблице, и в Tailscale.','Both the local table and Tailscale cover this address.'),
+   zerotier:t('Сверьте длины префиксов ZeroTier и Tailscale на карте маршрутов.','Compare the ZeroTier and Tailscale prefix lengths on the route map.'),
+   policy_unknown:t('Не удалось однозначно определить маршрут политики. Проверьте доступность её подключений.','No unique policy route was found. Check the connections assigned to this policy.'),
+   policy_differs:t('У политики и маршрута без метки разные пути. Проверьте приоритеты подключений и правила маркировки.','The policy and unmarked lookup differ. Check connection priority and packet marking rules.'),
    multiple:t('Подсеть объявляют несколько узлов. Возможен резерв.','More than one router offers this subnet. This may provide redundancy.'),
    not_accepted:t('Приём маршрутов отключён.','Route acceptance is off.'),
    no_grant:t('В доступе устройств для этой подсети нет разрешения.','No device permission for this subnet.'),
@@ -55,11 +58,16 @@ const troublePanel=(function(){
   const lines=x.paths.map((p,i)=>{
    const note=[...new Set(p.notes||[])].filter(n=>Object.hasOwn(notes,n)).map(n=>notes[n]);
    const path=[p.dev,p.gateway,p.table&&t('таблица ','table ')+p.table].filter(Boolean).join(' · ');
-   const policy=[p.policy,p.policy_dev,p.policy_table&&t('таблица ','table ')+p.policy_table].filter(Boolean).join(' · ');
+   const policy=[p.policy,p.policy_table&&t('таблица ','table ')+p.policy_table].filter(Boolean).join(' · ');
+   const choice=[p.policy_prefix,p.policy_dev,p.policy_gateway,p.policy_provider].filter(Boolean).join(' · ');
+   const wan=p.provider||(['direct','other'].includes(p.kind)?t('Не удалось сопоставить интерфейс с подключением','Interface could not be matched to a connection'):'');
    return `<article class="tr-result"><details ${i?'':'open'}>
     <summary><b>${E(p.ip)}</b> <span class="status-badge ${p.access==='denied'?'warn':''}">${E(kinds[p.kind]||t('Не определено','Undetermined'))}</span> ${p.access==='denied'?E(access.denied):''}</summary>
     <dl>${label(t('Маршрут ядра','Kernel route'),path||'—')}${label(t('Проверка','Lookup'),lookup[p.lookup])}
-    ${label(t('Политика роутера','Router policy'),policy)}${label(t('Подсеть Tailscale','Tailscale subnet'),p.prefix)}${label(t('Узел Tailscale','Tailscale node'),p.peer)}
+    ${label(t('Подключение провайдера','WAN connection'),wan)}
+    ${label(t('Политика клиента','Client policy'),policy|| (x.source!=='router'?t('По умолчанию или не указана','Default or unspecified'):''))}
+    ${label(t('Маршрут политики','Policy route'),choice)}
+    ${label(t('Подсеть Tailscale','Tailscale subnet'),p.prefix)}${label(t('Узел Tailscale','Tailscale node'),p.peer)}
     ${label(t('Доступ','Access'),access[p.access])}</dl>
     ${note.length?`<p class="note">${note.map(E).join(' ')}</p>`:''}</details></article>`;
   }).join('');
@@ -69,12 +77,12 @@ const troublePanel=(function(){
  }
 
  function report(x){
-  const {components,findings:f,unread}=x.sample.data;
+  const {components,effects,overlay_prefixes:prefixes,findings:f,unread}=x.sample.data;
   const items=[];
   function add(test,body,page,label){
    if(test)items.push(`<li>${E(body)} <a href="#${page}">${E(label||pages[page])}</a></li>`);
   }
-  add(f['overlay-overlap'],t('Подсети Tailscale пересекаются с ZeroTier. Проверьте источник.','Tailscale subnets overlap ZeroTier. Review the source.'),'routing');
+  add(f['overlay-overlap'],t('Подсети Tailscale пересекаются с ZeroTier. Проверьте источник.','Tailscale subnets overlap ZeroTier. Review the source.')+(prefixes?.length?' '+prefixes.join(', '):''),'routing');
   add(f['local-overlap'],t('Удалённая сеть пересекается с локальной. Сверьте маски.','A remote subnet overlaps the LAN. Compare prefix lengths.'),'routing');
   add(f.duplicate,t('Один маршрут виден через несколько узлов. Это может быть резерв.','More than one node advertises a route. This can be intentional failover.'),'routing');
   const prio=['66','67','69','70'].filter(p=>f['priority-'+p]).join(', ');
@@ -89,14 +97,27 @@ const troublePanel=(function(){
   if(hook?.state==='risk')items.unshift(`<li>${t('Обработчик обновления может задерживать сеть.','A refresh handler may delay networking.')} <button class="link-button" data-tr-fix>${hook.can_fix?t('Проверить исправление','Review fix'):uiText('Обновление правил сети')}</button></li>`);
   if(!data.tailscale.online)items.unshift(`<li>${t('Нет связи с Tailscale.','Tailscale is offline.')} <a href="#overview">${E(pages.overview)}</a></li>`);
   const evidence={hook:t('обработчик','hook'),service:t('скрипт запуска','startup script'),binary:t('файл программы','binary'),interface:t('интерфейс','interface'),route:t('маршрут','route'),running:t('процесс запущен','running process'),chain:t('правила','rules')};
+  const tips={
+   dns:t('Сверьте перенаправление DNS с настройками MagicDNS.','Compare DNS redirects with your MagicDNS settings.'),
+   mark:t('Сверьте маски меток с правилами Tailscale и выхода в интернет.','Compare packet mark masks with the Tailscale and exit rules.'),
+   proxy:t('Проверьте, на какие адреса и порты действует TPROXY.','Check which addresses and ports match TPROXY.'),
+   tunnel:t('Проверьте условия перенаправления входящих пакетов Tailscale.','Check redirects for inbound Tailscale packets.'),
+   redirect:t('Сверьте порты перенаправления и назначение трафика.','Review redirected ports and destinations.'),
+   block:t('Проверьте, какие пакеты из Tailscale могут попасть под DROP или REJECT.','Check which incoming Tailscale packets may match DROP or REJECT.'),
+   subnet:t('Сравните маски пересекающихся подсетей на карте маршрутов.','Compare overlapping prefix lengths on the route map.')
+  };
   const rows=Object.entries({xkeen:'XKeen',xray:'Xray',zerotier:'ZeroTier',hydraroute:'HydraRoute Neo',neofit:'NeoFit',adguard:'AdGuard Home'}).map(([k,name])=>{
    const signs=(components[k]||[]).map(v=>evidence[v]).filter(Boolean);
-   return `<div><dt>${name}</dt><dd>${signs.length?E(signs.join(' · ')):t('Нет данных','No evidence')}</dd></div>`;
+   const actions=effects?.[k]||[];
+   const extra=actions.filter(v=>['block','mark','redirect'].includes(v));
+   const checks=actions.filter(v=>Object.hasOwn(tips,v)&&!extra.includes(v)).map(v=>tips[v]);
+   if(extra.length)add(true,name+' · '+extra.map(v=>tips[v]).join(' '),'routing');
+   return `<div><dt>${name}</dt><dd>${signs.length?E(signs.join(' · ')):t('Нет данных','No evidence')}${checks.length?`<div>${E(checks.join(' '))}</div>`:''}</dd></div>`;
   }).join('');
   return `<div class="tr-result">
    <h3>${t('Что проверить','Review')} · ${items.length}</h3>
    ${items.length?`<ul>${items.join('')}</ul>`:`<p>${t('В доступных данных пересечений не найдено.','No overlaps found in the available data.')}</p>`}
-   ${unread.length?`<p class="note warn">${t('Неполная проверка. Нет данных','Incomplete check. Unavailable')} · ${E(unread.map(k=>({routes:t('маршруты','routes'),ownership:t('записи панели','panel records')}[k]||k.replace(/^rules/,t('правила','rules')).replace(/-([46])$/,' IPv$1'))).join(', '))}</p>`:''}
+   ${unread.length?`<p class="note warn">${t('Неполная проверка. Нет данных','Incomplete check. Unavailable')} · ${E(unread.map(k=>({routes:t('маршруты','routes'),chains:t('часть цепочек','some chains'),ownership:t('записи панели','panel records')}[k]||k.replace(/^rules/,t('правила','rules')).replace(/-([46])$/,' IPv$1'))).join(', '))}</p>`:''}
    <dl>${rows}</dl>
    <p class="muted small">${t('Проверка','Checked')} ${date(x.sample.at)} · ${t('Маршруты','Routes')} ${date(x.route_at)}. ${t('Установка службы сама по себе не означает конфликт. Условия отдельных пакетов могут различаться.','An installed service alone does not mean a conflict. Actual packet conditions vary.')}</p>
    </div>`;

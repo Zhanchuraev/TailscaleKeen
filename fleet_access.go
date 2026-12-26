@@ -29,6 +29,7 @@ const (
 )
 
 type fleetRuntime struct {
+	speed        fleetSpeedGate
 	files        *taildropAPI
 	fileTransfer fleetTransfer
 	control      fleetControlRuntime

@@ -18,7 +18,7 @@ const fleetPanel=(()=>{
  function render(){
   return intro(title,t('Подключённые панели TailscaleKeen и доступ к этому роутеру из сети Tailscale.','TailscaleKeen panels and access to this router from Tailscale.'),
    `<button type="button" data-fleet-refresh>${icon('refresh')} ${refreshText}</button>`)+
-   `<div id="fleet-content">${tabs([['routers',t('Роутеры','Routers')],['journal',t('Журнал','Journal')],['batch',t('Групповая настройка','Group settings')],['updates',t('Обновления','Updates')],['access',t('Доступ к роутеру','Router access')]],'tab','routers')}
+   `<div id="fleet-content">${tabs([['routers',t('Роутеры','Routers')],...(typeof panelPerformance!=='undefined'?[['performance',t('Производительность','Performance')]]:[]),['journal',t('Журнал','Journal')],['batch',t('Групповая настройка','Group settings')],['updates',t('Обновления','Updates')],['access',t('Доступ к роутеру','Router access')]],'tab','routers')}
     <div data-fleet-status role="status"></div><div data-fleet-body></div></div>`;
  }
  const statusText=r=>({
@@ -137,7 +137,7 @@ const fleetPanel=(()=>{
     <p data-fleet-empty hidden>${t('Ничего не найдено','No matches')}</p>
     <p class="note warn" data-extra-warning hidden>${t('Права получает весь выбранный узел. USB разрешает менять файлы и отправлять их через Taildrop. Публичные ссылки открывают скачивание из интернета. Управление портами позволяет менять Serve и Services.','Permissions apply to the entire selected node. USB allows file changes and Taildrop transfers. Public links allow internet downloads. Port access allows changing Serve and Services.')}</p>
     <p class="note warn" data-fleet-grant-warning hidden>${t('Право на обновление позволит всему выбранному узлу запускать установку панели и официального клиента на этом роутере, в том числе по расписанию. Во время обновления возможен перерыв связи. Разрешайте это только доверенным роутерам.','Update permission lets the entire selected node start panel and official client updates on this router, including scheduled runs. Connectivity can be interrupted. Grant this only to trusted routers.')}</p>
-    <p class="note warn" data-fleet-admin-warning hidden>${t('Весь выбранный узел получит права на просмотр журналов, изменение маршрутов, доступа и Exit Node, резервное копирование, восстановление настроек и перезапуск служб. Включает пробуждение и обновления.','The entire selected node can read logs, change routes, access and exit nodes, back up and restore settings and restart services. Includes wake and update permissions.')}</p>
+    <p class="note warn" data-fleet-admin-warning hidden>${t('Весь выбранный узел получит права на просмотр журналов, изменение маршрутов, доступа и Exit Node, резервное копирование, восстановление настроек и перезапуск служб. Включает пробуждение, обновления и ручной замер скорости до 8 МиБ в минуту.','The entire selected node can read logs, change routes, access and exit nodes, back up and restore settings and restart services. Includes wake, update and manual speed tests up to 8 MiB per minute.')}</p>
     <div class="form-actions"><button type="submit" class="primary">${t('Проверить изменения','Review changes')}</button><button type="button" data-fleet-reset>${t('Сбросить изменения','Discard changes')}</button></div>
    </form>`;
   const form=$('form',body),selectors=$$('[data-fleet-grant]',form);
@@ -189,7 +189,7 @@ const fleetPanel=(()=>{
  function details(state,r){
   const {body,s}=state,local=r.id===s.self.id,v=r.report;
   const admin=!local&&r.role==='admin';
-  if(state.view==='control'&&!admin)state.view='clients';
+  if(['control','speed'].includes(state.view)&&!admin)state.view='clients';
   if(['files','services'].includes(state.view)&&!r.extras?.[state.view])state.view='clients';
   const other=peerList(s).filter(canRead);
   const warnings=r.compare?.overlaps?.length||0;
@@ -199,7 +199,7 @@ const fleetPanel=(()=>{
    <p class="muted">${local?t('Этот роутер','This router'):E(statusText(r))} · TailscaleKeen ${E(r.version)} · Tailscale ${E(v.client_version)}</p>
    ${panelRecovery.summary(v.recovery,true)}
    <dl class="fleet-stats">${[[t('Время работы','Uptime'),durationText(v.uptime)],[t('Нагрузка за 1 мин','1 min load'),load(v)],[t('Занято памяти','Memory used'),memory(v)],[thermalLabel,temperature(r,local)],[t('Маршруты','Routes'),v.route_count]].map(([k,value])=>`<div><dt>${k}</dt><dd>${E(value)}</dd></div>`).join('')}</dl>
-   ${tabs([['clients',t('Клиенты','Clients')],['routes',t('Маршруты','Routes')+(warnings?' · '+warnings:''),warnings?t('Пересечений маршрутов','Route overlaps')+' · '+warnings:''],['settings',local?t('Настройки','Settings'):t('Сравнение','Compare')],...(admin?[['control',adminTitle]]:[]),...(r.extras?.files?[['files',t('Файлы','Files')]]:[]),...(r.extras?.services?[['services',t('Порты и сервисы','Ports and services')]]:[])],'view',state.view)}
+   ${tabs([['clients',t('Клиенты','Clients')],['routes',t('Маршруты','Routes')+(warnings?' · '+warnings:''),warnings?t('Пересечений маршрутов','Route overlaps')+' · '+warnings:''],['settings',local?t('Настройки','Settings'):t('Сравнение','Compare')],...(admin?[['control',adminTitle],['speed',t('Скорость','Speed')]]:[]),...(r.extras?.files?[['files',t('Файлы','Files')]]:[]),...(r.extras?.services?[['services',t('Порты и сервисы','Ports and services')]]:[])],'view',state.view)}
    ${!admin&&!local?`<p class="muted">${t('Чтобы менять настройки, на удалённом роутере в разделе «Доступ к роутеру» дайте право «Администратор роутера» этому устройству','To change settings, open Router access on the other router and grant Router administrator to this device')} · ${E(label(s.self))}.</p>`:''}
    ${!local&&(!r.extras?.files||!r.extras?.services||!r.extras?.publish)?note(r.extras?t('Для работы с USB, публичными ссылками и портами выдайте отдельные права на этом роутере в разделе «Доступ к роутеру».','To use USB, public links and ports, grant separate permissions on this router under Router access.'):t('Для управления файлами и портами нужна панель 1.47.0 или новее.','Files and ports require panel version 1.47.0 or later.')):''}
    <div data-fleet-detail></div>`;
@@ -215,6 +215,11 @@ const fleetPanel=(()=>{
    state.view=view;
    for(const b of $$('[data-fleet-view]',body))b.setAttribute('aria-pressed',String(b.dataset.fleetView===view));
    if(view==='control'&&admin){void control(state,r,pane);return}
+   if(view==='speed'&&admin){
+    const scope=startExtra(state);
+    trackExtra(scope,fleetSpeed.mount(pane,{node:r,self:s.self,realm:s.realm,supported:versionOK(r.version)&&!older(r.version,'1.49.0'),alive:scope.alive}));
+    return;
+   }
    if((view==='files'||view==='services')&&r.extras?.[view]){
     pane.replaceChildren();
     const scope=startExtra(state);
@@ -383,7 +388,7 @@ const fleetPanel=(()=>{
     case 'backups':
      backups(section,m,run);break;
     case 'restart':
-     section.innerHTML=note(t('Перезапуск клиента прервёт соединение Tailscale. Перезапуск панели очистит её историю мониторинга. Роутер продолжит работу.','Restarting the client interrupts Tailscale connectivity. Restarting the panel clears its monitoring history. The router stays on.'))+
+     section.innerHTML=note(t('Перезапуск клиента прервёт соединение Tailscale. После перезапуска панели останутся только сохранённые замеры. Роутер продолжит работу.','Restarting the client interrupts Tailscale connectivity. Only saved samples survive a panel restart. The router stays on.'))+
       '<div class="form-actions"><button type="button" data-run="restart-panel">'+t('Перезапустить панель','Restart panel')+'</button>'+
       '<button type="button" data-run="restart-client">'+t('Перезапустить Tailscale','Restart Tailscale')+'</button></div>';
      for(const btn of $$('[data-run]',section))btn.onclick=()=>run(btn.dataset.run,{},()=>({}));
@@ -934,6 +939,9 @@ const fleetPanel=(()=>{
   if(tab==='access')access(state);
   else if(tab==='updates')updates(state);
   else if(tab==='journal')void journal(state);
+  else if(tab==='performance')panelPerformance.fleet(body,peerList(s).map(r=>({
+   name:label(r),ready:canRead(r),status:statusText(r),performance:canRead(r)&&(r===s.self||r.online)?r.report?.performance:null
+  })));
   else if(tab==='batch'){
    const scope=startExtra(state);
    body.replaceChildren();
@@ -1029,7 +1037,7 @@ const fleetPanel=(()=>{
    void updateStatus(state,scope);
    return;
   }
-  if(!state||!alive(state)||state.busy||state.tab!=='routers'||Date.now()-state.last<60000||document.hidden||preparingPlan||pendingPlan||$('dialog[open]')||state.root.contains(document.activeElement)||$('[data-fleet-query]',state.root)?.value)return;
+  if(!state||!alive(state)||state.busy||!['routers','performance'].includes(state.tab)||Date.now()-state.last<60000||document.hidden||preparingPlan||pendingPlan||$('dialog[open]')||state.root.contains(document.activeElement)||$('[data-fleet-query]',state.root)?.value)return;
   void read(state,state.selected);
  }
  return {render,bind,tick,reset};
