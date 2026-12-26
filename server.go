@@ -36,6 +36,9 @@ type asset struct {
 var staticFiles = map[string]string{
 	"troubleshoot.js":    "text/javascript; charset=utf-8",
 	"fleet.css":          "text/css; charset=utf-8",
+	"fleet-files.js":     "text/javascript; charset=utf-8",
+	"fleet-services.js":  "text/javascript; charset=utf-8",
+	"fleet-batch.js":     "text/javascript; charset=utf-8",
 	"fleet.js":           "text/javascript; charset=utf-8",
 	"admin.js":           "text/javascript; charset=utf-8",
 	"file-queue.css":     "text/css; charset=utf-8",
@@ -111,6 +114,7 @@ func NewApp(state string, svc *Service) (*App, error) {
 	if err := a.acc.ensure(); err != nil {
 		return nil, err
 	}
+	svc.fleet.files = a.files
 	a.failureEpoch = a.acc.epoch()
 	// ETag считается один раз при запуске; содержимое отдаётся прямо из встроенной ФС.
 	paths := map[string]string{"index.html": "text/html; charset=utf-8"}
@@ -720,6 +724,8 @@ func (a *App) doPost(r *http.Request) reply {
 		result, err = svc.checkLANService(r.Context(), data)
 	case path == "/api/fleet-control":
 		result, err = svc.fleetControlView(r.Context(), data)
+	case path == "/api/fleet-extra":
+		result, err = svc.fleetExtraView(r.Context(), data)
 	case path == "/api/fleet-decision":
 		result, err = svc.fleetDecision(r.Context(), data)
 	case path == "/api/fleet-read":

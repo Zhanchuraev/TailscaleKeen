@@ -1,0 +1,289 @@
+package main
+
+import (
+	"context"
+	"maps"
+	"sync"
+	"time"
+)
+
+// Files are never carried in the fleet RPC. The selected router streams
+// its own open USB descriptor to tailscaled. Keep only the last result,
+// scoped to the requesting node and profile; no tokens, paths or filenames.
+type fleetTransfer struct {
+	mu         sync.Mutex
+	owner      [2]string
+	id, status string
+}
+
+func (q *fleetTransfer) view(owner [2]string, id string) M {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.id == "" || q.owner != owner || id != "" && q.id != id {
+		return M{"status": "unknown"}
+	}
+	return M{"status": q.status, "id": q.id}
+}
+
+func (q *fleetTransfer) run(owner [2]string, send func() error) (M, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.status == "sending" {
+		return nil, E(fleetBusy, 429)
+	}
+	id := randHex(16)
+	q.id, q.status, q.owner = id, "sending", owner
+	go func() {
+		status := "sent"
+		if err := send(); err != nil {
+			status = "unknown"
+			if e, ok := asError(err); ok && e.Status < 500 {
+				status = "failed"
+			}
+		}
+		q.mu.Lock()
+		q.status = status
+		q.mu.Unlock()
+	}()
+	return M{"id": id, "status": "sending"}, nil
+}
+
+func (s *Service) fleetTransferAllowed(owner [2]string) bool {
+	snap, e := s.ts.snapshot(true)
+	if e != nil || lanPeerRealm(snap) != owner[0] || !s.catalogOnline(snap) {
+		return false
+	}
+	if idOf(gm(snap, "self")) == owner[1] {
+		return true
+	}
+	acl, e := s.fleetAccess(snap)
+	return e == nil && acl.role(owner[1]) != "none" && acl.extras(owner[1]).Files && catalogPeer(snap, owner[1]).IsValid()
+}
+
+// A browser disappearing does not cancel an accepted transfer. The
+// transfer still stops on grant revocation, network loss or deadline.
+func (s *Service) fleetFileSend(owner [2]string, app *App, v usbVolume, p M) (M, error) {
+	if len(p) != 6 || !dropID.MatchString(gs(p, "target")) || !serviceScopeRE.MatchString(gs(p, "revision")) || !usbIdentity.MatchString(gs(p, "stamp")) {
+		return nil, E(fleetStale, 409)
+	}
+	if !s.profileGate.TryRLock() {
+		return nil, E(fleetBusy, 429)
+	}
+	out, err := s.fleet.fileTransfer.run(owner, func() error {
+		defer s.profileGate.RUnlock()
+		if !s.fleetTransferAllowed(owner) {
+			return E(fleetDenied, 403)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), dropTimeout)
+		defer cancel()
+		go func() {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if !s.fleetTransferAllowed(owner) {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+		return app.sendUSB(ctx, v, p)
+	})
+	if err != nil {
+		s.profileGate.RUnlock()
+	}
+	return out, err
+}
+
+func (s *Service) fleetFilesAction(ctx context.Context, p M, publish bool) (any, error) {
+	owner, ok := ctx.Value(fleetFilesSource{}).([2]string)
+	if !ok || !serviceScopeRE.MatchString(owner[0]) || !lanPeerID.MatchString(owner[1]) || s.fleet.files == nil || ctx.Err() != nil || s.updateActive() {
+		return nil, E(fleetDenied, 403)
+	}
+	return s.fleetFileRequest(ctx, owner, p, publish, usbDisks, s.publicLinks)
+}
+
+func (s *Service) fleetFileRequest(ctx context.Context, owner [2]string, params M, publish bool, disks func() ([]usbVolume, error), links func(M) (M, error)) (M, error) {
+	p := maps.Clone(params)
+	op := gs(p, "action")
+	app := &App{svc: s, files: s.fleet.files}
+	bad := E(fleetStale, 409)
+	switch op {
+	case "links", "copy", "create", "revoke":
+		if !publish {
+			return nil, E(fleetDenied, 403)
+		}
+		return fleetFileLinks(ctx, p, disks, links)
+	case "status":
+		if len(p) != 2 || !linkIDPattern.MatchString(gs(p, "id")) {
+			return nil, bad
+		}
+		return s.fleet.fileTransfer.view(owner, gs(p, "id")), nil
+	case "targets":
+		if len(p) != 1 {
+			return nil, bad
+		}
+		var st dropStatus
+		if app.files.metadata(ctx, "status", &st) != nil || dropRevision(st) == "" {
+			return nil, E(fleetOffline, 502)
+		}
+		targets, _, e := app.files.targets(st)
+		if e != nil {
+			return nil, e
+		}
+		return M{"revision": dropRevision(st), "targets": targets}, nil
+	case "list", "mkdir", "move", "send", "prepare":
+	default:
+		return nil, E(fleetDenied, 403)
+	}
+	volumes, e := disks()
+	if e != nil {
+		return nil, e
+	}
+	if op == "list" {
+		delete(p, "action")
+		items, err := usbManagerList(volumes, p)
+		if err != nil {
+			return nil, err
+		}
+		if job := s.fleet.fileTransfer.view(owner, ""); gs(job, "status") == "sending" {
+			items["transfer"] = job
+		}
+		return items, nil
+	}
+	if p["confirm"] != true || ctx.Err() != nil {
+		return nil, bad
+	}
+	delete(p, "confirm")
+	v, e := usbFind(volumes, gs(p, "volume"))
+	if e != nil {
+		return nil, e
+	}
+	if op == "prepare" {
+		if len(p) != 2 || v.Base != usbEntware {
+			return nil, bad
+		}
+		e = v.prepare()
+	} else {
+		if !v.allows(gs(p, "path")) {
+			return nil, bad
+		}
+		if op == "send" {
+			return s.fleetFileSend(owner, app, v, p)
+		}
+		e = app.mutateUSB(ctx, v, p)
+	}
+	if e != nil {
+		return nil, e
+	}
+	return M{"ok": true}, nil
+}
+
+// Reuse an existing origin, or the native router's suggested loopback
+// listener. The caller cannot select a bind address, arbitrary port or
+// proxy. Native configuration and publication settings stay local.
+func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error), links func(M) (M, error)) (M, error) {
+	view, e := links(nil)
+	if e != nil {
+		return nil, e
+	}
+	op := gs(p, "action")
+	rev := gs(view, "revision")
+	rows, _ := view["links"].([]M)
+	public := make([]M, 0, len(rows))
+	origins := []M{}
+	byKey := map[string]M{}
+	for _, r := range rows {
+		l := M{}
+		for _, k := range []string{"id", "name", "domain", "folder", "active", "available", "protected", "expires", "downloads", "limit", "exhausted", "setup"} {
+			l[k] = r[k]
+		}
+		public = append(public, l)
+		if !gb(r, "active") || byKey[gs(r, "domain")] != nil {
+			continue
+		}
+		bind := gs(r, "bind")
+		if gs(r, "mode") == "vps" {
+			bind = ""
+		}
+		byKey[gs(r, "domain")] = M{"mode": r["mode"], "domain": r["domain"], "peer": r["peer"], "bind": bind, "port": r["port"]}
+		origins = append(origins, M{"domain": r["domain"], "mode": r["mode"], "port": r["port"], "setup": r["setup"]})
+	}
+	if hint := gs(view, "keendns"); hint != "" && byKey[hint] == nil && !gb(view, "cloudPortUnsupported") {
+		if port, ok := view["suggest"].(int); ok && port >= 18100 && port < 18400 {
+			byKey[hint] = M{"mode": "keendns", "domain": hint, "peer": "", "bind": "127.0.0.1", "port": port}
+			origins = append(origins, M{"domain": hint, "mode": "keendns", "port": port})
+		}
+	}
+	if op == "links" && len(p) == 1 {
+		return M{"revision": rev, "links": public, "origins": origins}, nil
+	}
+	bad := E(fleetStale, 409)
+	if rev == "" || rev != gs(p, "revision") || ctx.Err() != nil {
+		return nil, bad
+	}
+	if op == "copy" && len(p) == 3 {
+		for _, r := range rows {
+			if gs(r, "id") == gs(p, "id") && gb(r, "active") && gb(r, "available") {
+				return M{"url": r["url"]}, nil
+			}
+		}
+		return nil, bad
+	}
+	if p["confirm"] != true {
+		return nil, bad
+	}
+	if op == "revoke" && len(p) == 4 {
+		if _, e = links(p); e != nil {
+			return nil, e
+		}
+		return M{"ok": true}, nil
+	}
+	if op != "create" || len(p) != 12 {
+		return nil, bad
+	}
+	req := maps.Clone(byKey[gs(p, "domain")])
+	if req == nil || !fleetSamePort(req["port"], p["port"]) {
+		return nil, bad
+	}
+	vols, e := disks()
+	if e != nil {
+		return nil, e
+	}
+	v, e := usbFind(vols, gs(p, "volume"))
+	if e != nil {
+		return nil, e
+	}
+	f, st, e := v.managerOpen(gs(p, "path"), gs(p, "stamp"))
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	if p["folder"] != st.IsDir() || ctx.Err() != nil {
+		return nil, bad
+	}
+	for _, k := range []string{"action", "confirm", "volume", "path", "revision", "folder", "limit", "password", "expires"} {
+		req[k] = p[k]
+	}
+	req["autoCheck"] = false
+	after, e := links(req)
+	if e != nil {
+		return nil, e
+	}
+	result, _ := after["links"].([]M)
+	if len(result) != len(rows)+1 {
+		return nil, bad
+	}
+	created := result[len(rows)]
+	return M{"ok": true, "id": created["id"], "setup": created["setup"]}, nil
+}
+
+func fleetSamePort(actual, supplied any) bool {
+	a, ok := nativeInteger(actual, 1024, 65535)
+	b, valid := nativeInteger(supplied, 1024, 65535)
+	return ok && valid && a == b
+}

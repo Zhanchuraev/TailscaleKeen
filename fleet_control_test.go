@@ -59,7 +59,7 @@ func TestFleetControlPeer(t *testing.T) {
 	realm := lanPeerRealm(snap)
 	grant := func(role string) {
 		t.Helper()
-		if err := writeJSON(s.fleetPath(realm), fleetAccess{realm, []fleetGrant{{"node9", role}}}); err != nil {
+		if err := writeJSON(s.fleetPath(realm), fleetAccess{realm, []fleetGrant{{ID: "node9", Role: role}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -92,7 +92,7 @@ func TestFleetControlPeer(t *testing.T) {
 	if view == nil || view.Error != "" {
 		t.Fatal("no view", view)
 	}
-	if _, _, e := s.fleetChange(M{"revision": fleetAccess{realm, []fleetGrant{{"node9", "admin"}}}.revision(), "grants": []fleetGrant{{"node9", "manage"}}}, snap); e != nil {
+	if _, _, e := s.fleetChange(M{"revision": fleetAccess{realm, []fleetGrant{{ID: "node9", Role: "admin"}}}.revision(), "grants": []fleetGrant{{ID: "node9", Role: "manage"}}}, snap); e != nil {
 		t.Fatal("downgrade denied", e)
 	}
 	invalid := fleetControlCommand{Step: "plan", Action: "settings", Values: M{"auth_key": "scope"}, Revision: view.Revision}

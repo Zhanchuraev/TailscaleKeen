@@ -29,17 +29,20 @@ const (
 )
 
 type fleetRuntime struct {
-	control   fleetControlRuntime
-	queue     fleetQueue
-	installMu sync.Mutex
-	mu        sync.Mutex
-	viewing   atomic.Bool
-	serving   atomic.Int32
-	lastWake  time.Time
+	files        *taildropAPI
+	fileTransfer fleetTransfer
+	control      fleetControlRuntime
+	queue        fleetQueue
+	installMu    sync.Mutex
+	mu           sync.Mutex
+	viewing      atomic.Bool
+	serving      atomic.Int32
+	lastWake     time.Time
 }
 type fleetGrant struct {
-	ID   string `json:"id"`
-	Role string `json:"role"`
+	ID     string      `json:"id"`
+	Role   string      `json:"role"`
+	Extras fleetExtras `json:"extras,omitzero"`
 }
 type fleetAccess struct {
 	Realm  string       `json:"realm"`
@@ -51,7 +54,7 @@ func (c fleetAccess) valid(self string) bool {
 		return false
 	}
 	for i, g := range c.Grants {
-		if !lanPeerID.MatchString(g.ID) || g.ID == self || !fleetRole(g.Role) || i > 0 && c.Grants[i-1].ID >= g.ID {
+		if !lanPeerID.MatchString(g.ID) || g.ID == self || !fleetRole(g.Role) || !g.Extras.valid() || i > 0 && c.Grants[i-1].ID >= g.ID {
 			return false
 		}
 	}
@@ -109,7 +112,7 @@ func (s *Service) fleetChange(p, snap M) (fleetAccess, fleetAccess, error) {
 	for _, g := range next.Grants {
 		// Preserve the ability to revoke offline, expired and absent peers.
 		prior := old.role(g.ID)
-		if prior == g.Role || prior == "admin" || prior == "manage" && g.Role != "admin" || prior != "none" && g.Role == "view" {
+		if old.extras(g.ID).covers(g.Extras) && (prior == g.Role || prior == "admin" || prior == "manage" && g.Role != "admin" || prior != "none" && g.Role == "view") {
 			continue
 		}
 		if !s.catalogOnline(snap) || !lanServiceReady(snap) || known[g.ID] == "" {
@@ -129,16 +132,19 @@ func (s *Service) planFleetAccess(p, snap, preview M) error {
 	roles := map[string]string{"admin": "Администратор роутера", "none": "Нет доступа", "view": "Просмотр", "wake": "Просмотр и пробуждение", "update": "Просмотр и обновления", "manage": "Просмотр, пробуждение и обновления"}
 	addedAdmin := false
 	addedUpdate := false
+	seen := map[string]bool{}
 	for _, g := range append(slices.Clone(old.Grants), next.Grants...) {
 		before, after := old.role(g.ID), next.role(g.ID)
-		if before == after || g.Role == after && before != "none" {
+		first, last := old.extras(g.ID), next.extras(g.ID)
+		if seen[g.ID] || before == after && first == last {
 			continue
 		}
+		seen[g.ID] = true
 		name := known[g.ID]
 		if name == "" {
 			name = g.ID
 		}
-		changes = append(changes, M{"name": name, "before": roles[before], "after": roles[after]})
+		changes = append(changes, M{"name": name, "before": roles[before] + first.label(), "after": roles[after] + last.label()})
 		addedAdmin = addedAdmin || after == "admin"
 		addedUpdate = addedUpdate || fleetCanUpdate(after) && !fleetCanUpdate(before)
 	}

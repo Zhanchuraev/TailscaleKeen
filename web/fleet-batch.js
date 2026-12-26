@@ -1,0 +1,215 @@
+'use strict';
+
+// Keep the queue in this view. Only the current router has a ticket or a
+// trial. Leaving the view never commits a trial and never starts another one.
+const fleetBatch=(()=>{
+ const t=serveText;
+ const fields=['accept_dns','accept_routes','snat','stateful'];
+ const wireNames={accept_dns:'Принимать DNS',accept_routes:'Принимать маршруты',snat:'SNAT',stateful:'Фильтрация с учётом состояния'};
+ const flag=v=>v?t('Включено','On'):t('Выключено','Off');
+ const unchanged=t('Оставить как есть','Leave unchanged');
+ const incomplete=t('Не удалось сверить настройки. Обновите список роутеров.','Could not verify settings. Refresh the router list.');
+ const busy=t('На роутере уже идёт проверка изменений.','This router already has a trial in progress.');
+ const uncertain=t('Проверьте результат в разделе «Роутеры → Управление» перед новой попыткой.','Check the outcome under Routers → Manage before trying again.');
+ const waiting=t('В очереди','Queued');
+ const id32=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
+ const eligible=node=>node.online&&node.status==='ready'&&node.role==='admin';
+ const same=(settings,expected)=>Object.keys(expected).every(k=>settings[k]===expected[k]);
+ const trialOK=p=>p?.owner===true&&id32(p.id)&&p.action==='settings'&&p.failed===false&&
+  Number.isInteger(p.seconds)&&p.seconds>0&&p.seconds<=120;
+ const label=node=>[node.name||node.id,node.ip].join(' · ');
+ const button=(key,title,primary=false)=>'<button type="button" data-batch="'+key+'"'+(primary?' class="primary"':'')+'>'+E(title)+'</button>';
+
+ // A later peer can have changed since the group review. Bind the new
+ // one-use plan to the reviewed router, revision and exact boolean deltas.
+ function matches(plan,row){
+  const keys=Object.keys(row.patch);
+  const changes=plan?.changes;
+  const wire=v=>v?'Включено':'Выключено';
+  return id32(plan?.id)&&plan.action==='fleet-control'&&plan.message&&Array.isArray(changes)&&
+   changes.length===keys.length+1&&changes[0]?.name==='Роутер'&&changes[0].after===row.node.ip&&
+   keys.every(k=>changes.some(c=>c?.name===wireNames[k]&&c.before===wire(row.before[k])&&c.after===wire(row.patch[k])));
+ }
+
+ function mount(root,{state,alive,refresh}){
+  const abort=new AbortController(),realm=state.realm;
+  const nodes=state.peers.filter(node=>state.ready&&node.id!==state.self.id&&eligible(node));
+  let phase='edit',clock,current,rows=[],work=[];
+  const selected=new Set(),values={};
+  const get=key=>root.querySelector('[data-batch="'+key+'"]');
+  const active=()=>!abort.signal.aborted&&root.isConnected&&alive()&&state.realm===realm;
+  const changed=()=>active()&&phase!=='end'&&(selected.size>0||Object.keys(values).length>0);
+  const dispose=()=>{clearInterval(clock);abort.abort()};
+  const scope=row=>({realm,source:row.node.id});
+  const ready=()=>active()&&state.ready&&current&&eligible(current.node);
+  async function request(url,body,timeout=45000){
+   if(!ready())throw Error(incomplete);
+   const response=await api(url,body,AbortSignal.any([abort.signal,AbortSignal.timeout(timeout)]));
+   if(!active())throw Error(incomplete);
+   return response;
+  }
+  async function read(row){
+   const view=await request('/api/fleet-control',scope(row));
+   if(view?.source!==row.node.id||!/^[a-f0-9]{64}$/.test(view.revision)||view.pending===undefined||
+     !fields.every(k=>typeof view.network?.settings?.[k]==='boolean'))throw Error(incomplete);
+   return view;
+  }
+  function bind(key,fn){
+   const target=get(key);
+   if(target)target.onclick=()=>{if(active()&&target.isConnected&&!target.disabled)fn()};
+  }
+  function edit(){
+   phase='edit';
+   root.innerHTML='<section class="fleet-control"><h3>'+t('Выберите роутеры','Select routers')+'</h3>'+
+    '<p class="muted">'+t('В списке только те роутеры, которые сейчас в сети и разрешают этой панели управлять настройками. Настройки этого роутера сохранятся.','Only online remote routers with administrator access are listed. This router keeps its own settings.')+'</p>'+
+    (nodes.length?nodes.map((node,i)=>'<label class="check-row"><input type="checkbox" data-batch-node="'+i+'"'+(selected.has(node)?' checked':'')+'><span>'+E(label(node))+'</span></label>').join('')+
+    '<div class="keyline"></div><h3>'+t('Подсети и DNS','Subnets and DNS')+'</h3>'+
+    fields.map(k=>'<label>'+E(labels[k])+'<select name="'+k+'">'+
+     [['',unchanged],['on',flag(true)],['off',flag(false)]].map(([value,title])=>
+       '<option value="'+value+'"'+(value&&values[k]===(value==='on')?' selected':'')+'>'+E(title)+'</option>').join('')+'</select></label>').join('')+
+    '<p class="muted">'+t('Изменятся только выбранные параметры. Опубликованные маршруты и Exit Node сохранятся.','Only selected settings will change. Published routes and Exit Node will stay as configured.')+'</p>'+
+    '<div class="form-actions">'+button('review',t('Проверить изменения','Review changes'),true)+'</div>':
+    '<p class="note">'+t('Нет доступных роутеров. На нужном роутере откройте «Доступ к роутеру» и проверьте роль этой панели.','No eligible routers. Open Router access on the destination and check the role granted to this panel.')+'</p>')+'</section>';
+   if(!nodes.length)return;
+   decorateFields(root);
+   function update(){get('review').disabled=!selected.size||!Object.keys(values).length}
+   for(const input of root.querySelectorAll('[data-batch-node]')){
+    const node=nodes[Number(input.dataset.batchNode)];
+    input.onchange=()=>{if(input.checked)selected.add(node);else selected.delete(node);update()};
+   }
+   for(const select of root.querySelectorAll('select')){
+    select.onchange=()=>{
+     if(select.value==='')delete values[select.name];
+     else values[select.name]=select.value==='on';
+     update();
+    };
+   }
+   update();
+   bind('review',review);
+  }
+  function draw(message,buttons='',warn=false){
+   const list=rows.map(row=>{
+    const delta=Object.entries(row.patch||{}).map(([k,v])=>'<div>'+E(labels[k])+' · '+flag(row.before[k])+' → '+flag(v)+'</div>').join('');
+    return '<li><span><bdi>'+E(label(row.node))+'</bdi>'+delta+'</span><strong>'+E(row.status)+'</strong></li>';
+   }).join('');
+   root.innerHTML='<section class="fleet-control"><h3>'+t('Изменения по роутерам','Changes by router')+'</h3><ul class="fleet-events">'+list+
+    '</ul><div tabindex="-1" data-batch="status" role="status" class="fleet-trial '+(warn?'note warn':'muted')+'">'+E(message)+'</div>'+
+    '<div class="form-actions">'+buttons+'</div></section>';
+   get('status').focus({preventScroll:true});
+  }
+  function finish(message,warn=false){
+   phase='end';
+   clearInterval(clock);
+   for(const row of rows)if(row.status===waiting)row.status=t('Пропущен','Skipped');
+   draw(message,button('refresh',t('Обновить список','Refresh list')),warn);
+   bind('refresh',refresh);
+  }
+  function stop(err){
+   if(!active())return;
+   const unknown=['apply','trial','decision'].includes(phase);
+   current.status=unknown?t('Проверьте результат','Check status'):t('Не применено','Not applied');
+   finish(label(current.node)+' · '+err.message+' '+t('Очередь остановлена.','Queue stopped.')+(unknown?' '+uncertain:''),true);
+  }
+  async function review(){
+   if(phase!=='edit')return;
+   phase='read';
+   rows=nodes.filter(node=>selected.has(node)).map(node=>({node,status:waiting}));
+   try{
+    for(const row of rows){
+     current=row;
+     draw(t('Проверяю настройки','Checking settings')+' · '+label(row.node));
+     const view=await read(row);
+     if(view.pending)throw Error(busy);
+     row.revision=view.revision;
+     row.before=view.network.settings;
+     row.patch=Object.fromEntries(Object.entries(values).filter(([k,v])=>row.before[k]!==v));
+     row.desired={...row.before,...row.patch};
+     if(!Object.keys(row.patch).length)row.status=t('Без изменений','Unchanged');
+    }
+    work=rows.filter(row=>Object.keys(row.patch).length);
+    phase='preview';
+    draw(work.length?t('Проверьте связь на каждом роутере и подтвердите изменения в течение 2 минут. Иначе роутер вернёт прежние настройки, а очередь остановится. Подтверждённые изменения сохранятся.','Check connectivity and confirm each router within 2 minutes. Otherwise it will revert and the queue will stop. Previously confirmed changes will remain.'):
+     t('Выбранные параметры уже совпадают.','Selected settings already match.'),
+     (work.length?button('start',t('Применить по очереди','Apply in sequence')+' · '+work.length,true):'')+button('back',t('Назад','Back')),!!work.length);
+    bind('back',edit);
+    bind('start',next);
+   }catch(e){stop(e)}
+  }
+  // Plan just in time. Fleet tickets expire after 180 seconds, while the
+  // administrator may need two minutes to verify *each* previous router.
+  async function next(){
+   if(!work.length){finish(t('Изменения сохранены и проверены.','Changes saved and verified.'));return}
+   const row=current=work.shift();
+   phase='plan';
+   try{
+    row.status=t('Сверка','Verifying');
+    draw(t('Проверяю перед применением','Checking before applying')+' · '+label(row.node));
+    const params={...scope(row),action:'settings',revision:row.revision,values:row.patch};
+    const plan=await request('/api/actions/plan',{action:'fleet-control',params},90000);
+    if(!matches(plan,row)){
+     if(id32(plan?.id))await request('/api/actions/cancel',{plan_id:plan.id});
+     throw Error(incomplete);
+    }
+    phase='apply';
+    row.status=t('Применение','Applying');
+    draw(t('Пробное применение','Applying trial settings')+' · '+label(row.node));
+    const task=await request('/api/actions/apply',{plan_id:plan.id});
+    if(!/^[a-f0-9]{24}$/.test(task?.id))throw Error(incomplete);
+    const started=Date.now();
+    let job;
+    do{
+     if(job)await new Promise(resolve=>setTimeout(resolve,1100));
+     if(Date.now()-started>=90000)throw Error(incomplete);
+     job=await request('/api/jobs/'+task.id);
+     if(job?.id!==task.id)throw Error(incomplete);
+    }while(job.state==='running');
+    if(job.state!=='done'||job.result?.ok!==true||!trialOK(job.result.pending))throw Error(incomplete);
+    const sentAt=Date.now(),view=await read(row);
+    if(!trialOK(view.pending)||job.result.pending.id!==view.pending.id||!same(view.network.settings,row.desired))throw Error(incomplete);
+    trial(row,view.pending,sentAt+1000*view.pending.seconds);
+   }catch(e){stop(e)}
+  }
+  function trial(row,pending,deadline){
+   phase='trial';
+   row.status=t('Проверьте связь','Check connection');
+   const keep=work.length?t('Сохранить и продолжить','Save and continue'):t('Сохранить изменения','Keep changes');
+   draw(label(row.node)+' · '+t('Проверьте доступ к сети. До возврата настроек','Check network access. Time to rollback'),
+    button('keep',keep,true)+(work.length?button('halt',t('Сохранить и остановиться','Save and stop')):'')+
+    button('undo',t('Вернуть и остановиться','Undo and stop')),true);
+   const timer=document.createElement('strong');
+   timer.setAttribute('role','timer');timer.dataset.trialTime='';
+   get('status').append(' ',timer);
+   const expire=()=>stop(Error(t('Время подтверждения истекло.','The confirmation period expired.')));
+   function tick(){
+    if(!active()||phase!=='trial'){clearInterval(clock);return}
+    const left=Math.max(0,Math.ceil((deadline-Date.now())/1000));
+    timer.textContent=Math.floor(left/60)+':'+String(left%60).padStart(2,'0');
+    if(!left)expire();
+   }
+   async function decide(undo,halt){
+    if(phase!=='trial'||!ready()||row!==current)return;
+    if(Date.now()>=deadline){expire();return}
+    phase='decision';
+    clearInterval(clock);
+    row.status=undo?t('Возврат','Reverting'):t('Сохранение','Saving');
+    draw(t('Сверяю результат','Verifying result')+' · '+label(row.node));
+    try{
+     const answer=await request('/api/fleet-decision',{...scope(row),id:pending.id,decision:undo?'undo':'confirm'},90000);
+     if(answer?.ok!==true)throw Error(incomplete);
+     const view=await read(row);
+     if(view.pending||!same(view.network.settings,undo?row.before:row.desired))throw Error(incomplete);
+     row.status=undo?t('Настройки возвращены','Reverted'):t('Сохранено','Saved');
+     if(halt)finish(t('Очередь остановлена. Сохранённые ранее изменения остались в силе.','Queue stopped. Previously saved changes remain in effect.'));
+     else await next();
+    }catch(e){stop(e)}
+   }
+   bind('keep',()=>decide(false,false));
+   bind('halt',()=>decide(false,true));
+   bind('undo',()=>decide(true,true));
+   clock=setInterval(tick,500);tick();
+  }
+  edit();
+  return {changed,dispose};
+ }
+ return {mount};
+})();

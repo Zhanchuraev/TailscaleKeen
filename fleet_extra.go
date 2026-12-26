@@ -1,0 +1,227 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// Extra permissions never follow from a network role. omitzero on the grant
+// keeps a legacy access file and its revision unchanged until explicitly edited.
+type fleetExtras struct {
+	Files    bool `json:"files,omitempty"`
+	Publish  bool `json:"publish,omitempty"`
+	Services bool `json:"services,omitempty"`
+}
+type fleetExtrasKey struct{}
+type fleetFilesSource struct{}
+
+func fleetExtraLogName(name string) bool {
+	switch name {
+	case "fleet_usb_mkdir", "fleet_usb_move", "fleet_usb_prepare", "fleet_usb_send",
+		"fleet_link_create", "fleet_link_revoke", "fleet_service_apply", "fleet_change_failed":
+		return true
+	}
+	return false
+}
+
+var fleetLocalExtras = fleetExtras{Files: true, Publish: true, Services: true}
+
+func (x fleetExtras) valid() bool { return !x.Publish || x.Files }
+func (x fleetExtras) covers(next fleetExtras) bool {
+	return (!next.Files || x.Files) && (!next.Publish || x.Publish) && (!next.Services || x.Services)
+}
+func (x fleetExtras) label() string {
+	var names []string
+	if x.Files {
+		names = append(names, "USB и Taildrop")
+	}
+	if x.Publish {
+		names = append(names, "Публичные ссылки")
+	}
+	if x.Services {
+		names = append(names, "Порты и сервисы")
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return " + " + strings.Join(names, ", ")
+}
+func (c fleetAccess) extras(id string) fleetExtras {
+	for _, g := range c.Grants {
+		if g.ID == id {
+			return g.Extras
+		}
+	}
+	return fleetExtras{}
+}
+func (x fleetExtras) allows(kind, role string) bool {
+	if !fleetRole(role) || !x.valid() {
+		return false
+	}
+	switch kind {
+	case "files":
+		return x.Files
+	case "services":
+		return x.Services
+	case "journal":
+		return role == "admin"
+	}
+	return false
+}
+
+type fleetExtraCommand struct {
+	Kind   string `json:"kind"`
+	Params M      `json:"params"`
+}
+type fleetExtraResult struct {
+	Data  json.RawMessage `json:"data,omitempty"`
+	Error string          `json:"error,omitempty"`
+}
+
+func (v fleetExtraResult) valid() bool {
+	switch v.Error {
+	case "denied", "stale", "busy", "failed":
+		return len(v.Data) == 0
+	case "":
+		return len(v.Data) > 1 && len(v.Data) <= 310<<10 && v.Data[0] == '{' && json.Valid(v.Data)
+	}
+	return false
+}
+func (c fleetExtraCommand) timeout() time.Duration {
+	switch c.Kind {
+	case "journal":
+		return 12 * time.Second
+	case "services":
+		return 70 * time.Second
+	default:
+		return 100 * time.Second
+	}
+}
+func (c fleetExtraCommand) valid() bool {
+	if len(c.Params) > 32 || gs(c.Params, "action") == "" || len(jsonBytes(c.Params)) > 60<<10 {
+		return false
+	}
+	switch c.Kind {
+	case "files", "services":
+		return true // Dedicated dispatchers enforce per-action schemas.
+	case "journal":
+		return len(c.Params) == 1 && gs(c.Params, "action") == "recent"
+	}
+	return false
+}
+
+// Both local and remote calls run with the selected profile pinned. The
+// receiving panel checks the caller and its on-disk grant inside answerFleet.
+// Never forward an error string, cookie, command output or arbitrary endpoint.
+func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fleetExtraCommand, rights fleetExtras) *fleetExtraResult {
+	failure := &fleetExtraResult{Error: "failed"}
+	if !c.valid() || ctx.Err() != nil || s.updateActive() {
+		return failure
+	}
+	var data any
+	var err error
+	switch c.Kind {
+	case "files":
+		if !rights.Files {
+			return &fleetExtraResult{Error: "denied"}
+		}
+		ctx = context.WithValue(ctx, fleetFilesSource{}, [2]string{lanPeerRealm(snap), source})
+		data, err = s.fleetFilesAction(ctx, c.Params, rights.Publish)
+	case "services":
+		if !rights.Services {
+			return &fleetExtraResult{Error: "denied"}
+		}
+		data, err = s.fleetServicesAction(context.WithValue(ctx, fleetServicesSource{}, [2]string{lanPeerRealm(snap), source}), c.Params)
+	case "journal":
+		realm := monitorRealm(snap)
+		_, alerts, events := s.fleetMonitoring(realm)
+		data = M{"logs": s.fleetJournalRows(realm, true), "alerts": alerts, "events": events}
+	}
+	// Record only a fixed event name and profile. Never record the submitted
+	// file name, link, password, revision, or the service parameters.
+	if c.Params["confirm"] == true {
+		event := map[string]string{
+			"files/mkdir": "fleet_usb_mkdir", "files/move": "fleet_usb_move", "files/prepare": "fleet_usb_prepare",
+			"files/send": "fleet_usb_send", "files/create": "fleet_link_create", "files/revoke": "fleet_link_revoke",
+			"services/apply": "fleet_service_apply",
+		}[c.Kind+"/"+gs(c.Params, "action")]
+		if event != "" {
+			if err != nil {
+				event = "fleet_change_failed"
+			}
+			s.event(event, M{"realm": monitorRealm(snap)})
+		}
+	}
+	if err != nil {
+		switch err.Error() {
+		case fleetDenied:
+			failure.Error = "denied"
+		case fleetStale:
+			failure.Error = "stale"
+		case fleetBusy:
+			failure.Error = "busy"
+		}
+		return failure
+	}
+	out := &fleetExtraResult{Data: jsonBytes(data)}
+	if !out.valid() {
+		return failure
+	}
+	return out
+}
+
+func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
+	id := gs(p, "source")
+	cmd := fleetExtraCommand{Kind: gs(p, "kind"), Params: gm(p, "params")}
+	if len(p) != 4 || !cmd.valid() || !lanPeerID.MatchString(id) {
+		return nil, E(fleetStale, 409)
+	}
+	if !s.profileGate.TryRLock() {
+		return nil, E(fleetBusy, 409)
+	}
+	defer s.profileGate.RUnlock()
+	snap, err := s.ts.snapshot(true)
+	if err != nil || !s.catalogOnline(snap) || !lanServiceReady(snap) || gs(p, "realm") != lanPeerRealm(snap) {
+		return nil, E(fleetStale, 409)
+	}
+	ctx, cancel := context.WithTimeout(ctx, cmd.timeout()+3*time.Second)
+	defer cancel()
+	var out *fleetExtraResult
+	self := idOf(gm(snap, "self"))
+	if id == self {
+		out = s.runFleetExtra(ctx, snap, id, cmd, fleetLocalExtras)
+	} else {
+		addr := catalogPeer(snap, id)
+		if !addr.IsValid() {
+			return nil, E(fleetStale, 409)
+		}
+		q := fleetRequestFor(snap, id, "extra", "")
+		q.Extra = &cmd
+		reply, err := fleetHTTP(ctx, snap, s.tun, addr, fleetPort, q)
+		if err != nil {
+			return nil, E(fleetControlUnknown, 502)
+		}
+		if reply.Status == "locked" || reply.Result == nil {
+			return nil, E(fleetDenied, 403)
+		}
+		out = reply.Result
+	}
+	after, err := s.ts.snapshot(true)
+	if err != nil || ctx.Err() != nil || !s.catalogOnline(after) || !lanServiceReady(after) || lanPeerRealm(after) != lanPeerRealm(snap) || idOf(gm(after, "self")) != self || id != self && catalogPeer(after, id) != catalogPeer(snap, id) {
+		return nil, E(fleetControlUnknown, 409)
+	}
+	switch out.Error {
+	case "":
+		return out.Data, nil
+	case "denied":
+		return nil, E(fleetDenied, 403)
+	case "busy":
+		return nil, E(fleetBusy, 409)
+	case "stale":
+		return nil, E(fleetStale, 409)
+	default:
+		return nil, E(fleetControlUnknown, 409)
+	}
+}

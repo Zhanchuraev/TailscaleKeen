@@ -75,6 +75,9 @@ func (s *Service) fleetRead(ctx context.Context, snap, row M, local fleetReport,
 		return
 	}
 	row["status"], row["role"], row["version"] = v.Status, v.Role, v.Version
+	if v.Extras != nil {
+		row["extras"] = *v.Extras
+	}
 	if v.Report != nil {
 		row["updates"] = fleetCanUpdate(v.Role)
 		row["official"] = fleetCanUpdate(v.Role) && !v.Modified
@@ -116,6 +119,7 @@ func (s *Service) fleetView(parent context.Context, p M) (M, error) {
 	self := M{"id": id, "name": routerClientLabel(gs(me, "HostName")), "ip": listIP(me).String(), "port": fleetPortOf(s), "online": gb(snap, "online"), "version": Version, "role": "wake", "status": "ready", "report": local}
 	ready := s.catalogOnline(snap) && lanServiceReady(snap)
 	self["updates"] = ready
+	self["extras"] = fleetLocalExtras
 	self["official"] = currentAWG(s) == ""
 	peers, choices := fleetCandidates(snap, acl)
 	out := M{"realm": acl.Realm, "revision": acl.revision(), "ready": ready, "self": self, "peers": peers, "choices": choices, "access": acl.Grants, "truncated": len(choices) > len(peers)}

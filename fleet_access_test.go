@@ -12,7 +12,7 @@ func TestFleetAccessFormat(t *testing.T) {
 	realm := lanPeerRealm(lanTestSnapshot())
 	grants := make([]fleetGrant, fleetLimit+1)
 	for i := range grants {
-		grants[i] = fleetGrant{fmt.Sprintf("node-%03d", i), "view"}
+		grants[i] = fleetGrant{ID: fmt.Sprintf("node-%03d", i), Role: "view"}
 	}
 	cfg := fleetAccess{realm, grants[:fleetLimit]}
 	empty := fleetAccess{realm, []fleetGrant{}}
@@ -23,12 +23,12 @@ func TestFleetAccessFormat(t *testing.T) {
 		"realm":           {"../bad", []fleetGrant{}},
 		"null":            {realm, nil},
 		"over limit":      {realm, grants},
-		"invalid node":    {realm, []fleetGrant{{"100.65.0.18", "wake"}}},
-		"self":            {realm, []fleetGrant{{"123", "view"}}},
-		"duplicate":       {realm, []fleetGrant{{"a", "view"}, {"a", "wake"}}},
-		"order":           {realm, []fleetGrant{{"z", "view"}, {"a", "wake"}}},
-		"role":            {realm, []fleetGrant{{"a", "root"}}},
-		"implicit denial": {realm, []fleetGrant{{"a", "none"}}},
+		"invalid node":    {realm, []fleetGrant{{ID: "100.65.0.18", Role: "wake"}}},
+		"self":            {realm, []fleetGrant{{ID: "123", Role: "view"}}},
+		"duplicate":       {realm, []fleetGrant{{ID: "a", Role: "view"}, {ID: "a", Role: "wake"}}},
+		"order":           {realm, []fleetGrant{{ID: "z", Role: "view"}, {ID: "a", Role: "wake"}}},
+		"role":            {realm, []fleetGrant{{ID: "a", Role: "root"}}},
+		"implicit denial": {realm, []fleetGrant{{ID: "a", Role: "none"}}},
 	} {
 		if bad.valid("123") {
 			t.Errorf("accepted %s", name)
@@ -43,7 +43,7 @@ func TestFleetAccessChange(t *testing.T) {
 		t.Fatal("initial access", err)
 	}
 	rev := initial.revision()
-	want := []fleetGrant{{"node9", "view"}, {"nodeZ", "wake"}}
+	want := []fleetGrant{{ID: "node9", Role: "view"}, {ID: "nodeZ", Role: "wake"}}
 	p := M{"revision": rev, "grants": []fleetGrant{want[1], want[0]}}
 	old, next, err := s.fleetChange(p, snap)
 	if err != nil || old.revision() != rev || next.revision() == rev || !slices.Equal(next.Grants, want) {
@@ -54,10 +54,10 @@ func TestFleetAccessChange(t *testing.T) {
 		{"revision": rev, "grants": []fleetGrant{}},
 		{"revision": rev, "grants": want, "force": true},
 		{"revision": rev, "grants": []M{{"id": "node9", "role": "view", "admin": true}}},
-		{"revision": rev, "grants": []fleetGrant{{"absent", "wake"}}},
-		{"revision": rev, "grants": []fleetGrant{{"expired", "view"}}},
-		{"revision": rev, "grants": []fleetGrant{{"foreign", "view"}}},
-		{"revision": rev, "grants": []fleetGrant{{"node9", "wake"}, {"node9", "view"}}},
+		{"revision": rev, "grants": []fleetGrant{{ID: "absent", Role: "wake"}}},
+		{"revision": rev, "grants": []fleetGrant{{ID: "expired", Role: "view"}}},
+		{"revision": rev, "grants": []fleetGrant{{ID: "foreign", Role: "view"}}},
+		{"revision": rev, "grants": []fleetGrant{{ID: "node9", Role: "wake"}, {ID: "node9", Role: "view"}}},
 		{"revision": next.revision(), "grants": want},
 	} {
 		if _, _, e := s.fleetChange(bad, snap); e == nil {
@@ -72,7 +72,7 @@ func TestFleetAccessChange(t *testing.T) {
 
 func TestFleetAccessRealmAndRevocation(t *testing.T) {
 	s, snap := NewService(t.TempDir()), lanTestSnapshot()
-	cfg := fleetAccess{lanPeerRealm(snap), []fleetGrant{{"missing", "wake"}, {"node9", "view"}}}
+	cfg := fleetAccess{lanPeerRealm(snap), []fleetGrant{{ID: "missing", Role: "wake"}, {ID: "node9", Role: "view"}}}
 	if err := writeJSON(s.fleetPath(cfg.Realm), cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -89,11 +89,11 @@ func TestFleetAccessRealmAndRevocation(t *testing.T) {
 		}
 	}
 	snap["online"], snap["peers"] = false, []M{}
-	p := M{"revision": cfg.revision(), "grants": []fleetGrant{{"missing", "view"}, {"node9", "wake"}}}
+	p := M{"revision": cfg.revision(), "grants": []fleetGrant{{ID: "missing", Role: "view"}, {ID: "node9", Role: "wake"}}}
 	if _, _, err := s.fleetChange(p, snap); err == nil {
 		t.Fatal("escalation while offline")
 	}
-	p["grants"] = []fleetGrant{{"missing", "view"}}
+	p["grants"] = []fleetGrant{{ID: "missing", Role: "view"}}
 	preview := M{}
 	if err := s.planFleetAccess(p, snap, preview); err != nil {
 		t.Fatal("cannot revoke and downgrade absent peers", err)
@@ -111,7 +111,7 @@ func TestFleetAccessCorruption(t *testing.T) {
 	s, snap := NewService(t.TempDir()), lanTestSnapshot()
 	realm := lanPeerRealm(snap)
 	path := s.fleetPath(realm)
-	cfg := fleetAccess{realm, []fleetGrant{{"node9", "wake"}}}
+	cfg := fleetAccess{realm, []fleetGrant{{ID: "node9", Role: "wake"}}}
 	check := func(name string) {
 		t.Helper()
 		got, err := s.fleetAccess(snap)
@@ -167,7 +167,7 @@ func TestFleetAccessApply(t *testing.T) {
 		grants := []fleetGrant{}
 		notice := fleetGrantStop
 		if role != "none" {
-			grants = append(grants, fleetGrant{"node9", role})
+			grants = append(grants, fleetGrant{ID: "node9", Role: role})
 			notice = fleetGrantNotice
 		}
 		p := M{"revision": old.revision(), "grants": grants}

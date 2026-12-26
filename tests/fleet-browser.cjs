@@ -418,3 +418,62 @@ test('A late response to a release check after leaving Updates cannot re-enable 
 });
 
 require('./fleet-control.cjs');
+
+test('Additional permissions are independent of admin, require USB for links and are included in the review',async t=>{
+ const {page,plans}=await start(t,'ru',{access:[{id:'peer1',role:'admin'}]});
+ await page.click('[data-fleet-tab=access]');
+ const row=page.locator('tr').filter({has:page.locator('select[aria-label="Office"]')});
+ const box=name=>row.locator('[data-extra-grant='+name+']');
+ assert.equal(await row.locator('input:checked').count(),0);
+ assert.equal(await box('publish').isDisabled(),true);
+ await box('files').check();
+ await box('publish').check();
+ await box('files').uncheck();
+ assert.equal(await box('publish').isChecked(),false);
+ await box('services').check();
+ await fits(page);
+ await page.click(review);
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans,[{action:'fleet-access',params:{revision:'rev1',grants:[{id:'peer1',role:'admin',extras:{services:true}}]}}]);
+});
+test('Router journal collects only compatible admin sources, filters events and contains no live markup',async t=>{
+ const remote={...office,role:'admin',extras:{}};
+ const {page}=await start(t,'ru',{peers:[remote,locked,{...office,id:'peer3',name:'View',extras:{files:true}},{...office,id:'peer4',name:'Legacy',role:'admin'},{...remote,id:'peer5',name:'Missing'}]});
+ const requests=[];
+ await page.route('**/api/fleet-extra',route=>{
+  const q=route.request().postDataJSON();requests.push(q.source);
+  assert.equal(q.realm,'scope1');assert.equal(q.kind,'journal');
+  assert.deepEqual(q.params,{action:'recent'});
+  const notice={at:1700000200,kind:'dns',subject:'<b>outside</b>'};
+  if(q.source==='peer5')return route.fulfill({status:403,json:{error:'Denied'}});
+  return route.fulfill({json:q.source==='self1'?{events:[notice],alerts:[notice],logs:[]}:{alerts:[],events:[],logs:[{at:1700000300,event:'fleet_control_confirm'}]}});
+ });
+ await page.click('[data-fleet-tab=journal]');
+ await page.waitForSelector('.fleet-journal tbody');
+ assert.deepEqual(requests.sort(),['peer1','peer5','self1']);
+ const rows=page.locator('.fleet-journal tbody tr');
+ assert.equal(await rows.count(),2);
+ assert.match(await rows.first().textContent(),/Office/);
+ assert.equal(await page.locator('.fleet-journal b').count(),0);
+ assert.match(await page.textContent('#fleet-content'),/Missing/);
+ await fits(page);
+ await page.selectOption('[data-journal-type]','alerts');
+ assert.equal(await rows.count(),1);
+ await page.selectOption('[data-journal-router]','peer1');
+ assert.equal(await rows.count(),0);
+ await page.click('[data-fleet-tab=routers]');
+ await page.click('[data-fleet-open=peer1]');
+ await page.waitForSelector('[data-fleet-view=clients]');
+ assert.equal(await page.locator('[data-fleet-view=files],[data-fleet-view=services]').count(),0);
+});
+test('Leaving the journal discards late replies',async t=>{
+ const {page}=await start(t,'en');
+ let release;const delay=new Promise(r=>release=r);
+ await page.route('**/api/fleet-extra',async r=>{await delay;await r.fulfill({json:{events:[],alerts:[],logs:[]}}).catch(()=>{})});
+ const req=page.waitForRequest('**/api/fleet-extra');
+ await page.click('[data-fleet-tab=journal]');await req;
+ await page.click('[data-fleet-tab=routers]');release();
+ await page.waitForSelector('[data-fleet-open]');
+ await page.waitForTimeout(100);
+ assert.equal(await page.locator('[data-journal-rows]').count(),0);
+});

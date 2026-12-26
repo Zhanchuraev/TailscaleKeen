@@ -14,6 +14,14 @@ Use **Files → Public links** to share a USB file or folder over HTTPS via Keen
 
 ## My routers
 
+### Manage routers from one panel in 1.47.0
+
+1. Upgrade both panels. On the router to be managed, open **My routers → Router access**. Choose a trusted node and a role. The new permissions are initially off even for administrators and apply to the entire Tailscale node.
+2. **USB and Taildrop** allows browsing storage, creating folders, moving and renaming files and sending files to eligible recipients on the same account. **Public links** additionally allows creating, copying and revoking links. Configure the download domain and web application on the source router first. **Ports and services** allows individual local Serve and Services ports. This view does not manage Funnel.
+3. Review and confirm the grant. Select the router by name on the managing panel. Files and Ports and services appear according to the grant. The source router sends files directly using Taildrop. Closing the page does not stop a transfer. Removing link management permission does not revoke published links.
+
+**Journal** combines recent events on routers where you have administrator access. **Group settings** previews changes and prompts for confirmation or rollback on each router in sequence. An unconfirmed trial rolls back after two minutes. Previously confirmed routers keep their settings.
+
 Lists, router cards, comparisons and updates show SoC or CPU temperature when the sensor and peer version support it. Existing access permissions are unchanged.
 
 Starting with 1.35.0, open **Management → [My routers](docs/client-coverage.md#my-routers)** to see panels on the same Tailscale or Headscale network. Click a router name and use the **Router** selector to switch views. Find LAN clients, compare settings and check overlapping advertised subnets without changing the active connection.

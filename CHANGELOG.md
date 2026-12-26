@@ -1,5 +1,19 @@
 # Изменения
 
+## 1.47.0
+
+**Русский**
+
+- В «Моих роутерах» появился общий журнал с фильтрами по роутеру и типу события. Если панель недоступна, остальные роутеры по-прежнему показывают свои события.
+- В групповой настройке можно выбрать DNS, приём маршрутов, SNAT и фильтрацию соединений. Изменения применяются по очереди с отдельным подтверждением на каждом роутере. При потере связи очередь останавливается.
+- В карточке роутера можно работать с USB, отправлять файлы через Taildrop, создавать и отзывать публичные ссылки, управлять отдельными портами Serve и Services. Для работы с удалённым роутером обновите обе панели. Все три новых права по умолчанию выключены, в том числе у администраторов.
+
+**English**
+
+- My routers now combines recent alerts, network events and management actions. Filter by router or event type. Unavailable routers do not block other reports.
+- Review DNS, route acceptance, SNAT and stateful filtering changes across selected routers. Confirm one router at a time. The queue stops if contact is lost.
+- Router details now support USB operations, direct Taildrop transfers, public link creation and revocation, and individual Serve and Services ports. Upgrade both panels. All three new remote permissions default to off, including for existing administrators.
+
 ## 1.46.1
 
 **Русский**

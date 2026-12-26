@@ -1,0 +1,219 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {fixture,capture}=require('./serve-browser.cjs');
+
+const names={accept_dns:'Принимать DNS',accept_routes:'Принимать маршруты',snat:'SNAT',stateful:'Фильтрация с учётом состояния'};
+const flag=v=>v?'Включено':'Выключено';
+const control=key=>'[data-batch='+key+']';
+const checkbox=i=>'[data-batch-node="'+i+'"]';
+const setting=k=>'.fleet-control select[name='+k+']';
+const click=(page,key)=>page.click(control(key));
+const twice=(page,key)=>page.locator(control(key)).evaluate(el=>{el.click();el.click()});
+const finished=page=>page.waitForSelector(control('refresh'));
+
+async function setup(t,opts={}){
+ const run=await fixture(t,opts.lang||'en'),{page,plans,applied}=run;
+ const self={id:'self1',name:'Home gateway',ip:'100.64.1.1',port:8092,status:'ready',role:'admin',version:'1.47.0',online:true,
+  report:{memory_total:10000,memory_available:3700,load1:0.21,route_count:3,client_version:'1.106.6',uptime:158911,alerts:0}};
+ const office={...self,id:'office',ip:'100.64.1.2',name:'Office <i>owner</i>'};
+ const shop={...self,id:'shop',ip:'100.64.1.3',name:'Shop'};
+ const peers=[office,shop,{...shop,id:'guest',ip:'100.64.1.4',name:'Guest',role:'manage'},
+  {...shop,id:'old',name:'Offline',ip:'100.64.1.5',online:false,status:'offline'}];
+ const fleet={realm:'scope1',revision:'grants1',ready:true,self,peers,choices:peers,access:[]};
+ const initial={accept_dns:false,accept_routes:true,snat:true,stateful:false,allow_lan:true,advertise_exit:false,exit_node:'p2'};
+ const make=(node,c,settings)=>({revision:c.repeat(64),source:node.id,network:{settings:{...initial,...settings}},pending:null});
+ const views={office:make(office,'c',opts.office),shop:make(shop,'d',{...opts.shop,allow_lan:false,exit_node:''})};
+ const reads=[],decisions=[],cancelled=[];
+ let current,previous;
+ const body=route=>{
+  assert.equal(route.request().headers()['x-csrf-token'],'test');
+  return route.request().postDataJSON();
+ };
+ await page.route('**/api/fleet',route=>route.fulfill({json:fleet}));
+ await page.route('**/api/fleet-control',route=>{
+  const q=body(route);
+  reads.push(q);
+  const view=views[q.source];
+  if(opts.drift&&decisions.length)view.network.settings.accept_routes=false;
+  if(opts.mismatch&&view.pending)view.pending.id='9'.repeat(32);
+  return route.fulfill({json:view});
+ });
+ await page.route('**/api/actions/plan',route=>{
+  const p=body(route);plans.push(p);
+  const {source,values}=p.params,peer=peers.find(v=>v.id===source),settings=views[source].network.settings;
+  const changes=[{name:'Роутер',before:peer.name,after:peer.ip}];
+  for(const [k,v] of Object.entries(values))changes.push({name:names[k],before:flag(settings[k]),after:flag(v)});
+  if(opts.badPlan)changes[1].after=changes[1].before;
+  current={source,values,id:String(plans.length).repeat(32),job:String(plans.length).repeat(24)};
+  return route.fulfill({json:{action:p.action,id:current.id,message:'Review',commands:[],changes}});
+ });
+ await page.route('**/api/actions/cancel',route=>{
+  cancelled.push(body(route));
+  return route.fulfill({json:{ok:true}});
+ });
+ await page.route('**/api/actions/apply',route=>{
+  const q=body(route);applied.push(q);
+  assert.equal(q.plan_id,current.id);
+  const view=views[current.source];
+  previous=view.network.settings;
+  view.network.settings={...previous,...current.values};
+  view.pending={owner:true,failed:false,action:'settings',id:'a'.repeat(32),seconds:opts.seconds||116};
+  if(opts.lost)return route.abort();
+  return route.fulfill({json:{id:current.job}});
+ });
+ await page.route('**/api/jobs/*',route=>{
+  const result={ok:true,pending:views[current.source].pending};
+  return route.fulfill({json:{id:current.job,state:'done',result}});
+ });
+ await page.route('**/api/fleet-decision',route=>{
+  const q=body(route);decisions.push(q);
+  const view=views[q.source];
+  if(q.decision==='undo')view.network.settings=previous;
+  view.pending=null;
+  return route.fulfill({json:{ok:true}});
+ });
+ await page.evaluate(()=>location.hash='fleet');
+ await page.click('[data-fleet-tab=batch]');
+ await page.waitForSelector(control('review'));
+ async function review(){
+  await page.check(checkbox(0));
+  await page.check(checkbox(1));
+  await page.selectOption(setting('accept_dns'),'on');
+  await click(page,'review');
+ }
+ return {...run,views,reads,decisions,cancelled,review};
+}
+
+test('admin peers only, group review, exact per-router deltas, no implicit commit or double submit',async t=>{
+ const {page,views,plans,applied,reads,decisions,review}=await setup(t,{shop:{accept_dns:true}});
+ assert.equal(await page.locator('[data-batch-node]').count(),2);
+ assert.equal(await page.locator('.fleet-control span i').count(),0);
+ assert.equal(await page.isDisabled(control('review')),true);
+ await page.selectOption(setting('snat'),'off');
+ await review();
+ await page.waitForSelector(control('start'));
+ assert.deepEqual(plans,[]);
+ assert.deepEqual(reads,[{source:'office',realm:'scope1'},{source:'shop',realm:'scope1'}]);
+ await click(page,'back');
+ assert.equal(await page.isChecked(checkbox(1)),true);
+ assert.equal(await page.inputValue(setting('snat')),'off');
+ await click(page,'review');
+ await twice(page,'start');
+ await page.waitForSelector(control('keep'));
+ assert.deepEqual(applied,[{plan_id:'1'.repeat(32)}]);
+ assert.deepEqual(plans,[{action:'fleet-control',params:{realm:'scope1',source:'office',action:'settings',revision:'c'.repeat(64),values:{snat:false,accept_dns:true}}}]);
+ assert.deepEqual(decisions,[]);
+ await twice(page,'keep');
+ await page.waitForSelector(control('keep'));
+ assert.deepEqual(decisions,[{realm:'scope1',source:'office',id:'a'.repeat(32),decision:'confirm'}]);
+ assert.deepEqual(plans[1].params,{realm:'scope1',source:'shop',action:'settings',revision:'d'.repeat(64),values:{snat:false}});
+ await click(page,'keep');
+ await finished(page);
+ assert.match(await page.textContent(control('status')),/saved and verified/);
+ assert.equal(applied.length,2);
+ assert.equal(decisions.length,2);
+ assert.equal(reads.at(-1).source,'shop');
+ assert.equal(views.office.network.settings.exit_node,'p2');
+ assert.equal(views.shop.network.settings.exit_node,'');
+});
+
+test('unchanged routers get no trial, Russian UI fits phone and desktop',async t=>{
+ const {page,plans,review}=await setup(t,{lang:'ru',office:{accept_dns:true}});
+ for(const width of [320,390,1440]){
+  await page.setViewportSize({width,height:900});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ }
+ await review();
+ await page.waitForSelector(control('start'));
+ assert.match(await page.textContent('.fleet-control'),/Без изменений/);
+ await click(page,'start');
+ await page.waitForSelector(control('undo'));
+ await capture(page,'fleet-batch');
+ assert.equal(plans.length,1);
+ assert.equal(plans[0].params.source,'shop');
+ await click(page,'undo');
+ await finished(page);
+ assert.match(await page.textContent('.fleet-control'),/Настройки возвращены/);
+});
+
+for(const decision of ['halt','undo'])test(decision+' stops before the next peer',async t=>{
+ const {page,plans,views,review,decisions}=await setup(t);
+ await review();
+ await click(page,'start');
+ await click(page,decision);
+ await finished(page);
+ assert.equal(plans.length,1);
+ assert.equal(views.office.network.settings.accept_dns,decision==='halt');
+ assert.equal(decisions[0].decision,decision==='halt'?'confirm':'undo');
+ assert.match(await page.textContent('.fleet-control'),/Skipped/);
+});
+
+test('an existing trial on the last router blocks the entire group before any plan',async t=>{
+ const {page,views,review,plans}=await setup(t);
+ views.shop.pending={owner:false,seconds:113};
+ await review();
+ await finished(page);
+ assert.match(await page.textContent(control('status')),/already has a trial/);
+ assert.deepEqual(plans,[]);
+});
+
+test('all unchanged settings disable start and create no plans',async t=>{
+ const {page,review,plans}=await setup(t,{office:{accept_dns:true},shop:{accept_dns:true}});
+ await review();
+ await page.waitForSelector(control('back'));
+ assert.equal(await page.locator(control('start')).count(),0);
+ assert.match(await page.textContent(control('status')),/already match/);
+ assert.deepEqual(plans,[]);
+});
+
+test('leaving the tab invalidates trial buttons without deciding or starting a second router',async t=>{
+ const {page,plans,review,decisions}=await setup(t);
+ await review();
+ await click(page,'start');
+ await page.waitForSelector(control('keep'));
+ const keep=await page.locator(control('keep')).elementHandle();
+ page.once('dialog',d=>d.accept());
+ await page.click('[data-fleet-tab=routers]');
+ await page.waitForSelector('[data-fleet-admin=office]');
+ await keep.evaluate(button=>button.click());
+ assert.equal(await page.locator(control('keep')).count(),0);
+ assert.equal(plans.length,1);
+ assert.deepEqual(decisions,[]);
+});
+
+test('polling preserves the draft and active trial, refresh can be declined, a profile switch stops the queue',async t=>{
+ const {page,plans,review,decisions,reads}=await setup(t);
+ await review();
+ await page.waitForSelector(control('start'));
+ await page.evaluate(()=>refresh(false));
+ assert.equal(await page.evaluate(()=>hasDrafts()),true);
+ assert.equal(reads.length,2);
+ await click(page,'start');
+ await page.waitForSelector(control('keep'));
+ await page.evaluate(()=>refresh(false));
+ page.once('dialog',d=>d.dismiss());
+ await page.click('[data-fleet-refresh]');
+ assert.equal(await page.isVisible(control('keep')),true);
+ assert.equal(reads.length,3);
+ const dashboard=await page.evaluate(()=>data);
+ dashboard.tailscale.self.ID='another-profile';
+ await page.route('**/api/dashboard',route=>route.fulfill({json:dashboard}));
+ await page.evaluate(()=>refresh(false));
+ await page.waitForSelector(control('keep'),{state:'detached'});
+ assert.equal(plans.length,1);
+ assert.deepEqual(decisions,[]);
+ assert.equal(await page.evaluate(()=>hasDrafts()),false);
+});
+
+for(const failure of ['badPlan','lost','mismatch','seconds','drift'])test(failure+' halts without retrying or touching the next router',async t=>{
+ const {page,applied,plans,review,cancelled,decisions}=await setup(t,{[failure]:failure==='seconds'?1:true});
+ await review();
+ await click(page,'start');
+ if(failure==='drift')await click(page,'keep');
+ await finished(page);
+ assert.match(await page.textContent(control('status')),/Queue stopped/);
+ assert.equal(plans.length,1);
+ assert.equal(applied.length,failure==='badPlan'?0:1);
+ assert.deepEqual(cancelled,failure==='badPlan'?[{plan_id:'1'.repeat(32)}]:[]);
+ assert.equal(decisions.length,failure==='drift'?1:0);
+});
