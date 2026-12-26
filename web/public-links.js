@@ -61,6 +61,17 @@ const publicLinks=(()=>{
   other:t('Адрес отвечает, но служба скачивания не подтверждена. Проверьте поддомен и внутренний порт прокси.','The address responds, but the download service could not be verified. Check the subdomain and internal proxy port.'),
   busy:t('Повторите проверку через 5 секунд.','Try again in 5 seconds.')
  };
+ const externalText={
+  ok:t('VPS подтвердил работу DNS и HTTPS и скачал контрольный фрагмент. Файл и его пароль остались на роутере.','The VPS verified DNS and HTTPS and downloaded a test sample. The file and its password stayed on the router.'),
+  range:t('Служба ответила, но VPS не смог скачать контрольный фрагмент. Проверьте поддержку запросов Range на прокси.','The service responded, but the VPS could not download a test sample. Check Range support on the proxy.'),
+  same:t('Этот VPS обслуживает ссылку. Для независимой проверки нужен другой VPS.','This VPS serves the link. Use a different VPS for an independent check.'),
+  denied:t('VPS не разрешает проверять этот домен или принимать запросы от этого роутера.','The VPS does not allow this domain or requests from this router.'),
+  unavailable:t('Служба проверки на VPS не настроена или недоступна.','The VPS check service is not configured or is unreachable.'),
+  private:t('Для VPS домен указывает на непубличный адрес. Проверьте публичные записи DNS.','The domain resolves to a non-public address from the VPS. Check public DNS records.'),
+  timeout:t('VPS не получил ответ вовремя. Повторите проверку позже.','The external check timed out. Try again later.'),
+  dns:checkText.dns,tls:checkText.tls,connect:checkText.connect,other:checkText.other,
+  file:checkText.file,inactive:checkText.inactive,busy:checkText.busy
+ };
  let dispose;
  function reset(){
   dispose?.();
@@ -69,12 +80,13 @@ const publicLinks=(()=>{
  }
  const render=()=>`<section class="surface" id="public-links" aria-labelledby="public-title">
   <h2 id="public-title">${t('Публичные ссылки','Public links')}</h2><p role="status">${t('Загружаю ссылки…','Loading links…')}</p></section>`;
- function help(){
+ function help(s){
   return `<details class="pl-help"><summary>${t('Как подключить домен','Connect a domain')}</summary>
    <p><strong>KeenDNS / CrazeDNS.</strong> ${t('После создания ссылки нажмите «Настроить на роутере». Если кнопки нет, добавьте веб-приложение вручную в разделе','After creating a link, select “Set up on router”. If unavailable, manually add a web application under')} ${nativeLink()}. ${t('Укажите этот роутер, отдельный поддомен, свободный доступ, HTTP и внутренний порт ссылки. Для HTTPS на порту 8443 добавьте :8443 к имени поддомена.','Select this router, a dedicated subdomain, unrestricted access, HTTP and the internal link port. For HTTPS on port 8443, append :8443 to the subdomain.')}</p>
    <p><strong>VPS.</strong> ${t('Направьте домен на VPS в вашей сети Tailscale. Настройте там HTTPS-прокси на указанный HTTP-адрес. Сохраните путь /d/…, Host и Authorization.','Point the domain to your VPS on Tailscale. Configure an HTTPS proxy there to the indicated HTTP address. Preserve the /d/… path, Host and Authorization.')}
    <a href="https://github.com/Zhanchuraev/TailscaleKeen/blob/main/docs/public-links${t('.ru','')}.md" target="_blank" rel="noopener noreferrer">${t('Пример настройки nginx','nginx configuration example')}</a></p>
-   <p>${t('Для каждого домена нужен отдельный порт. Через один домен можно раздать несколько файлов. Не открывайте порт управления панелью. Проверьте скачивание из внешней сети.','Use a separate port for each domain. One domain can serve multiple files. Keep the management port private. Test the download from an external network.')}</p></details>`;
+   <p>${t('Для каждого домена нужен отдельный порт. Через один домен можно раздать несколько файлов. Не открывайте порт управления панелью. Проверьте скачивание из внешней сети.','Use a separate port for each domain. One domain can serve multiple files. Keep the management port private. Test the download from an external network.')}</p>
+   ${s.externalCheck===false?`<p>${t('Чтобы появилась кнопка «Проверить из интернета», настройте службу проверки на отдельном VPS в сети Tailscale и подключите её к панели.','To enable “Check from the internet”, set up the check service on a separate VPS in your Tailscale network and connect it to this panel.')}</p>`:''}</details>`;
  }
  function row(s,r,i){
   const expired=r.expires&&r.expires<=Date.now()/1000;
@@ -93,7 +105,10 @@ const publicLinks=(()=>{
     <div class="muted small">${t('Полных скачиваний','Full downloads')} · ${E(r.downloads)}</div></div>
    <div class="actions">
     ${expired||warning?'':button('copy',t('Скопировать ссылку','Copy link'))}
-    ${ready?button('check',t('Проверить ссылку','Check link')):''}
+    ${ready&&s.externalCheck===true?`<div class="pl-actions-secondary">
+     ${button('check',t('Проверить с роутера','Check from router'),'text-link')}
+     ${button('external-check',t('Проверить из интернета','Check from the internet'),'text-link')}</div>`:
+     ready?button('check',t('Проверить ссылку','Check link')):''}
     <div class="pl-actions-secondary">${expired?'':button('replace',t('Заменить файл','Replace file'),'text-link')}
      ${button('revoke',t('Отозвать','Revoke'),'text-link')}</div></div>
    ${!expired&&warning?`<div class="pl-result note warn">${E(warning)} ${t('Нажмите «Изменить домен».','Select “Change domain”.')}</div>`:''}
@@ -142,20 +157,25 @@ const publicLinks=(()=>{
     validate();
    });
  }
- async function checkLink(node,s,r){
-  const out=control(node,'result'),check=control(node,'check');
-  check.disabled=true;
+ async function checkLink(node,s,r,external=false){
+  const out=control(node,'result'),check=control(node,'check'),remote=control(node,'external-check');
+  if(!node.isConnected||check.disabled||external&&s.externalCheck!==true)return;
+  check.disabled=true;if(remote)remote.disabled=true;
+  const labels=external?externalText:checkText;
+  const prefix=external?t('Из интернета · ','From the internet · '):'';
   out.classList.remove('warn');
-  out.hidden=false;out.textContent=t('Проверяю HTTPS с роутера…','Checking HTTPS from the router…');
+  out.hidden=false;out.textContent=external?t('Проверяю через внешний VPS…','Checking from the external VPS…'):t('Проверяю HTTPS с роутера…','Checking HTTPS from the router…');
   try{
-   const {result}=await api(endpoint,{action:'check',id:r.id,revision:s.revision});
+   const reply=await api(endpoint,{action:external?'external-check':'check',id:r.id,revision:s.revision});
    if(!node.isConnected)return;
+   const result=typeof reply?.result==='string'&&Object.hasOwn(labels,reply.result)?reply.result:external?'unavailable':'other';
    out.classList.toggle('warn',result!=='ok'&&result!=='local');
-   out.textContent=Object.hasOwn(checkText,result)?checkText[result]:checkText.other;
+   out.textContent=prefix+labels[result];
   }catch(e){
    if(!node.isConnected)return;
-   out.classList.add('warn');out.textContent=message(e);
-  }finally{check.disabled=false}
+   out.classList.add('warn');
+   out.textContent=prefix+(external&&!Object.hasOwn(errorText,e.message)?externalText.unavailable:message(e));
+  }finally{check.disabled=false;if(remote)remote.disabled=false}
  }
  function setupRouter(root,s,r,submit){
   const active=s.links.filter(link=>link.domain===r.domain&&link.active&&(!link.expires||link.expires>Date.now()/1000));
@@ -176,7 +196,8 @@ const publicLinks=(()=>{
    root.innerHTML=`<div class="section-heading"><h2 id="public-title">${t('Публичные ссылки','Public links')} <span class="pill">${s.links.length}</span></h2>
     <div class="actions">${button('new',t('Опубликовать файл','Publish file'),'primary')}${button('reload',t('Обновить','Refresh'))}</div></div>
     <p>${t('Получатель скачивает выбранный файл с USB без VPN. Внешний доступ зависит от настройки HTTPS на роутере или VPS.','Recipients can download the selected USB file without a VPN. External access depends on HTTPS setup on the router or VPS.')}</p>
-    ${dnsHint(s)}${help()}<p class="note warn" role="alert" hidden data-pl="error"></p>
+    ${s.externalCheck===true?`<p class="muted small">${t('Для проверки из интернета роутер отправляет на VPS только домен и одноразовый код. Ссылка, пароль и содержимое файла не передаются.','For an internet check, the router sends only the domain and a one-time code to the VPS. The link, password and file contents stay private.')}</p>`:''}
+    ${dnsHint(s)}${help(s)}<p class="note warn" role="alert" hidden data-pl="error"></p>
     ${s.links.length?s.links.map((r,i)=>row(s,r,i)).join(''):`<p class="empty">${t('Нет опубликованных файлов','No published files')}</p>`}`;
    const close=()=>{list();control(root,'new').focus()};
    control(root,'reload').onclick=reload;
@@ -185,6 +206,8 @@ const publicLinks=(()=>{
     const r=s.links[Number(node.dataset.row)];
     const check=control(node,'check'),domain=control(node,'domain');
     if(check)check.onclick=()=>checkLink(node,s,r);
+    const remote=control(node,'external-check');
+    if(remote)remote.onclick=()=>checkLink(node,s,r,true);
     if(domain)domain.onclick=()=>changeDomain(root,s,r,submit);
     const setup=control(node,'setup');
     if(setup)setup.onclick=()=>setupRouter(root,s,r,submit);
@@ -218,7 +241,7 @@ const publicLinks=(()=>{
      revoke:t('Ссылка отозвана','Link revoked'),
      replace:t('Файл заменён. Ссылка сохранена.','File replaced. Link unchanged.'),
      domain:t('Домен изменён. Проверьте новые ссылки.','Domain changed. Check the updated links.'),
-     setup:t('Веб-приложение настроено. Нажмите «Проверить ссылку».','Web application configured. Select “Check link”.'),
+     setup:s.externalCheck===true?t('Веб-приложение настроено. Нажмите «Проверить из интернета».','Web application configured. Select “Check from the internet”.'):t('Веб-приложение настроено. Нажмите «Проверить ссылку».','Web application configured. Select “Check link”.'),
      create:t('Ссылка создана. Проверьте доступ по HTTPS.','Link created. Check HTTPS access.')
     }[data.action]);
    }catch(e){
@@ -268,7 +291,7 @@ const publicLinks=(()=>{
    </fieldset>
    ${dnsHint(s)}
    <div id="pl-validation" class="dialog-error" role="status"></div>
-   <p role="status" data-pl="service" class="muted small"></p>${help()}
+   <p role="status" data-pl="service" class="muted small"></p>${help(s)}
    <div class="serve-fields">
     <label>${t('Пароль (необязательно)','Password (optional)')}<input type="password" autocomplete="new-password" name="password" maxlength="128" aria-describedby="pl-help"></label>
     <label>${t('Дата окончания (необязательно)','Expires (optional)')}<input type="datetime-local" name="expires" aria-describedby="pl-help"></label>

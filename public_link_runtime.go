@@ -15,6 +15,7 @@ import (
 // Readers get an immutable set of grants and never take this mutex.
 type publicLinkRuntime struct {
 	check       linkCheckState
+	external    linkCheckState
 	reserved    atomic.Pointer[linkConfig]
 	servers     map[int]*linkServer
 	counts      map[string]*atomic.Int64

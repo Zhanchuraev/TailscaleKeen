@@ -9,6 +9,32 @@ Use **Files → Public links** to share a single file with people outside the VP
 3. Use **Check link**. This sends a one-time HTTPS challenge without the file token or password and leaves the download count unchanged. When the router resolves its own domain to a non-public address or cannot connect, the panel can check its configured `files` application locally with TLS certificate verification. A local result confirms only the router-side configuration. Copy the new link and test it from a phone without Wi-Fi or VPN.
 4. After revoking all links, remove the unused application under **Domain name** before reusing its port for another service.
 
+## Check from the internet
+
+**Check from router** tests the router's own path. **Check from the internet** requires an independent Linux VPS on your tailnet, with direct WAN egress. Choose a different VPS if this one already proxies the download.
+
+After confirming that the USB file is present, the router sends only the domain with its port and a one-time challenge over Tailscale. The VPS checks public IPv4 DNS and HTTPS, verifies the certificate and reads a byte range of a synthetic response at `/d/check/<challenge>`. The panel verifies the 43 returned bytes. No file token, password or file contents are sent, and the download counter stays unchanged. Test large transfers and the recipient's password separately.
+
+### Operator setup
+
+1. From this release's source tree run `CGO_ENABLED=0 go build -mod=vendor -trimpath -o tsk-link-probe ./cmd/tsk-link-probe` on a Linux VPS with systemd. Install the executable at `/usr/local/lib/tsk-link-probe/tsk-link-probe` with mode 0755 and the [unit](../cmd/tsk-link-probe/tsk-link-probe.service) at `/etc/systemd/system/tsk-link-probe.service`.
+2. Create root-only `/etc/tsk-link-probe/config.json` (0600). Replace the example overlay IPs of the VPS and router, interface names and exact allowed domains. Omit the port for HTTPS 443. Review the allowlist when devices change.
+
+```json
+{"listen":"100.80.0.2:19843","tunnel":"tailscale0","wan":"eth0","clients":{"100.80.0.3":["files.router.example:8443"]}}
+```
+
+3. Run `systemctl daemon-reload` and `systemctl enable --now tsk-link-probe`. Restart the service after configuration changes. Allow TCP 19843 only from trusted peers inside Tailscale. Keep this port off the WAN.
+4. On the router create `/opt/etc/tailscale-panel/link-probe.json` (0600). Copy ControlURL from `tailscale debug prefs`, and the router and VPS IDs and the VPS tailnet IPv4 address from `tailscale status --json`.
+
+```json
+{"control":"https://controller.example","self":"router-id","peer":"probe-id","ip":"100.80.0.2"}
+```
+
+5. Refresh the list with the peer online. Allow five seconds between checks. If denied, verify the profile, exact allowed domain, port and peer address. If range verification fails, check the proxy path, Range header and 206 response.
+
+Remove the router binding to disable the feature. Run `systemctl disable --now tsk-link-probe` on the VPS when no clients need it. Existing links remain active.
+
 ## KeenDNS or CrazeDNS
 
 The panel shows the current IPv4 access mode. **Direct** requires a public IPv4 address and a reachable HTTPS port. **Cloud** works behind carrier NAT without a public IP. The router serves the file from USB through the relay. Automatic mode may switch between these paths.

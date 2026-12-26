@@ -324,7 +324,7 @@ func linkDomainHint(status, config string) string {
 	return linkDomain("files." + name + "." + domain + port)
 }
 func (s *Service) publicLinks(data M) (M, error) {
-	if gs(data, "action") == "check" {
+	if gs(data, "action") == "check" || gs(data, "action") == "external-check" {
 		return s.checkPublicLink(data)
 	}
 	if gs(data, "action") == "setup" {
@@ -404,6 +404,7 @@ func (s *Service) publicLinks(data M) (M, error) {
 			"name": path.Base(l.Path), "expires": l.Expires, "protected": l.Password != "", "downloads": l.Downloads, "url": "https://" + l.Domain + "/d/" + l.Token,
 			"active": !l.expired() && a.public.active(l) && l.ready(snap, lan), "available": e == nil, "setup": native.status(l)})
 	}
-	return M{"links": rows, "ip": ip, "lan": lan, "peers": peers, "suggest": p, "keendns": hint,
+	_, enabled := s.probePeer(snap)
+	return M{"links": rows, "ip": ip, "lan": lan, "peers": peers, "suggest": p, "keendns": hint, "externalCheck": enabled,
 		"dnsAccess": native.access, "cloudPortUnsupported": native.unsupportedCloudPort(), "revision": cfg.revision()}, nil
 }

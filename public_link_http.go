@@ -53,6 +53,14 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		return
 	}
 	token, ok := strings.CutPrefix(r.URL.Path, "/d/")
+	// Probes never share the real download namespace, even if a
+	// third-party checker substitutes a real file token.
+	if challenge, yes := strings.CutPrefix(r.URL.Path, "/d/check/"); yes {
+		if !s.replyInternetCheck(h, w, r, challenge, caller) {
+			reject()
+		}
+		return
+	}
 	if !ok || !linkTokenPattern.MatchString(token) {
 		reject()
 		return

@@ -4,9 +4,9 @@ const assert=require('node:assert/strict');
 const {fixture,capture}=require('./serve-browser.cjs');
 const volume='a'.repeat(64),token='dummy-only-token';
 const sample={id:'a',mode:'keendns',domain:'files.router.example:8443',port:18100,bind:'127.0.0.1',peer:'',volume,path:'doc.pdf',name:'doc.pdf',expires:0,protected:false,downloads:3,url:'https://files.router.example:8443/d/'+token,active:true,available:true};
-async function panel(t,lang,links=[],dnsAccess){
+async function panel(t,lang,links=[],dnsAccess,externalCheck){
  const {page,lan}=await fixture(t,lang);
- const s={revision:'first',ip:lan.ip,lan:['192.168.1.1'],peers:lan.peers,suggest:18101,keendns:sample.domain,links,dnsAccess};
+ const s={revision:'first',ip:lan.ip,lan:['192.168.1.1'],peers:lan.peers,suggest:18101,keendns:sample.domain,links,dnsAccess,externalCheck};
  const writes=[];
  await page.route('**/api/taildrop',route=>route.fulfill({json:{revision:'b'.repeat(64),files:[],targets:[]}}));
  await page.route('**/api/public-links',route=>{
@@ -19,6 +19,10 @@ async function panel(t,lang,links=[],dnsAccess){
    if(s.cloudPortUnsupported&&b.domain===s.keendns)return route.fulfill({status:409,json:{error:'link_cloud_port'}});
    assert.equal(b.revision,s.revision);
    if(b.action==='check')return route.fulfill({json:{result:s.result||'ok'}});
+   if(b.action==='external-check'){
+    if(s.failure)return route.fulfill({status:409,json:{error:s.failure}});
+    return route.fulfill({json:{result:s.result}});
+   }
    if(b.action==='setup'){
     if(s.failure)return route.fulfill({status:409,json:{error:s.failure}});
     const domain=s.links.find(v=>v.id===b.id).domain;
@@ -48,7 +52,7 @@ const cmd=a=>`#public-links [data-pl=${a}]`;
 const field=n=>`#public-links [name=${n}]`;
 const submit='#public-links [type=submit]';
 async function responsive(page){
- for(const width of [320,390,780,1160]){
+ for(const width of [320,390,780,1024,1160,1440]){
   await page.setViewportSize({width,height:845});
   await page.evaluate(w=>document.documentElement.dataset.theme=w<420?'dark':'light',width);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'overflow '+width);
@@ -255,6 +259,8 @@ test('A saved router management URL is corrected for all files after confirmatio
 });
 test('HTTPS check is local to the panel, isolated to a row, and clearly distinguished from external verification',async t=>{
  const {page,s,writes}=await panel(t,'en',[{...sample,protected:true},{...sample,id:'b',available:false}]);
+ assert.equal(await page.locator(cmd('external-check')).count(),0);
+ assert.doesNotMatch(await page.textContent('.pl-help'),/Check from the internet/);
  assert.equal(await page.locator(cmd('check')).count(),1);
  const out=page.locator(cmd('result')).first();
  const requests=[];
@@ -272,6 +278,98 @@ test('HTTPS check is local to the panel, isolated to a row, and clearly distingu
  assert.ok(!(await page.innerHTML('#public-links')).includes(token));
  assert.equal(await page.locator(cmd('result')).last().isHidden(),true);
  await responsive(page);
+});
+test('Internet check requires a configured verifier and an active file and only submits its ID and revision',async t=>{
+ const {page,s,writes}=await panel(t,'ru',[{...sample,protected:true},{...sample,id:'b',expires:1},{...sample,id:'c',active:false},{...sample,id:'d',available:false}],'cloud',false);
+ const check=cmd('external-check');
+ assert.equal(await page.locator(check).count(),0);
+ assert.match(await page.textContent('.pl-help'),/отдельном VPS в сети Tailscale/);
+ s.externalCheck=true;
+ await page.click(cmd('reload'));
+ await page.waitForSelector(check);
+ assert.equal(await page.getByRole('button',{name:'Проверить из интернета'}).count(),1);
+ assert.equal(await page.getByRole('button',{name:'Проверить с роутера'}).count(),1);
+ assert.match(await page.textContent('#public-links'),/только домен и одноразовый код/);
+ assert.deepEqual(writes,[]);
+ s.result='ok';
+ const requests=[];
+ page.on('request',req=>requests.push(req.url()));
+ await page.click(check);
+ await page.waitForSelector(check+':enabled');
+ const out=page.locator(cmd('result')).first();
+ assert.match(await out.textContent(),/Из интернета.*DNS и HTTPS.*контрольный фрагмент/);
+ assert.deepEqual(writes,[{action:'external-check',id:'a',revision:'first'}]);
+ assert.ok(requests.every(url=>url.startsWith('http://router.test/')&&!url.includes(token)));
+ assert.ok(!(await page.innerHTML('#public-links')).includes(token));
+ assert.equal(await page.locator(cmd('result')+':visible').count(),1);
+ assert.match(await page.textContent('#public-links'),/Полных скачиваний · 3/);
+ await responsive(page);
+ s.result='local';
+ await page.click(cmd('check'));
+ await page.waitForSelector(cmd('check')+':enabled');
+ assert.match(await out.textContent(),/внутри роутера/);
+ assert.deepEqual(writes.at(-1),{action:'check',id:'a',revision:'first'});
+});
+test('External check distinguishes a successful sample from a local check and reports only known results',async t=>{
+ const {page,s,writes}=await panel(t,'en',[{...sample,mode:'vps',domain:'edge.example',peer:'100.64.1.5'}],'direct',true);
+ const check=cmd('external-check'),out=page.locator(cmd('result'));
+ assert.equal(await page.getByRole('button',{name:'Check from the internet'}).count(),1);
+ for(const [result,expected] of [
+  ['ok',/verified DNS and HTTPS.*test sample/],['local',/unreachable/],['range',/Range support/],['same',/different VPS/],
+  ['denied',/does not allow/],['unavailable',/unreachable/],['timeout',/timed out/],['busy',/5 seconds/],
+  ['dns',/DNS/],['tls',/certificate/],['private',/public DNS/],['other',/proxy port/],['connect',/Connection failed/],
+  ['file',/File unavailable/],['inactive',/expired/],[undefined,/unreachable/],[['ok'],/unreachable/],['constructor',/unreachable/]
+ ]){
+  s.result=result;
+  await page.click(check);
+  await page.waitForSelector(check+':enabled');
+  assert.match(await out.textContent(),/^From the internet/);
+  assert.match(await out.textContent(),expected);
+  assert.equal(await out.evaluate(e=>e.classList.contains('warn')),result!=='ok');
+  assert.deepEqual(writes.at(-1),{action:'external-check',id:'a',revision:'first'});
+ }
+ s.failure='link_changed';
+ await page.click(check);
+ await page.waitForSelector(check+':enabled');
+ assert.match(await out.textContent(),/Links changed/);
+ s.failure=token;
+ await page.click(check);
+ await page.waitForSelector(check+':enabled');
+ assert.match(await out.textContent(),/unreachable/);
+ assert.ok(!(await page.innerHTML('#public-links')).includes(token));
+ await responsive(page);
+});
+test('A pending internet check blocks repeated clicks and late results stay with the original row',async t=>{
+ const {page,s}=await panel(t,'en',[{...sample}],'cloud',true);
+ const check=cmd('external-check'),pending=[];
+ let received;
+ const started=new Promise(resolve=>{received=resolve});
+ await page.route('**/api/public-links',route=>{
+  if(route.request().method()!=='POST')return route.fallback();
+  pending.push(route);
+  received();
+ });
+ await page.evaluate(sel=>{
+  const b=document.querySelector(sel);
+  b.click();b.click();
+  document.querySelector('[data-pl=check]').click();
+ },check);
+ await started;
+ assert.ok(await page.isDisabled(check));
+ assert.ok(await page.isDisabled(cmd('check')));
+ assert.equal(pending.length,1);
+ assert.deepEqual(pending[0].request().postDataJSON(),{action:'external-check',id:'a',revision:'first'});
+ await page.click('[data-file-tab=taildrop]');
+ s.revision='next';
+ await page.click('[data-file-tab=public]');
+ await page.waitForSelector(check+':enabled');
+ const response=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/api/public-links'));
+ await pending[0].fulfill({json:{result:'ok'}});
+ await (await response).finished();
+ assert.ok(await page.isHidden(cmd('result')));
+ assert.ok(await page.isEnabled(cmd('check')));
+ assert.ok(await page.isEnabled(check));
+ assert.equal(pending.length,1);
 });
 test('Native setup requires independent consent, shows all affected links and reports pending router changes',async t=>{
  const ready={...sample,setup:'ready'};

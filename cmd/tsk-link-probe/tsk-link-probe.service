@@ -1,0 +1,33 @@
+[Unit]
+Description=TailscaleKeen external HTTPS file check
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+
+[Service]
+DynamicUser=yes
+LoadCredential=probe.json:/etc/tsk-link-probe/config.json
+ExecStart=/usr/local/lib/tsk-link-probe/tsk-link-probe -config %d/probe.json
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=10s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+PrivateTmp=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+LimitNOFILE=128
+MemoryMax=64M
+TasksMax=32
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

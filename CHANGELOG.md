@@ -1,5 +1,19 @@
 # Изменения
 
+## 1.44.0
+
+**Русский**
+
+- **Файлы → Публичные ссылки → Проверить из интернета**. Отдельный VPS в Tailscale проверяет публичный DNS, HTTPS, сертификат и частичное скачивание через KeenDNS, CrazeDNS или независимый прокси.
+- Проверка использует одноразовый тестовый ответ. Постоянная ссылка, пароль и содержимое файла остаются на роутере. Счётчик скачиваний не меняется.
+- Служба на VPS включается отдельно. Обновление не публикует файлы и не открывает порты. [Настройка](https://github.com/Zhanchuraev/TailscaleKeen/blob/v1.44.0/docs/public-links.ru.md).
+
+**English**
+
+- **Files → Public links → Check from the internet**. An independent VPS on the tailnet verifies public DNS, HTTPS, the certificate and a byte range through KeenDNS, CrazeDNS or a separate proxy.
+- The probe uses a one-time synthetic response. Download tokens, passwords and file data stay on the router. Checks do not increment download counts.
+- The optional VPS service requires separate setup. Upgrading alone does not publish files or open ports. [Setup](https://github.com/Zhanchuraev/TailscaleKeen/blob/v1.44.0/docs/public-links.md).
+
 ## 1.43.2
 
 **Русский**

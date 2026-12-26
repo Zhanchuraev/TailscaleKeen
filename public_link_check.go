@@ -47,19 +47,25 @@ func (c *linkCheckState) finish() {
 	c.mu.Unlock()
 }
 
+func (c *linkCheckState) consume(h *linkServer, token string) *linkChallenge {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.pending
+	if p == nil || p.server != h || p.path != token || p.used || p.ctx.Err() != nil {
+		return nil
+	}
+	p.used = true
+	return p
+}
+
 func (s *Service) replyLinkCheck(h *linkServer, w http.ResponseWriter, r *http.Request, token string) bool {
 	if r.Method != http.MethodHead {
 		return false
 	}
-	c := &s.shares.public.check
-	c.mu.Lock()
-	p := c.pending
-	if p == nil || p.server != h || p.path != token || p.used || p.ctx.Err() != nil {
-		c.mu.Unlock()
+	p := s.shares.public.check.consume(h, token)
+	if p == nil {
 		return false
 	}
-	p.used = true
-	c.mu.Unlock()
 	if h.dead.Load() || !s.linkCaller(h.origin, r) || s.updateActive() || p.ctx.Err() != nil {
 		http.NotFound(w, r)
 		return true
@@ -154,7 +160,8 @@ func (p *linkChallenge) run(client *http.Client, domain string) string {
 }
 
 func (s *Service) checkPublicLink(data M) (M, error) {
-	if len(data) != 3 || gs(data, "action") != "check" || !linkIDPattern.MatchString(gs(data, "id")) {
+	external := gs(data, "action") == "external-check"
+	if len(data) != 3 || (!external && gs(data, "action") != "check") || !linkIDPattern.MatchString(gs(data, "id")) {
 		return nil, E("link_invalid")
 	}
 	h, g, err := s.publicLinkForCheck(data)
@@ -164,9 +171,14 @@ func (s *Service) checkPublicLink(data M) (M, error) {
 	if g == nil {
 		return M{"result": "inactive"}, nil
 	}
-	ctx, cancel := context.WithTimeout(g.ctx, 9*time.Second)
-	defer cancel()
 	state := &s.shares.public.check
+	timeout := 9 * time.Second
+	if external {
+		state = &s.shares.public.external
+		timeout = 13 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(g.ctx, timeout)
+	defer cancel()
 	probe := state.start(ctx, h)
 	if probe == nil {
 		return M{"result": "busy"}, nil
@@ -181,6 +193,20 @@ func (s *Service) checkPublicLink(data M) (M, error) {
 		return M{"result": "file"}, nil
 	}
 	f.Close()
+	var result string
+	if external {
+		result = s.checkFromInternet(probe, g.link)
+	} else {
+		result = s.checkFromRouter(probe, g)
+	}
+	if g.ctx.Err() != nil || g.link.expired() || h.dead.Load() || h.grant(g.link.Token) != g || s.updateActive() {
+		result = "inactive"
+	}
+	return M{"result": result}, nil
+}
+
+func (s *Service) checkFromRouter(probe *linkChallenge, g *linkGrant) string {
+	ctx := probe.ctx
 	client, result := linkCheckClient(ctx, g.link.Domain, net.DefaultResolver.LookupNetIP)
 	if client != nil {
 		result = probe.run(client, g.link.Domain)
@@ -191,10 +217,7 @@ func (s *Service) checkPublicLink(data M) (M, error) {
 			result = "local"
 		}
 	}
-	if g.ctx.Err() != nil || g.link.expired() || h.dead.Load() || h.grant(g.link.Token) != g {
-		result = "inactive"
-	}
-	return M{"result": result}, nil
+	return result
 }
 
 // Never hold shares.mu across DNS or HTTPS. Replacing or revoking the
