@@ -42,7 +42,7 @@ const panelMonitor=(()=>{
  const fresh=()=>snapshot?.checks?.at&&performance.now()<snapshot.expires;
  const results=()=>fresh()?snapshot.checks.data:null;
  const stamp=at=>at?new Date(at*1000).toLocaleTimeString(panelLocale):'—';
- const sections=()=>({map:t('Карта сети','Network map'),routes:t('Маршруты','Routes'),ha:t('Резерв подсетей','Subnet failover'),checks:t('Проверки','Checks'),path:t('Диагностика пути','Path diagnostics'),relay:'Peer Relay',history:t('История','History'),events:t('События','Events'),recovery:t('Восстановление','Recovery')});
+ const sections=()=>({map:t('По типу связи','By connection type'),routes:t('Маршруты','Routes'),ha:t('Резерв подсетей','Subnet failover'),checks:t('Проверки','Checks'),path:t('Диагностика пути','Path diagnostics'),relay:'Peer Relay',history:t('История','History'),events:t('События','Events'),recovery:t('Восстановление','Recovery')});
  const tag=(str,kind='')=>`<span class="status-badge ${kind}">${E(str)}</span>`;
  const badges=()=>({ok:t('В порядке','OK'),warn:t('Проверить','Check'),unknown:t('Нет данных','Unknown'),unreachable:t('Нет пути','No path'),off:t('Выключено','Off'),na:t('Неприменимо','N/A'),
   absent:t('Нет','Absent'),present:t('Есть','Present'),unconfirmed:t('Не подтверждён','Unconfirmed')});
@@ -101,7 +101,7 @@ const panelMonitor=(()=>{
   const self=ts().self||{},set=groups(),metrics=snapshot?.sample?.data?.metrics;
   const byPath=k=>metrics?.paths?.find(p=>p.path===k);
   const total=n=>Number.isSafeInteger(n)&&n>=0?bytes(n):'—';
-  return `<div class="mon-root"><span class="mon-indicator ${ts().online?'online':''}"></span><strong>${E(name(self))}</strong> <span>${E(address(self))}</span><small>${t('Этот роутер','This router')}</small>${localThermalLabel()}</div>
+  return `<div class="mon-root"><span class="mon-indicator ${ts().online?'online':''}"></span><strong>${E(name(self))}</strong> <span>${E(address(self))}</span><small>${t('Этот роутер','This router')}</small>${localThermalLabel()} <a href="#topology">${uiText('Карта сети')}</a></div>
    <div class="mon-branches">${paths.filter(k=>set[k].length||byPath(k)).map(k=>{
     const v=byPath(k),nodes=set[k];
     return `<section class="mon-branch"><div class="mon-group"><h2>${labels()[k]} <span>${nodes.length}</span></h2>
@@ -786,5 +786,5 @@ const panelMonitor=(()=>{
   paint();
  }
  document.addEventListener('visibilitychange',()=>{if(document.hidden&&series){stop();paint()}});
- return {summary,view,pathLabel,observe,mount,tick,reset,unavailable};
+ return {summary,view,path,pathLabel,observe,mount,tick,reset,unavailable};
 })();

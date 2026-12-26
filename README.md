@@ -6,6 +6,24 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 2.0.0
+
+Upgrading the panel preserves the Tailscale client, existing routes and access policies. All new actions are opt-in. Start by inspecting the map and overlapping routes.
+
+| Section | Workflow |
+| --- | --- |
+| Status → Network map | Filter devices by name, address or connection type. Select a peer to measure latency or open its device card. |
+| [Network priority](docs/path-choice.md) | Compare Tailscale and ZeroTier. For an eligible identical private prefix, preview a router-originated path, test it and confirm within 45 seconds. |
+| Network administration → Headscale → Network checks → Unadvertised | Select a device and choose obsolete approvals. “Select matches” includes filtered matches across pages. Check the full selection before confirming. |
+| [Access policy → Device isolation](docs/rooms.md) | Assign devices to groups, add directional grants and review the policy replacement. Keep independent access to the server. |
+| [Automation](docs/automation.md) | Schedule route publications and backups, monitor peer availability or switch between two local publication lists. |
+
+The map shows connections from the current router to its Tailscale peers. Use My routers to open the view from another router. Rates require two dashboard samples. Down means incoming, up means outgoing. Dots move only when counters increase. A long pause, a network change or a counter reset leaves a dash. Only the selected peer is probed on request. ICMP filtering can prevent a measurement.
+
+Bulk revocation requires the Headscale v0 API. The panel waits for confirmation, fetches fresh announcements, checks the node revision and submits the remaining approvals in one conditional request. It then verifies the result. Advertised routes, overlapping approvals and exit routes are excluded. Auto-approval rules can approve a route again. To restore a normal approval, advertise the prefix again and approve it on the device card.
+
+Before upgrading, download a settings backup and keep SSH available. Update the panel under Client and panel. Check the version, devices and subnets after restart. Before a manual downgrade, disable automation and return path priorities to Router default. Restore any Headscale policy changes separately on the server.
+
 ## Release checks in 1.58.0
 
 Network status separates tailnet IPv6, public IPv6 reachability and DNS records for the control server. IPv4-only internet access does not trigger an IPv6 outage warning. If the Exit Node summary still says offline, the panel checks the selected identity and its unique IPv4 host address before proceeding with connectivity checks. [Failover, rollback and Peer Relay tests](docs/audit-158.md).

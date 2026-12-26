@@ -278,7 +278,7 @@ func adminProvider(ctx context.Context, client *http.Client, req adminRequest) (
 			return nil, errAdminRequest
 		}
 		err = a.call(http.MethodPost, "/auth-requests/"+req.AuthID+"/register", map[string]string{"userId": req.UserID}, "", nil)
-	case "routes", "rename", "delete", "authorize", "expire", "tags":
+	case "routes", "revokeUnused", "rename", "delete", "authorize", "expire", "tags":
 		err = a.update(req)
 	default:
 		return nil, errAdminRequest
@@ -490,7 +490,7 @@ func (a *adminAPI) cloudRoutes(id string) (adminRoutes, error) {
 }
 
 func (a *adminAPI) update(req adminRequest) error {
-	if !a.validID(req.ID) {
+	if !a.validID(req.ID) || (a.cloud && req.Action == "revokeUnused") {
 		return errAdminRequest
 	}
 	path, query := "/nodes/"+req.ID, ""
@@ -560,7 +560,7 @@ func (a *adminAPI) update(req adminRequest) error {
 			return a.call(http.MethodPost, path+"/authorized", map[string]bool{"authorized": *req.Authorized}, "", nil)
 		}
 		return a.call(http.MethodPut, path+"/approval", map[string]bool{"approved": *req.Authorized}, d.Revision, nil)
-	case "routes":
+	case "routes", "revokeUnused":
 		routes := d.adminRoutes
 		method := http.MethodPut
 		if a.cloud {
@@ -575,6 +575,23 @@ func (a *adminAPI) update(req adminRequest) error {
 		}
 		if err := routes.check(req); err != nil {
 			return err
+		}
+		if req.Action == "revokeUnused" {
+			if err := d.validatePrune(req.Approved); err != nil {
+				return err
+			}
+			if err := a.call(method, path+"/routes", map[string][]string{"routes": req.Approved}, d.Revision, nil); err != nil {
+				return err
+			}
+			var check adminNode
+			if err := a.call(http.MethodGet, path, nil, "", &check); err != nil {
+				return errAdminUnknown
+			}
+			after := check.public(false)
+			if after.ID != d.ID || after.RoutesUnavailable || !slices.Equal(sortedAdminRoutes(after.Approved), sortedAdminRoutes(req.Approved)) {
+				return errAdminUnknown
+			}
+			return nil
 		}
 		return a.call(method, path+"/routes", map[string][]string{"routes": req.Approved}, d.Revision, nil)
 	}
@@ -607,6 +624,42 @@ func (r adminRoutes) check(req adminRequest) error {
 	}
 	if chosen["0.0.0.0/0"] != chosen["::/0"] {
 		return errors.New("Для Exit Node выберите оба маршрута по умолчанию или отключите оба.")
+	}
+	return nil
+}
+
+// Recompute eligibility from the fresh server snapshot, never the browser.
+func (d adminDevice) validatePrune(keep []string) error {
+	if d.RoutesUnavailable || keep == nil || len(keep) >= len(d.Approved) {
+		return errAdminRequest
+	}
+	protected := make(map[string]bool)
+	for _, s := range d.Advertised {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || p != p.Masked() || p.String() != s {
+			return errAdminInvalid
+		}
+		protected[s] = true
+	}
+	for _, i := range d.overlapApprovals() {
+		protected[d.Approved[i]] = true
+	}
+	left := make(map[string]bool, len(keep))
+	for _, s := range keep {
+		left[s] = true
+	}
+	for _, s := range d.Approved {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || p != p.Masked() || p.String() != s {
+			return errAdminInvalid
+		}
+		if !left[s] && (p.Bits() == 0 || protected[s]) {
+			return errAdminConflict
+		}
+		delete(left, s)
+	}
+	if len(left) != 0 {
+		return errAdminRequest
 	}
 	return nil
 }

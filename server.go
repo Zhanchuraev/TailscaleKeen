@@ -66,6 +66,9 @@ var staticFiles = map[string]string{
 	"routing.js":          "text/javascript; charset=utf-8",
 	"routing.css":         "text/css; charset=utf-8",
 	"profiles.js":         "text/javascript; charset=utf-8",
+	"topology.js":         "text/javascript; charset=utf-8",
+	"path-choice.js":      "text/javascript; charset=utf-8",
+	"automation.js":       "text/javascript; charset=utf-8",
 	"monitor.js":          "text/javascript; charset=utf-8",
 	"performance.js":      "text/javascript; charset=utf-8",
 	"fleet-speed.js":      "text/javascript; charset=utf-8",
@@ -681,6 +684,8 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.serviceBackupView()
 	case path == "/api/update-notices":
 		data = svc.updateNotices(query.Get("fresh") == "1")
+	case path == "/api/automation":
+		data, err = svc.automationView()
 	case path == "/api/monitor":
 		data, err = svc.networkSnapshot(false)
 	case path == "/api/monitor/history":
@@ -945,6 +950,10 @@ func (a *App) doPost(r *http.Request) reply {
 		case path == "/api/monitor/subnet-ha":
 			result, err = svc.subnetHAView(r.Context(), data)
 		}
+	case path == "/api/path-choice":
+		result, err = svc.pathChoiceRequest(r, data)
+	case path == "/api/automation":
+		result, err = svc.automationSave(data)
 	case path == "/api/monitor/check":
 		if len(data) != 0 {
 			return errReply(E("Это действие не принимает параметров"), generic)

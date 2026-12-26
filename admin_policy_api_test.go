@@ -25,6 +25,8 @@ const (
 
 // All requests, including rejected calls, stay inside this in-memory transport.
 type policyAPIFixture struct {
+	roomNodes                     []M
+	transformRoomComment          bool
 	q                             adminRequest
 	mode, policy, revision, calls string
 	invalid, race, omitETag, lost bool
@@ -48,13 +50,20 @@ func (f *policyAPIFixture) call(t *testing.T, action string) (M, error) {
 		if r.Body != nil {
 			defer r.Body.Close()
 		}
-		if r.URL.Scheme != "https" || r.URL.Host != "control.example" || r.URL.Path != policyAPIPath ||
+		if r.URL.Scheme != "https" || r.URL.Host != "control.example" ||
 			r.Header.Get("Authorization") != "Bearer "+providerTestToken || r.Header.Get("Cookie") != "" {
 			t.Fatal("unexpected policy API request")
 		}
 		headers := http.Header{"Content-Type": {"application/json"}}
 		reply := func(code int, data M) (*http.Response, error) {
 			return &http.Response{StatusCode: code, Header: headers, Body: io.NopCloser(bytes.NewReader(jsonBytes(data)))}, nil
+		}
+		if f.roomNodes != nil && r.Method == "GET" && r.URL.RequestURI() == "/api/headscale/v0/nodes?pageSize=200" && r.Body == nil {
+			f.calls += "N"
+			return reply(200, M{"nodes": f.roomNodes})
+		}
+		if r.URL.Path != policyAPIPath {
+			t.Fatal("unexpected policy endpoint")
 		}
 		result := M{"policy": f.policy, "mode": f.mode, "updated": "2026-11-01T10:15:30Z", "path": "/private/fixture-policy.hujson"}
 		if f.mode == "file" {
@@ -83,6 +92,9 @@ func (f *policyAPIFixture) call(t *testing.T, action string) (M, error) {
 					return reply(422, policyAPIInvalidReply())
 				}
 				result["policy"], result["updated"] = q.Policy, nil
+				if f.transformRoomComment {
+					_, result["policy"], _ = strings.Cut(q.Policy, "\n")
+				}
 				return reply(200, result) // Headscale omits the ETag for a dry run.
 			case policyAPIPath:
 				f.calls += "W"

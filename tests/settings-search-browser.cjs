@@ -168,7 +168,7 @@ test('the shortcut does not expose settings on the sign-in screen', async t => {
 test('search retries wrong layouts and keeps speed tests behind the router selector', async t=>{
     const {page,open,input,items}=await fixture(t);
     await open.click();
-    for(const [text,section] of [['gfhjkm','system'],['вты','routes'],['скорость между роутерами','fleet'],['speed test','fleet'],['карта сети','monitor'],['архив','monitor'],['приём маршрутов','publish']]){
+    for(const [text,section] of [['gfhjkm','system'],['вты','routes'],['скорость между роутерами','fleet'],['speed test','fleet'],['карта сети','topology'],['приоритет сетей','path-choice'],['автоматизация','automation'],['архив','monitor'],['приём маршрутов','publish']]){
         await input.fill(text);
         assert.equal(await items.first().getAttribute('data-page'),section,text);
     }

@@ -21,10 +21,12 @@ type Plan struct {
 }
 
 type Service struct {
-	state  string
-	config M
-	tun    string
-	ts     *Tailscale
+	pathChoice pathChoiceRuntime
+	automation automationRuntime
+	state      string
+	config     M
+	tun        string
+	ts         *Tailscale
 
 	devices *Devices
 	jobs    *Jobs
@@ -223,16 +225,17 @@ func (s *Service) dashboardView(compact bool) (M, error) {
 		}
 	}
 	return M{
-		"client_channel": channel,
-		"client_release": release,
-		"panel_version":  Version,
-		"monitor_alerts": s.monitorAlertCount(snap),
-		"recovery":       s.recoverySummary(snap),
-		"policy_hook":    s.hooks.inspect().public(),
-		"tailscale":      snap,
-		"exit_failover":  s.exitInfo(snap),
-		"devices":        devs,
-		"lan_access":     lanEditorPolicy(lan), "route_groups": true, "public_grants": lanPublicGrants(lan), "route_sources": true, "route_catalog": true, "list_realm": lanPeerRealm(snap),
+		"client_channel":    channel,
+		"client_release":    release,
+		"panel_version":     Version,
+		"monitor_alerts":    s.monitorAlertCount(snap),
+		"automation_unread": s.automationUnread(snap),
+		"recovery":          s.recoverySummary(snap),
+		"policy_hook":       s.hooks.inspect().public(),
+		"tailscale":         snap,
+		"exit_failover":     s.exitInfo(snap),
+		"devices":           devs,
+		"lan_access":        lanEditorPolicy(lan), "route_groups": true, "public_grants": lanPublicGrants(lan), "route_sources": true, "route_catalog": true, "list_realm": lanPeerRealm(snap),
 		"lan_access_revision": lanRevision(lan),
 		"awg_trial":           s.awgPublicTrial(),
 		"jobs":                jobs,

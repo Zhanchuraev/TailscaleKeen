@@ -113,6 +113,10 @@ func main() {
 	publicDone := make(chan struct{})
 	go func() { defer close(publicDone); svc.watchPublic(exitCtx) }()
 	go svc.watchLists(exitCtx)
+	pathsDone := make(chan struct{})
+	go func() { defer close(pathsDone); svc.watchPathChoices(exitCtx) }()
+	autoDone := make(chan struct{})
+	go func() { defer close(autoDone); svc.watchAutomation(exitCtx) }()
 	lanDone := make(chan struct{})
 	go func() { defer close(lanDone); svc.watchLANServices(exitCtx) }()
 	domainsDone, catalogDone := make(chan struct{}), make(chan struct{})
@@ -149,6 +153,8 @@ func main() {
 	svc.jobs.waitIdle()
 	<-finished
 	<-exitDone
+	<-pathsDone
+	<-autoDone
 	<-publicDone
 	<-lanDone
 	<-domainsDone

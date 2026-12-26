@@ -187,6 +187,12 @@ func (a *adminAPI) requestPolicy(text, rev string, check bool) (doc adminPolicyD
 		return doc, nil, errPolicyLimit
 	}
 	if method == http.MethodPut && *doc.Policy != text {
+		if strings.HasPrefix(text, adminRoomHeader) {
+			if check {
+				return doc, nil, errRoomCheck
+			}
+			return doc, nil, errRoomSave
+		}
 		return doc, nil, invalid
 	}
 	if check {
@@ -356,6 +362,10 @@ func (a *adminAPI) policyRequest(q adminRequest) (any, error) {
 	if apply && !writable {
 		return nil, errPolicyReadOnly
 	}
+	rooms, err := readAdminRooms(q.Policy)
+	if err != nil {
+		return nil, err
+	}
 	check, issues, err := a.requestPolicy(q.Policy, current.Revision, true)
 	if err != nil {
 		return nil, err
@@ -368,6 +378,9 @@ func (a *adminAPI) policyRequest(q adminRequest) (any, error) {
 	}
 	if check.Mode != current.Mode {
 		return nil, errPolicyMismatch
+	}
+	if err = a.verifyAdminRooms(rooms); err != nil {
+		return nil, err
 	}
 	if !apply {
 		ticket := ""
@@ -404,6 +417,9 @@ func (a *adminAPI) policyRequest(q adminRequest) (any, error) {
 		return nil, errPolicyUnknown
 	}
 	readback, _, err := a.requestPolicy("", "", false)
+	if rooms != nil && err == nil && readback.Policy != nil && *readback.Policy != q.Policy {
+		return nil, errRoomSave
+	}
 	if err != nil || readback.Mode != "database" || readback.Revision != saved.Revision || *readback.Policy != q.Policy {
 		return nil, errPolicyUnknown
 	}

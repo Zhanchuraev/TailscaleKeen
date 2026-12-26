@@ -476,7 +476,7 @@ const networkAdmin=(()=>{
     const overlap=new Set(node.overlapApprovals||[]);
     node.approved.forEach((prefix,i)=>{
      if(exitRoute(prefix)||ads.has(prefix))return;
-     findings.unused.push({nodes:[node],item:prefix,route:true,info:overlap.has(i)?
+     findings.unused.push({nodes:[node],item:prefix,route:true,eligible:!overlap.has(i)&&!!node.revision,info:overlap.has(i)?
       t('Есть пересечение с объявленной сетью. Сверьте обе маски.','Overlaps an advertised network. Compare the prefix lengths.'):
       t('Одобрено, но сейчас не объявляется.','Approved but currently not advertised.')});
     });
@@ -500,12 +500,46 @@ const networkAdmin=(()=>{
      <input class="search" type="search" id="admin-health-filter" autocomplete="off" placeholder="${t('Устройство, адрес или подсеть','Device, address or subnet')}" aria-label="${t('Поиск в проверках','Search checks')}" maxlength="160">
      <button id="admin-health-policy" type="button" class="text-link" ${stale?'disabled':''}>${t('Посмотреть разрешения ACL и grants','Review ACLs and grants')}</button>
     </div>
+    <div id="admin-prune" hidden>
+     <div class="actions">
+      <select id="admin-prune-node" aria-label="${t('Узел для очистки','Device to clean up')}"></select>
+      ${actionButton('admin-prune-all',t('Выбрать найденные','Select matches'))}
+      ${actionButton('admin-prune-none',t('Снять выбор','Clear selection'))}
+      ${actionButton('admin-prune-review',t('Проверить снятие одобрений','Review revocations'))}
+     </div>
+     <p class="muted small" role="status" id="admin-prune-count"></p>
+    </div>
     <div id="admin-health-rows"></div>
     <div class="actions" id="admin-health-pages">
      ${actionButton('admin-health-prev',t('Назад','Back'))}<span role="status" id="admin-health-summary"></span>${actionButton('admin-health-next',t('Далее','Next'))}
     </div></div>`;
    const buttons=$$('[data-health-type]',root),filter=$('#admin-health-filter'),box=$('#admin-health-rows');
    const prev=$('#admin-health-prev'),next=$('#admin-health-next'),size=24;
+   const candidates=[...new Set(findings.unused.filter(row=>row.eligible).map(row=>row.nodes[0]))];
+   const picker=$('#admin-prune-node'),remove=new Set(),reviewPrune=$('#admin-prune-review');
+   for(const node of candidates)picker.add(new Option(deviceName(node)+' · '+(node.ips?.[0]||node.id),node.id));
+   const canPick=row=>!!row.eligible&&row.nodes[0].id===picker.value&&!stale;
+   function refreshCount(){
+    reviewPrune.disabled=!remove.size;
+    $('#admin-prune-none').disabled=!remove.size;
+    $('#admin-prune-all').disabled=!rows.some(canPick);
+    $('#admin-prune-count').textContent=t('Выбрано для снятия одобрения','Selected for revocation')+' · '+remove.size+' · '+t('Выбор сохраняется при поиске. Пересечения и Exit Node пропущены.','Filtering preserves selections. Overlaps and exit routes are excluded.');
+   }
+   picker.onchange=()=>{remove.clear();render()};
+   $('#admin-prune-all').onclick=()=>{for(const entry of rows)if(canPick(entry))remove.add(entry.item);render()};
+   $('#admin-prune-none').onclick=()=>{remove.clear();render()};
+   reviewPrune.onclick=()=>{
+    if(stale||flight||!connected()||section!=='health'||!remove.size)return;
+    const node=candidates.find(n=>n.id===picker.value);
+    if(!node)return;
+    const approved=node.approved.filter(s=>!remove.has(s));
+    review('revokeUnused',{id:node.id,revision:node.revision,previousName:node.name,previous:node.approved,approved},
+     t('Снять одобрения?','Revoke approvals?'),
+     `<p><b>${E(deviceName(node))}</b> · ${E(node.ips?.[0]||node.id)}</p>
+      <p>${t('Будут отозваны','To revoke')} · ${remove.size} &nbsp; ${t('Останется','Remaining')} · ${approved.length}</p>
+      <pre class="prune-list">${E([...remove].join('\n'))}</pre>
+      <p>${t('При повторном объявлении может потребоваться новое одобрение.','Future advertisements may need fresh approval.')}</p>`,true);
+   };
    let rows=[],groupOffsets=new Map();
    function render(){
     const end=Math.min(offset+size,rows.length),links=[];
@@ -520,9 +554,21 @@ const networkAdmin=(()=>{
      const label=start+6<count?t('Далее','Next'):t('В начало','First');
      return links+`<br><button type="button" class="text-link" data-health-group="${i}">${label} · ${start+1}–${Math.min(start+6,count)} / ${count}</button>`;
     }
+    const pruning=category==='unused'&&candidates.length>0&&!stale;
+    $('#admin-prune').hidden=!pruning;
+    if(pruning)refreshCount();
+    function itemLabel(entry,i){
+     if(!pruning||!canPick(entry))return E(entry.item);
+     return `<label><input type="checkbox" data-prune="${i}" ${remove.has(entry.item)?'checked':''}> ${E(entry.item)}</label>`;
+    }
     box.innerHTML=rows.length?table([names.get(category),devicesLabel,t('Что проверить','What to check')],
-     rows.slice(offset,end).map((entry,i)=>[E(entry.item),devices(entry,i),E(entry.info)])):
+     rows.slice(offset,end).map((entry,i)=>[itemLabel(entry,i),devices(entry,i),E(entry.info)])):
       `<p class="muted">${filter.value.trim()?t('Совпадений нет','No matches'):t('В этой категории нет записей.','No findings in this category.')}</p>`;
+    for(const input of $$('[data-prune]',box))input.onchange=()=>{
+     const key=rows[offset+Number(input.dataset.prune)].item;
+     if(input.checked)remove.add(key);else remove.delete(key);
+     refreshCount();
+    };
     for(const button of $$('[data-health-group]',box))button.onclick=()=>{
      const i=button.dataset.healthGroup,entry=rows[offset+Number(i)],start=(groupOffsets.get(entry)||0)+6;
      groupOffsets.set(entry,start<entry.nodes.length?start:0);
@@ -586,23 +632,213 @@ const networkAdmin=(()=>{
     if(!connected()||login!==owner)return;
     if(!['database','file'].includes(result?.mode)||typeof result.policy!=='string'||!result.revision)
      throw Error(t('Сервер не вернул правила Headscale.','Headscale did not return a policy.'));
-    policy={...result,draft:result.policy,kind:'acls',restore:false};
+    policy={...result,draft:result.policy,kind:result.policy.startsWith(roomHeader)?'grants':'acls',restore:false};
     showPolicy();
     status(saved?t('Изменения применены. Правила загружены заново.','Changes applied. Policy reloaded.'):'');
    }catch(error){
     if(connected()&&login===owner)status((saved?t('Изменения приняты. Повторно загрузите правила. ','Changes accepted. Reload the policy. '):'')+error.message,true);
    }
   }
+
+  // Device rooms are an explicit whole-policy conversion, not extra additive
+  // allow rules. The controller stores the model as one HuJSON comment.
+  const roomHeader='// TailscaleKeen rooms v1 ';
+  const roomTitle=t('Изоляция устройств','Device isolation');
+  const roomWarning=t('Заменяются все ACL и сетевые grants. Устройства вне групп, новые узлы, маршруты подсетей и Exit Node останутся без доступа по этим правилам. При передаче IP другому устройству оно получит прежние права. Сохраните независимый вход на сервер.','This replaces every ACL and network grant. Unassigned and new devices, subnet routes and exit nodes will have no access under these rules. A reassigned IP inherits its previous rights. Keep an independent way to reach the server.');
+  const roomUnsupported=()=>Error(t('Проверьте правила в редакторе HuJSON. Изоляция поддерживает только сетевые ACL и grants, группы, владельцев тегов, hosts, autoApprovers и tests.','Review the HuJSON source. Device isolation supports network ACLs and grants, groups, tag owners, hosts, autoApprovers and tests only.'));
+  const roomInvalid=()=>Error(t('Модель групп не совпадает с правилами. Верните исходный черновик или удалите служебный комментарий для ручного редактирования.','The group model and grants differ. Revert your draft or remove the room comment to edit the policy manually.'));
+  function roomBase(doc){
+   const keep=Object.create(null);
+   for(const [key,value] of Object.entries(doc.root.value)){
+    if(['acls','grants'].includes(key)){
+     const fields=key==='acls'?['action','src','dst','proto']:['src','dst','ip'];
+     if(!Array.isArray(value)||value.some(rule=>!rule||typeof rule!=='object'||
+       Object.keys(rule).some(f=>!fields.includes(f))||key==='grants'&&!Array.isArray(rule.ip)))throw roomUnsupported();
+    }else if(['groups','hosts','tagOwners','autoApprovers','tests'].includes(key))keep[key]=value;
+    else throw roomUnsupported();
+   }
+   return keep;
+  }
+  function roomGrants(plan){
+   const {groups,peers,allow}=plan;
+   if(!Array.isArray(groups)||groups.length<2||groups.length>32||
+      !Array.isArray(allow)||allow.length!==groups.length||!Array.isArray(peers)||peers.length>4096)throw roomInvalid();
+   const members=groups.map(()=>[]),names=new Set(),ids=new Set(),addresses=new Set();
+   for(const name of groups){
+    if(typeof name!=='string'||!name.trim()||name.trim()!==name||name.length>48||/\p{Cc}/u.test(name)||names.has(name.toLowerCase()))
+     throw Error(t('Укажите разные названия групп до 48 знаков.','Give each group a unique name up to 48 characters.'));
+    names.add(name.toLowerCase());
+   }
+   for(const {id,ips,room} of peers){
+    if(typeof id!=='string'||!/^[1-9]\d*$/.test(id)||ids.has(id)||!Array.isArray(ips)||!ips.length||ips.length>2||
+      !Number.isInteger(room)||room< -1||room>=groups.length)throw roomInvalid();
+    ids.add(id);
+    for(const ip of ips){
+     if(typeof ip!=='string'||!/^[0-9a-f:.]+$/.test(ip)||addresses.has(ip))throw roomInvalid();
+     addresses.add(ip);
+     if(room>=0)members[room].push(ip+(ip.includes(':')?'/128':'/32'));
+    }
+   }
+   return members.map((src,i)=>{
+    const to=allow[i];
+    if(!src.length)throw Error(t('Добавьте устройство в группу «','Add a device to “')+groups[i]+t('».','”.'));
+    if(!Array.isArray(to)||to.some((v,j)=>!Number.isInteger(v)||v<0||v>=groups.length||v===i||j&&v<=to[j-1]))throw roomInvalid();
+    return {src,dst:src.concat(...to.map(k=>members[k])),ip:['*']};
+   });
+  }
+  function roomPlan(source,doc){
+   if(!source.startsWith(roomHeader)){
+    if(source.includes(roomHeader))throw roomInvalid();
+    return null;
+   }
+   try{
+    const plan=JSON.parse(source.slice(roomHeader.length,source.indexOf('\n')));
+    roomBase(doc);
+    if('acls' in doc.root.value||JSON.stringify(roomGrants(plan))!==JSON.stringify(doc.root.value.grants))throw roomInvalid();
+    return plan;
+   }catch{throw roomInvalid()}
+  }
+  function roomSummary(plan,details=false){
+   const counts=plan.groups.map(()=>0);
+   let outside=0;
+   for(const p of plan.peers){if(p.room<0)outside++;else counts[p.room]++}
+   let members='';
+   if(details){
+    const names=plan.groups.concat(t('Вне групп','Unassigned'));
+    const rows=names.map(()=>[]);
+    for(const p of plan.peers)rows[p.room<0?plan.groups.length:p.room].push('ID '+p.id+' · '+p.ips.join(', '));
+    members=names.map((name,i)=>rows[i].length?`<details class="room-hosts"><summary>${E(name)} · ${rows[i].length}</summary><p>${rows[i].map(E).join('<br>')}</p></details>`:'').join('');
+   }
+   return `<ul class="room-summary">${plan.groups.map((name,i)=>`<li><strong>${E(name)} · ${counts[i]}</strong> → ${plan.allow[i].length?plan.allow[i].map(j=>E(plan.groups[j])).join(', '):t('Только своя группа','Own group only')}</li>`).join('')}</ul>
+     <p class="muted">${t('Без доступа','No access')} · ${outside}</p>${members}`;
+  }
+  async function editRooms(){
+   if(policyBusy())return;
+   const p=policy,source=p.draft;
+   try{
+    const doc=policyTree(source),keep=roomBase(doc),previous=roomPlan(source,doc);
+    policyFeedback(uiText('Загрузка…'));
+    const list=await send('list');
+    if(!connected()||p!==policy||source!==p.draft||policyBusy())return;
+    if(!Array.isArray(list?.devices)||list.devices.length<2)
+     throw Error(t('Для изоляции нужны минимум два устройства.','At least two devices are required.'));
+    const old=new Map((previous?.peers||[]).map(peer=>[peer.id,peer]));
+    const groups=previous?.groups||[t('Группа 1','Group 1'),t('Группа 2','Group 2')];
+    const allow=previous?.allow||[[],[]];
+    let changed=0;
+    const peers=list.devices.map(d=>{
+     const prior=old.get(d.id),ips=[...d.ips].sort();
+     old.delete(d.id);
+     const same=prior&&JSON.stringify(prior.ips)===JSON.stringify(ips);
+     if(!same&&previous)changed++;
+     return {id:d.id,ips,room:same?prior.room:-1};
+    });
+    policyFeedback('');
+    roomEditor(p,source,keep,{groups,peers,allow},list.devices,old.size+changed);
+   }catch(e){if(connected()&&policy===p)policyFeedback(e.message,true)}
+  }
+
+  function roomEditor(p,source,keep,plan,devices,changed){
+   const {groups,peers,allow}=plan;
+   let index=0,limit=32;
+   const deviceLabels=devices.map((d,i)=>deviceName(d)+' · '+peers[i].ips.join(', '));
+   openEditor(roomTitle,`<div class="room-editor">
+    <p>${t('Каждое устройство входит в одну группу. Внутри неё открыты все порты. Чтобы разрешить соединения в другую группу, отметьте её ниже. Обратное направление включается отдельно.','Choose one group per device. All ports are open within each group. Select destination groups below to allow outgoing connections. Allow the reverse direction separately.')}</p>
+    <p class="note warn">${roomWarning} ${t('Комментарии исходного файла будут удалены.','Original policy comments will be removed.')}</p>
+    ${changed?`<p id="rooms-changed" class="note warn">${t('Состав сети изменился. Устройства с новым ID или IP оставлены вне групп. Проверьте участников.','Network membership changed. Devices with new IDs or IPs are unassigned. Review group membership.')}</p>`:''}
+    <label>${t('Группа','Group')}<select id="rooms-group"></select></label>
+    <div class="actions">${actionButton('rooms-new',t('Добавить группу','Add group'))}${actionButton('rooms-remove',t('Удалить группу','Delete group'),'text-link')}</div>
+    <label>${t('Название группы','Group name')}<input id="rooms-name" maxlength="48" autocomplete="off"></label>
+    <h3>${t('Устройства','Devices')}</h3>
+    <label>${t('Поиск по имени или IP','Find by name or IP')}<input id="rooms-filter" type="search" autocomplete="off"></label>
+    <div id="rooms-members"></div>
+    <h3>${t('Разрешить доступ к группам','Allow connections to')}</h3>
+    <div id="rooms-to"></div>
+    <h3>${t('Направления доступа','Access summary')}</h3>
+    <div id="rooms-review" aria-live="polite"></div>
+    <div class="dialog-actions">${actionButton('rooms-build',t('Создать черновик','Create draft'),'primary')}${actionButton('admin-cancel',uiText('Отмена'))}</div>
+   </div>`);
+   const selector=$('#rooms-group'),name=$('#rooms-name'),filter=$('#rooms-filter'),members=$('#rooms-members'),targets=$('#rooms-to');
+   const error=$('#admin-editor-error');
+   function review(){
+    error.textContent='';
+    $('#rooms-review').innerHTML=roomSummary(plan);
+   }
+   function paint(){
+    const query=filter.value.trim().toLowerCase();
+    let count=0;
+    members.innerHTML=deviceLabels.map((label,i)=>{
+     const {room}=peers[i];
+     if(!label.toLowerCase().includes(query)||++count>limit)return '';
+     return `<label class="check-row"><input type="checkbox" data-room-member="${i}" ${room===index?'checked':''}><span>${E(label)}
+      <small>${room<0?t('Вне групп','Unassigned'):room===index?t('В этой группе','In this group'):t('Переместить из группы «','Move from “')+E(groups[room])+t('»','”')}</small></span></label>`;
+    }).join('')+(count>limit?actionButton('rooms-more',t('Показать ещё','Show more'),'text-link'):count?'':`<p>${t('Ничего не найдено','No matches')}</p>`);
+    const more=$('#rooms-more');
+    if(more)more.onclick=()=>{limit+=32;paint()};
+   }
+   function show(){
+    selector.replaceChildren(...groups.map((label,i)=>new Option(label,String(i),false,i===index)));
+    selector.value=String(index);
+    name.value=groups[index];
+    $('#rooms-new').disabled=groups.length>=32;
+    $('#rooms-remove').disabled=groups.length<=2;
+    targets.innerHTML=groups.map((label,i)=>i===index?'':`<label class="check-row"><input type="checkbox" data-room-to="${i}" ${allow[index].includes(i)?'checked':''}><span>${E(label)}</span></label>`).join('');
+    filter.value='';limit=32;paint();members.scrollTop=0;review();
+   }
+   selector.onchange=()=>{index=Number(selector.value);show()};
+   name.oninput=()=>{groups[index]=name.value;selector.options[index].textContent=name.value;review()};
+   $('#rooms-new').onclick=()=>{
+    let num=groups.length+1;
+    while(groups.includes(t('Группа ','Group ')+num))num++;
+    index=groups.length;groups.push(t('Группа ','Group ')+num);allow.push([]);show();name.select();
+   };
+   $('#rooms-remove').onclick=()=>{
+    if(groups.length<=2||!window.confirm(t('Удалить группу и оставить её устройства без доступа?','Delete this group and leave its devices without access?')))return;
+    groups.splice(index,1);allow.splice(index,1);
+    const remap=k=>k===index?-1:k>index?k-1:k;
+    for(const peer of peers)peer.room=remap(peer.room);
+    for(let i=0;i<allow.length;i++)allow[i]=allow[i].map(remap).filter(k=>k>=0);
+    index=Math.min(index,groups.length-1);show();
+   };
+   filter.oninput=()=>{limit=32;paint();members.scrollTop=0};
+   members.onchange=({target})=>{
+    const peer=peers[target.dataset.roomMember];
+    if(!peer)return;
+    peer.room=target.checked?index:-1;
+    target.nextElementSibling.querySelector('small').textContent=target.checked?t('В этой группе','In this group'):t('Вне групп','Unassigned');
+    review();
+   };
+   targets.onchange=()=>{
+    allow[index]=$$('input:checked',targets).map(el=>Number(el.dataset.roomTo));
+    review();
+   };
+   $('#admin-cancel').onclick=()=>dialog.close();
+   $('#rooms-build').onclick=()=>{
+    if(policyBusy()||p!==policy||source!==p.draft)return;
+    try{
+     const body={...keep,grants:roomGrants(plan)};
+     const text=roomHeader+JSON.stringify(plan)+'\n'+JSON.stringify(body,null,2);
+     if(policySize(text)>256*1024)throw Error(t('Превышен размер 256 КиБ.','Size exceeds 256 KiB.'));
+     p.kind='grants';$('#policy-kind').value=p.kind;
+     setDraft(text);dialog.close();
+     policyFeedback(t('Черновик готов. Нажмите «Проверить правила» и сравните изменения.','Draft ready. Choose Check policy and review the differences.'));
+    }catch(e){error.textContent=e.message;error.scrollIntoView({block:'nearest'})}
+   };
+   show();
+  }
+
   function showPolicy(){
    const p=policy,el=$('#admin-results'),file=p.mode==='file';
    el.innerHTML=`<section class="admin-policy">
     <div class="section-heading">
      <label>${t('Раздел правил','Rule section')}<select id="policy-kind">${Object.entries(policyKinds).map(([k,name])=>`<option value="${k}">${name}</option>`).join('')}</select></label>
      <button id="policy-add" type="button">${t('Добавить','Add')}</button>
+     ${actionButton('policy-rooms',roomTitle)}
     </div>
     ${file?`<p class="note warn">${t('Headscale читает правила из файла. Для сохранения через API администратору сервера нужно перенести правила в базу данных. Здесь можно проверить и скачать черновик.','Headscale reads the policy from a file. To save via API, the server administrator must move the policy to the database. You can check and download a draft here.')}</p>`:''}
     ${!file&&!p.policy.trim()?`<p class="note warn">${t('На сервере пока нет правил для резервной копии. Первую политику задайте на сервере.','There is no policy to back up yet. Set the first policy on the server.')}</p>`:''}
     <p id="policy-warning" class="note warn" hidden></p>
+    <div id="policy-room-summary" hidden></div>
     <p id="policy-hint" class="muted"></p><div id="policy-list"></div>
     <details id="policy-code"><summary>${t('Редактор HuJSON','HuJSON editor')}</summary>
      <textarea id="policy-source" aria-label="HuJSON" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
@@ -621,10 +857,12 @@ const networkAdmin=(()=>{
    decorateFields(el);source.value=p.draft;
    kind.onchange=()=>{p.kind=kind.value;policyRows()};
    $('#policy-add').onclick=()=>editPolicy();
+   $('#policy-rooms').onclick=()=>void editRooms();
    source.oninput=()=>{
     p.draft=source.value;p.restore=false;
     // Discard the previous model before any more builder actions.
     p.doc=null;$('#policy-add').disabled=true;$('#policy-warning').hidden=true;
+    $('#policy-room-summary').hidden=true;
     $('#policy-list').textContent=t('Сверните редактор, чтобы обновить список.','Close the editor to refresh the list.');
     policySummary();
    };
@@ -645,6 +883,7 @@ const networkAdmin=(()=>{
   function policySummary(){
    const p=policy,changed=p.draft!==p.policy,big=policySize(p.draft)>256*1024;
    $('#policy-revert').disabled=!changed||p.uncertain;
+   $('#policy-rooms').disabled=p.uncertain||big;
    $('#policy-check').disabled=p.uncertain||big||!p.draft.trim();
    $('#policy-summary').textContent=[
     p.restore?t('Черновик из копии','Backup draft'):changed?t('Черновик не применён','Unapplied draft'):t('Правила сервера','Server policy'),
@@ -682,6 +921,7 @@ const networkAdmin=(()=>{
    if(!draft.trim()||policySize(draft)>256*1024)return;
    policyFeedback(t('Headscale проверяет правила…','Headscale is checking the policy…'));
    try{
+    if(draft.includes(roomHeader))roomPlan(draft,policyTree(draft));
     const result=await send('checkPolicy',{revision:p.revision,policy:draft});
     if(!connected()||p!==policy||draft!==p.draft)return;
     if(result?.valid!==true){
@@ -703,11 +943,14 @@ const networkAdmin=(()=>{
   }
   function confirmPolicy(p,draft,ticket){
    const curr=dialog;
+   const rooms=draft.includes(roomHeader)?roomPlan(draft,policyTree(draft)):null;
    openEditor(p.restore?t('Восстановить правила из копии?','Restore policy from backup?'):t('Применить правила доступа?','Apply access rules?'),
     `<div class="policy-review"><p>${E(login.server)}</p>
      <p class="note warn">${t('Изменения затронут всю сеть. Можно потерять связь с роутером или открыть доступ другим устройствам. Проверьте правила и запасной способ входа.','These changes affect the entire network. You may lose access to the router or grant access to other devices. Check the rules and your backup access method.')}</p>
      ${$('#policy-warning').hidden?'':'<p class="note warn">'+E($('#policy-warning').textContent)+'</p>'}
      ${policyDiff(p.policy,draft)}
+     ${rooms?`<p class="note warn">${roomWarning}</p>${roomSummary(rooms,true)}
+      <label class="check-row"><input id="policy-room-ack" type="checkbox"><span>${t('Подтверждаю замену правил. Понимаю риск потери доступа к узлам и подсетям, а также передачи прав при повторном назначении IP.','I accept replacing the rules, losing access to devices and subnets, and the risk of transferring permissions if an IP is reassigned.')}</span></label>`:''}
      <label class="check-row"><input id="policy-ack" type="checkbox"><span>${t('Я проверил изменения для всей сети','I reviewed the changes for the whole network')}</span></label>
      <div class="dialog-actions">${actionButton('policy-apply',p.restore?t('Восстановить','Restore'):uiText('Применить'),'primary')}${actionButton('admin-cancel',uiText('Отмена'))}</div></div>`);
    for(const mark of $$('.policy-diff mark',dialog)){
@@ -715,10 +958,12 @@ const networkAdmin=(()=>{
    }
    const ack=$('#policy-ack'),apply=$('#policy-apply');
    apply.disabled=true;
-   ack.onchange=()=>apply.disabled=!ack.checked;
+   const roomAck=$('#policy-room-ack');
+   ack.onchange=()=>apply.disabled=!ack.checked||!!roomAck&&!roomAck.checked;
+   if(roomAck)roomAck.onchange=ack.onchange;
    $('#admin-cancel').onclick=()=>curr.close();
    apply.onclick=async()=>{
-    if(policyBusy()||!ack.checked||p!==policy||p.draft!==draft||!curr.open||p.mode!=='database'||!p.policy.trim())return;
+    if(policyBusy()||!ack.checked||roomAck&&!roomAck.checked||p!==policy||p.draft!==draft||!curr.open||p.mode!=='database'||!p.policy.trim())return;
     lockEditor();
     try{
      const result=await send('applyPolicy',{policy:draft,revision:p.revision,ticket});
@@ -751,11 +996,23 @@ const networkAdmin=(()=>{
    const p=policy,kind=p.kind,box=$('#policy-list'),add=$('#policy-add'),warn=$('#policy-warning');
    const rules=kind==='acls'||kind==='grants',exit=kind==='exitNode';
    add.disabled=true;warn.hidden=true;box.replaceChildren();p.doc=null;
+   const roomBox=$('#policy-room-summary');
+   roomBox.hidden=true;
    $('#policy-hint').textContent=policyHelp[kind];
    try{
     if(policySize(p.draft)>256*1024)throw Error();
     p.doc=policyTree(p.draft);
     const all=p.doc.root.value;
+    const managed=p.draft.startsWith(roomHeader);
+    if(managed){
+     try{
+      const current=roomPlan(p.draft,p.doc);
+      roomBox.innerHTML=`<details><summary>${roomTitle}</summary>${roomSummary(current,true)}<p class="note warn">${roomWarning}</p></details>`;
+      roomBox.hidden=false;
+     }catch{
+      warn.hidden=false;warn.textContent=roomInvalid().message;
+     }
+    }
     if([all.acls,all.grants].some(r=>r!=null&&!Array.isArray(r)))throw Error();
     const matches=[];
     for(const [kind,list] of [['ACL',all.acls],['grants',all.grants]]){
@@ -779,7 +1036,8 @@ const networkAdmin=(()=>{
     const section=policySections(kind).reduce((v,k)=>v?.[k],all);
     if(section!==undefined&&(!section||typeof section!=='object'||Array.isArray(section)!==(rules||exit)))throw Error();
     const rows=exit?(section?.length?[[null,section]]:[]):Object.entries(section||{});
-    add.disabled=p.uncertain||exit&&rows.length>0;
+    add.disabled=p.uncertain||managed&&rules||exit&&rows.length>0;
+    if(managed&&rules)$('#policy-hint').textContent=t('Чтобы изменить состав групп и разрешённые направления, откройте «Изоляция устройств».','Open Device isolation to change membership and allowed connections.');
     if(!rows.length){box.textContent=t('Нет записей','No entries');return}
     const summary=v=>(Array.isArray(v)?v.join(', '):String(v??'')).slice(0,200);
     const columns=rules?[t('Откуда','Source'),t('Куда','Destination'),t('Протокол','Protocol')]:
@@ -796,7 +1054,7 @@ const networkAdmin=(()=>{
       ]:[exit?'Exit Node':k,summary(v)];
       const controls=`<div class="actions"><button type="button" class="text-link" data-policy-edit="${index}">${t('Изменить','Edit')}</button>
        <button type="button" class="text-link" data-policy-remove="${index}">${t('Удалить','Delete')}</button></div>`;
-      return [...values.map(E),p.uncertain?'':controls];
+      return [...values.map(E),p.uncertain||managed&&rules?'':controls];
      }))+(rows.length>32?`<div class="actions"><button type="button" id="policy-prev" ${offset?'':'disabled'}>${t('Назад','Back')}</button>
       <span>${offset+1}–${end} / ${rows.length}</span><button type="button" id="policy-next" ${end===rows.length?'disabled':''}>${t('Далее','Next')}</button></div>`:'');
      for(const btn of $$('[data-policy-edit],[data-policy-remove]',box)){

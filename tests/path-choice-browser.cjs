@@ -1,0 +1,93 @@
+const {before,after,test}=require('node:test');
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {chromium}=require('playwright');
+const web=path.resolve(__dirname,'../web'),origin='http://choice.test';
+let browser;
+before(async()=>{browser=await chromium.launch({channel:process.env.TSK_CHROMIUM_CHANNEL})});
+after(async()=>{await browser?.close()});
+
+async function fixture(t,width,lang,config={}){
+ const p=await browser.newPage({viewport:{width,height:900},colorScheme:lang==='ru'?'dark':'light'});
+ p.setDefaultTimeout(5000);
+ const state={calls:[],errors:[]};
+ const view={revision:'rev',self:'100.64.1.1',saved:0,limit:64,ipv6:true,rows:[{ts:'10.0.0.0/24',zt:'10.0.0.0/24',device:'zt0'},{ts:'10.0.1.0/24',zt:'10.0.1.0/25',device:'<img>',reason:'nested'}],...config};
+ t.after(async()=>{await p.context().close();assert.deepEqual(state.errors,[])});
+ p.on('pageerror',err=>state.errors.push(err.message));
+ await p.route('**/*',async r=>{
+  const q=r.request(),url=new URL(q.url()),send=(json,status=200)=>r.fulfill({json,status});
+  if(url.origin!==origin)return r.abort();
+  if(url.pathname==='/')return r.fulfill({path:path.join(web,'index.html'),headers:{'Content-Security-Policy':"default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:"}});
+  if(url.pathname.startsWith('/static/'))return r.fulfill({path:path.join(web,url.pathname.slice(8))});
+  switch(url.pathname){
+   case '/api/session':return send({version:'1.55.0',authenticated:true,configured:true,user:'fixture',csrf:'test'});
+   case '/api/dashboard':return send({panel_version:'1.55.0',config:{port:8092,tun:'opkgtun0'},system:{},devices:{},jobs:[],
+    tailscale:{monitor_epoch:'one',online:true,backend_state:'Running',prefs:{},self:{ID:'self',HostName:'Test',TailscaleIPs:[view.self]},peers:[]}});
+   case '/api/update-notices':return send({client:{status:'ok'},panel:{status:'ok'}});
+   case '/api/monitor':return send({epoch:'one',sample:{at:1,data:{metrics:{},routing:{routes:[],complete:true}}},history:{enabled:true,alerts:[]}});
+   case '/api/path-choice':{
+    assert.equal(q.headers()['x-csrf-token'],'test');
+    const req=q.postDataJSON();
+    state.calls.push(req.action);
+    switch(req.action){
+     case 'view':return send(view);
+     case 'preview':
+      assert.equal(req.prefix,'10.0.0.0/24');
+      if(req.target!=='10.0.0.1')return send({error:'path_target'},409);
+      state.mode=req.mode;
+      return send({before:'zt0',after:'opkgtun0',ticket:'test'});
+     case 'try':
+      assert.equal(req.ticket,'test');
+      view.trial={prefix:'10.0.0.0/24',mode:state.mode,target:'10.0.0.1',id:'lease',mine:true,seconds:42};
+      return send({ok:true});
+     case 'confirm':
+      assert.equal(req.id,'lease');view.rows[0].mode=state.mode;view.saved=1;view.rows[0].applied=true;
+      delete view.trial;
+      return send({ok:true});
+     case 'cancel':
+      assert.equal(req.id,'lease');delete view.trial;
+      return send({ok:true});
+     default:return send({},400);
+    }
+   }
+   default:return send({},404);
+  }
+ });
+ await p.goto(origin+'/?lang='+lang+'#path-choice');
+ await p.locator('[data-path-refresh]').waitFor();
+ return {p,state};
+}
+for(const [width,lang] of [[320,'ru'],[390,'en'],[1280,'ru']])test('Network preference trial, confirm and cancel '+width,async t=>{
+ const {p,state}=await fixture(t,width,lang);
+ const el=q=>p.locator(q);
+ const button=action=>el('[data-path-'+action+']');
+ const testHost=el('#path-edit input[name=target]');
+ const submit=el('#path-edit button[type=submit]');
+ assert.equal(await button('edit').count(),1);
+ assert.equal(await el('#path-choices img').count(),0);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await button('edit').click();
+ await testHost.fill('10.0.0.2');
+ await submit.click();
+ await button('error').waitFor();
+ assert.equal(await button('try').count(),0);
+ await testHost.fill('10.0.0.1');
+ await submit.click();
+ await button('try').waitFor();
+ assert.deepEqual(state.calls,['view','preview','preview']);
+ await button('try').click();
+ await button('confirm').click();
+ await button('edit').click();
+ await testHost.fill('10.0.0.1');
+ await submit.click();
+ await button('try').click();
+ await button('cancel').click();
+ await button('edit').waitFor();
+ assert.deepEqual(state.calls.slice(-9),['try','view','confirm','view','preview','try','view','cancel','view']);
+ assert.match(await el('#path-choices tbody').textContent(),/Tailscale/);
+});
+test('Rule priority in use disables editing',async t=>{
+ const {p,state}=await fixture(t,720,'en',{blocked:'path_busy'});
+ assert.equal(await p.locator('[data-path-edit]').count(),0);
+ assert.deepEqual(state.calls,['view']);
+});

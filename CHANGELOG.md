@@ -1,5 +1,23 @@
 # Изменения
 
+## 2.0.0
+
+**Русский**
+
+- Все четыре направления разработки с 1.59 по 1.62 объединены в одном выпуске. Обновляется панель. Новые правила и задания по умолчанию выключены.
+- «Приоритет сетей» показывает пересечения Tailscale и ZeroTier. Для одинаковых частных IPv4-сетей /16–/32 можно проверить путь немаркированного трафика самого роутера с откатом при потере связи или отсутствии подтверждения за 45 секунд. Настройки клиентов LAN сохраняются.
+- «Карта сети» показывает соединения с роутером, скорости и направления передачи, доступность, Direct, DERP и Peer Relay. Измерение задержки по запросу. До восьми устройств на экране, без дополнительного фонового опроса.
+- Headscale поддерживает выборочное снятие неиспользуемых одобрений одного узла и редактор групп с направленными разрешениями. Изоляция заменяет сетевые правила после проверки и отдельного подтверждения. Сохраните независимый вход на сервер.
+- «Автоматизация» управляет расписанием списков публикаций, переключением на резервный список, уведомлениями в панели и ежедневными копиями настроек Tailscale.
+
+**English**
+
+- This release combines the work planned for 1.59–1.62. Only the panel is upgraded. New rules and tasks start disabled.
+- Network priority compares overlapping Tailscale and ZeroTier routes. Test an unmarked router-originated path for an identical private IPv4 /16–/32. The panel rolls back a failed trial or an unconfirmed change after 45 seconds. LAN clients keep their existing paths.
+- Network map shows availability, per-peer rates, traffic direction and Direct, DERP or Peer Relay paths. On-demand latency checks, eight peers per page and no additional background polling.
+- Headscale adds reviewed bulk revocation of unused route approvals on one device and a group editor for directional permissions. Isolation replaces network rules after review and separate confirmation. Keep independent server access.
+- Automation adds publication schedules, standby list switching, local notifications and daily Tailscale settings backups.
+
 ## 1.58.0
 
 **Русский**

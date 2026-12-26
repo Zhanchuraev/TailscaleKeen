@@ -100,3 +100,14 @@
  #admin-editor #policy-form .outlined-field{margin-bottom:16px}
  #policy-source{font-size:16px}
 }
+
+#admin-shell .admin-policy .section-heading,.room-editor .actions{flex-wrap:wrap}
+.room-editor h3{margin:18px 0 8px}
+.room-editor .actions{margin:8px 0 18px;display:flex;gap:8px}
+#rooms-members,#rooms-to{max-height:240px;overflow:auto;overscroll-behavior:contain}
+#rooms-members small{display:block;color:var(--muted)}
+.room-summary{padding-inline-start:20px;overflow-wrap:anywhere}
+.room-hosts{max-height:200px;overflow:auto;overflow-wrap:anywhere}
+
+#admin-prune select {width:min(310px,100%);min-width:0;margin:0}
+.prune-list {max-height:38vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}

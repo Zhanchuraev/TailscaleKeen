@@ -26,7 +26,7 @@ const archive = "tailscalekeen.tar.gz"
 // Native releases serve all modules separately. The 1.2.0 updater only
 // accepts the original web paths, so keep its concatenation order explicit.
 var webFiles = []string{"web/index.html", "web/app.js", "web/app.css", "web/keenetic.css", "web/favicon.svg", "web/fonts/Roboto.ttf", "web/fonts/OFL.txt"}
-var webScripts = []string{"i18n.js", "serve.js", "service-domains.js", "service-catalog.js", "share-usb.js", "file-queue.js", "taildrive.js", "service-shares.js", "public-links.js", "usb-manager.js", "service-funnel.js", "service-backups.js", "client_extra.js", "traffic.js", "monitor-export.js", "peer-relay.js", "path-diagnostics.js", "subnet-ha.js", "recovery.js", "performance.js", "monitor.js", "profiles.js", "routing.js", "publication.js", "wake.js", "fleet-files.js", "fleet-services.js", "fleet-batch.js", "fleet-speed.js", "fleet.js", "troubleshoot.js", "search.js", "admin.js"}
+var webScripts = []string{"i18n.js", "serve.js", "service-domains.js", "service-catalog.js", "share-usb.js", "file-queue.js", "taildrive.js", "service-shares.js", "public-links.js", "usb-manager.js", "service-funnel.js", "service-backups.js", "client_extra.js", "traffic.js", "monitor-export.js", "peer-relay.js", "path-diagnostics.js", "subnet-ha.js", "recovery.js", "performance.js", "monitor.js", "profiles.js", "routing.js", "publication.js", "wake.js", "fleet-files.js", "fleet-services.js", "fleet-batch.js", "fleet-speed.js", "fleet.js", "troubleshoot.js", "search.js", "automation.js", "path-choice.js", "topology.js", "admin.js"}
 var webStyles = []string{"traffic.css", "monitor.css", "routing.css", "admin.css", "file-queue.css", "usb-manager.css", "fleet.css"}
 
 func nativeWebFiles() []string {

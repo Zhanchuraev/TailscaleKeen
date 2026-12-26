@@ -175,7 +175,7 @@
  .mon-row {grid-template-columns:1fr;gap:2px}
  .mon-row>div:last-child {color:var(--muted)}
 }
-.nav-group a[data-page="monitor"][data-alerts]::after{content:attr(data-alerts);margin-inline-start:8px;display:inline-block;min-width:20px;text-align:center;padding:0 5px;color:#fff;background:#a14608;font-size:12px;line-height:20px;border-radius:10px;font-weight:600}
+.nav-group a:is([data-page="monitor"],[data-page="automation"])[data-alerts]::after{content:attr(data-alerts);margin-inline-start:8px;display:inline-block;min-width:20px;text-align:center;padding:0 5px;color:#fff;background:#a14608;font-size:12px;line-height:20px;border-radius:10px;font-weight:600}
 
 .rec-pane {max-width:900px;overflow-wrap:anywhere}
 .rec-pane .section-heading {flex-wrap:wrap;gap:12px}
@@ -245,4 +245,46 @@
  .perf-compare td[data-label]{display:grid;grid-template-columns:1fr auto;align-items:center;gap:0 10px;text-align:right}
  .perf-compare td[data-label]::before{content:attr(data-label);text-align:left;color:var(--muted)}
  .perf-compare td>*{grid-column:2;justify-self:end}
+}
+
+/* Local hub with paired inbound and outbound lanes. */
+#topo {max-width:1120px}
+.topo-filters,.topo-hub {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.topo-filters :is(input,select) {margin:0;min-width:0;width:min(100%,290px)}
+.topo-hub {justify-content:center;overflow-wrap:anywhere;border-block:1px solid var(--line);background:var(--table-head);margin-top:24px;padding:15px 10px}
+.topo-hub span:not(.mon-indicator) {color:var(--muted)}
+.topo-tree {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:20px}
+.topo-leaf {position:relative;display:flex;min-width:0;padding:16px 0 0 0;align-items:center;--lane:var(--muted)}
+.topo-direct {--lane:var(--blue)}
+.topo-derp {--lane:var(--warn)}
+.topo-relay {--lane:#8594dc}
+.topo-leaf:nth-child(odd) {flex-direction:row-reverse}
+.topo-leaf:before {content:"";position:absolute;inset-block:0;inset-inline-start:0;width:1px;background:var(--line)}
+.topo-leaf:nth-child(odd):before {inset-inline-start:auto;inset-inline-end:0}
+.topo-leaf:last-child:before,.topo-leaf:nth-child(odd):nth-last-child(2):before {bottom:calc(50% - 8px)}
+.topo-wire {position:relative;flex:0 0 13%;height:2px;background:var(--lane)}
+.topo-leaf:nth-child(odd) .topo-wire {transform:rotate(180deg)}
+.topo-idle .topo-wire,.topo-unknown .topo-wire,.topo-offline .topo-wire {background:none;border-top:1px dashed var(--line)}
+.topo-wire:before,.topo-wire:after {position:absolute;width:7px;height:7px;border-radius:50%;background:var(--lane);inset:0 auto auto 50%}
+.topo-tx:after {top:-7px;content:""}
+.topo-rx:before {top:2px;content:""}
+@media(prefers-reduced-motion:no-preference){
+ .topo-tx:after {animation:topo-flow 1.65s linear infinite}
+ .topo-rx:before {animation:topo-flow 1.65s linear infinite reverse}
+}
+@keyframes topo-flow {from {left:0}to {left:calc(100% - 7px)}}
+#topo button.topo-peer {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;justify-items:start;gap:3px 8px;flex:1;min-width:0;height:auto;white-space:normal;overflow-wrap:anywhere;line-height:1.55;text-align:left;background:transparent;color:var(--text);border:1px solid var(--line);border-radius:4px;padding:10px 14px}
+#topo .topo-peer:is(:hover,[aria-pressed=true]) {background:var(--table-head);border-color:var(--blue)}
+.topo-peer small {font-size:12px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
+.topo-path {color:var(--lane);font-size:13px}
+#topo-detail {border-top:1px solid var(--line);padding-top:15px;overflow-wrap:anywhere}
+@media(max-width:1190px){#topo button.topo-peer {grid-template-columns:minmax(0,1fr)}}
+@media(max-width:640px){
+ .topo-tree {grid-template-columns:minmax(0,1fr)}
+ .topo-leaf:nth-child(odd) {flex-direction:row}
+ .topo-leaf:nth-child(odd):before {inset-inline-start:0;inset-inline-end:auto}
+ .topo-leaf:nth-child(odd):nth-last-child(2):before {bottom:0}
+ .topo-leaf:nth-child(odd) .topo-wire {transform:none}
+ .topo-wire {flex-basis:10%}
+ .topo-filters :is(select,input){width:100%}
 }

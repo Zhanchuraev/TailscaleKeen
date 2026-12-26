@@ -769,3 +769,86 @@ test('failed saving on router or in browser leaves access usable without storing
   assert.equal(calls.length,2);
  }
 });
+
+for(const [lang,width] of [['ru',320],['en',1200]]){
+ test('Rooms replace allow-all with host-only grants and require a second review '+lang,async t=>{
+  const original='{"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}],"groups":{"group:staff":["user-7@"]}}';
+  const {page,calls,data,policy}=await policyPage(t,{policy:original},{lang,width});
+  data.devices.push({...sample,id:'43',name:'second',ips:['100.64.1.2']},{...sample,id:'44',name:'third',ips:['100.64.1.3']});
+  await fits(page);
+  await page.click('#policy-rooms');
+  await page.waitForSelector('#rooms-build');
+  await fits(page);
+  await page.fill('#rooms-name','A <img>');
+  await page.check('[data-room-member="0"]');
+  await page.check('[data-room-to="1"]');
+  await page.click('#rooms-new');
+  await page.check('[data-room-member="2"]');
+  page.once('dialog',d=>d.accept());
+  await page.click('#rooms-remove');
+  await page.selectOption('#rooms-group','1');
+  await page.fill('#rooms-name','B');
+  await page.fill('#rooms-filter','second');
+  await page.check('[data-room-member="1"]');
+  await page.click('#rooms-build');
+  const draft=await page.inputValue('#policy-source');
+  assert.match(draft,/^\/\/ TailscaleKeen rooms v1 /);
+  const a=['100.64.1.1/32','fd7a:115c:a1e0::abcd/128'],b=['100.64.1.2/32'];
+  assert.deepEqual(JSON.parse(draft.slice(draft.indexOf('\n'))),{
+   groups:{'group:staff':['user-7@']},grants:[{src:a,dst:[...a,...b],ip:['*']},{src:b,dst:b,ip:['*']}]
+  });
+  assert.equal(policy.policy,original);
+  await page.click('#policy-check');
+  await page.check('#policy-ack');
+  assert.equal(await page.isDisabled('#policy-apply'),true);
+  assert.match(await page.locator('#admin-editor .room-hosts').last().textContent(),/100\.64\.1\.3/);
+  await fits(page);
+  assert.equal(await page.locator('.room-summary img').count(),0);
+  await page.check('#policy-room-ack');
+  assert.equal(await page.isDisabled('#policy-apply'),false);
+  assert.ok(!calls.some(c=>c.action==='applyPolicy'));
+  await page.click('#policy-apply');
+  await page.waitForSelector('#policy-apply',{state:'detached'});
+  assert.equal(policy.policy,draft);
+  data.devices[1].ips=['100.64.1.4'];
+  await page.click('#policy-rooms');
+  await page.waitForSelector('#rooms-changed');
+  assert.equal(await page.isChecked('[data-room-member="0"]'),true);
+  await page.selectOption('#rooms-group','1');
+  assert.equal(await page.isChecked('[data-room-member="1"]'),false);
+  await page.click('#rooms-build');
+  assert.ok(await page.textContent('#admin-editor-error'));
+  await page.click('#admin-cancel');
+  assert.equal(await page.inputValue('#policy-source'),draft);
+ });
+}
+test('Rooms refuse to replace application permissions or unsupported fields',async t=>{
+ const policy='{"grants":[{"src":["*"],"dst":["*"],"ip":["*"],"app":{}}]}';
+ const {page,calls}=await policyPage(t,{policy});
+ await page.click('#policy-rooms');
+ assert.match(await page.textContent('#policy-feedback'),/HuJSON/);
+ assert.equal(await page.inputValue('#policy-source'),policy);
+ assert.equal(calls.filter(c=>c.action==='list').length,1);
+});
+
+test('Bulk cleanup only submits a reviewed subset for one Headscale device',async t=>{
+ const app=await fixture(t,{width:360,saving:true});
+ const {page,calls,data}=app;
+ const spare=Array.from({length:462},(_,i)=>'10.'+Math.floor(i/256)+'.'+i%256+'.0/24');
+ const keep=['0.0.0.0/0','::/0','192.0.2.0/24','192.0.0.0/16'];
+ data.devices=[{...sample,approved:keep.concat(spare),overlapApprovals:[3]},{...sample,id:'87',name:'router2'}];
+ await connect(app);
+ await page.click('#admin-health');
+ await page.click('[data-health-type="unused"]');
+ await page.click('#admin-prune-all');
+ await fits(page);
+ await page.click('#admin-prune-review');
+ assert.match(await page.innerText('.prune-list'),/10\.1\.205\.0/);
+ await page.click('#admin-cancel');
+ assert.equal(calls.length,1);
+ await page.click('#admin-prune-review');await page.click('#admin-apply');
+ await page.locator('#admin-status').filter({hasText:'Changes applied'}).waitFor();
+ assert.equal(calls[1].action,'revokeUnused');
+ assert.deepEqual(calls[1].approved,keep);
+ assert.deepEqual(calls[1].previous,keep.concat(spare));
+});
