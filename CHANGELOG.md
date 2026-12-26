@@ -1,5 +1,25 @@
 # Изменения
 
+## 1.55.0
+
+**Русский**
+
+- **Резерв подсетей.** Укажите основной и резервный роутеры для одной сети. Панель показывает выбранный сервером узел, пересечения маршрутов и переключения в журнале. По желанию можно проверять устройство за активным роутером.
+- **Peer Relay.** Выберите устройства и проверьте фактические разрешения, прежде чем запускать ретранслятор. Во вкладке доступны порт, сеансы, объём трафика и количество пакетов. Права на сервере и межсетевой экран не изменяются.
+- **Диагностика пути.** Проверьте задержку, потери, разброс времени ответа и размер IPv4-пакета, проходящего без фрагментации внутри туннеля. Для проверки фильтрации есть контрольные DNS-запросы и добровольный тест собственного правила AdGuard Home.
+- **Умный выбор выхода.** Роутер может сравнивать качество связи с выбранными Exit Node, учитывать порядок приоритетов и пропускать нестабильные узлы. После пробной смены проверяется интернет. При неудаче панель попытается вернуться к прежнему выходу.
+
+Все четыре этапа объединены в одном обновлении. Новые режимы включаются отдельно. [Инструкция](README.ru.md)
+
+**English**
+
+- **Subnet failover.** Define the expected pair of routers for a site, view the router elected by the controller, identify route conflicts and track changes in Events. Optionally probe a host behind the active router.
+- **Peer Relay.** Select devices and verify effective grants before enabling the relay. View port, sessions, bytes and packet counts. The panel leaves server permissions and firewall rules intact.
+- **Path diagnostics.** Check latency, loss, variation and the IPv4 packet size confirmed without fragmentation inside the tunnel. Verify local DNS filtering with control queries and an optional custom AdGuard Home marker.
+- **Smart exit selection.** Compare approved exit nodes by link quality and priority, skip unstable candidates, verify internet access after a trial switch and attempt rollback if verification fails.
+
+All four stages ship together. New modes are opt-in. [Guide](README.md)
+
 ## 1.51.0
 
 **Русский**

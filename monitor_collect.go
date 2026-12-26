@@ -350,6 +350,7 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 		return
 	}
 	routing := s.monitorRoutes(snap)
+	s.sampleSubnetHA(ctx, at, snap, routing)
 	p := monitorPoint{up: gb(snap, "online") && gs(snap, "backend_state") == "Running", latency: -1}
 	for _, peer := range peersOf(snap) {
 		p.total++

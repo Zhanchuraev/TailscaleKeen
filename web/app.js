@@ -663,10 +663,11 @@ const exitFailover=(()=>{
   const list=priorities(f);
   const hint=s.exit_advertised?uiText("При выборе внешнего узла роутер перестанет раздавать интернет через Tailscale."):
    !fixed?uiText("Выберите внешний узел ниже, чтобы проверить интернет и настроить резерв."):
+   f.enabled&&f.smart&&!edit?t("Выход выбирается по качеству связи. Ручная смена выхода отключит умный выбор.","The router selects an exit by link quality. Switching manually turns off smart selection."):
    f.enabled&&list.includes(id)?(f.auto_return?t("Роутер проверит основной выход после пяти успешных проверок на резерве при доступном основном узле.","The router will try the primary after five successful checks on this backup while the primary is online."):uiText("Чтобы вернуться, выберите основной узел вручную. Резервирование отключится.")):
    !ready?uiText("Основной узел должен быть доступен."):
    !candidates.length?uiText("Для резерва нужен ещё один выходной узел в сети."):
-   t("Можно выбрать до четырёх резервов. Роутер проверяет интернет раз в минуту и после трёх сбоев подряд выбирает первый доступный резерв по порядку.","Choose up to four backups. The router checks internet access once a minute and picks the first available backup in order after three consecutive failures.");
+   t("Выберите до четырёх резервов. Без умного выбора после трёх сбоев подряд роутер включит первый доступный резерв по порядку.","Choose up to four backups. With smart selection off, the router picks the first available backup in order after three failures.");
   return `<section id="exit-failover" aria-labelledby="exit-failover-heading">
    <div class="section-heading"><h3 id="exit-failover-heading">${uiText("Резервный выход")}</h3>
     <span id="exit-mode" class="status-badge" role="status"></span></div>
@@ -674,9 +675,16 @@ const exitFailover=(()=>{
    ${f.enabled&&!edit?list.map((b,i)=>`<p class="exit-pair">${uiText("Резервный узел")} ${i+1} · <strong>${E(name(b))}</strong>${id===b?' · '+t('Выбран','Selected'):''}</p>`).join(''):''}
    <p class="muted small" id="exit-return-status" hidden></p>
    <p class="muted small" id="exit-hint">${hint}</p>
+   ${f.enabled&&f.smart?`<details id="exit-quality" open>
+    <summary>${t('Качество выходов','Exit quality')}</summary>
+    <div data-exit-quality></div>
+    <p class="muted small">${t('Медиана задержки и доля пропущенных ответов TSMP за пять последних проверок. Они показывают связь с узлом. Интернет проверяется отдельно через выбранный выход.','Median latency and TSMP reply loss over up to five recent checks measure the link to each node. A separate internet check uses the selected exit.')}</p>
+   </details>`:''}
    ${edit?`<form id="exit-backup-form">
     <div data-exit-priorities></div>
     <button type="button" class="text-link" data-exit-more>${t('Добавить резерв','Add backup')}</button>
+    ${check('smart',uiText('Умный выбор выхода'),t('Сравнивать задержку и потери раз в минуту. Нестабильные узлы пропускаются. При равной оценке выше приоритет основного узла, затем важен порядок резервов.','Compare latency and loss every minute. Unstable candidates are skipped. Ties favor the primary, then the backup order.'),f.smart)}
+    <div class="muted small" data-exit-smart-note hidden>${t('Смена выхода действует на весь профиль и может прервать соединения. Для разных устройств LAN одновременно доступен один выход. После пробной смены роутер проверит интернет и при неудаче попробует вернуть прежний выход.','A switch affects the entire profile and can interrupt connections. LAN devices share a single exit at a time. The router tests internet access after a trial switch and tries to restore the previous exit if the test fails.')}</div>
     ${check('auto_return',uiText('Автовозврат на основной узел'),t('После пяти успешных проверок на резерве при доступном основном узле роутер попробует вернуться. Если интернет не заработает, роутер попытается восстановить резерв.','After five successful checks on the backup while the primary is online, the router tries the primary. If internet access fails it tries to restore the previous backup.'),f.auto_return)}
     <div class="draft-actions" hidden><span>${uiText('Изменения не сохранены')}</span><button type="button" class="text-link">${uiText('Отменить изменения')}</button></div>
     <button type="submit" class="primary" disabled>${f.enabled?uiText("Сменить резерв"):uiText("Включить резервирование")}</button>
@@ -693,15 +701,20 @@ const exitFailover=(()=>{
  }
  function priorityForm(form,s,f,id,revision){
   const holder=$('[data-exit-priorities]',form),more=$('[data-exit-more]',form),auto=form.elements.auto_return,notice=$('.draft-actions',form);
+  const smart=form.elements.smart;
   const candidates=choices(s).filter(n=>n.Online===true&&n.ID!==id);
   const available=v=>candidates.some(n=>n.ID===v);
   let list=priorities(f).slice();
-  const params=()=>list.length===1&&!auto.checked?{enabled:true,primary:id,backup:list[0],revision}:
+  const params=()=>smart.checked?{enabled:true,primary:id,backups:[...list],auto_return:false,smart:true,revision}:
+   list.length===1&&!auto.checked?{enabled:true,primary:id,backup:list[0],revision}:
    {enabled:true,primary:id,backups:[...list],auto_return:auto.checked,revision};
   const changed=()=>settingsEditors.get(form.id)?.changed();
   const ready=()=>form.isConnected&&$('#exit-stale')?.hidden&&list.every(available)&&new Set(list).size===list.length&&changed();
   const refresh=serveDraft(form,params,'exit_failover',ready,form.id);
   function update(){
+   auto.disabled=smart.checked;
+   auto.closest('label').hidden=smart.checked;
+   $('[data-exit-smart-note]',form).hidden=!smart.checked;
    notice.hidden=!changed();
    more.hidden=list.length>=Math.min(4,candidates.length);
    more.disabled=!list.every(available);
@@ -739,15 +752,33 @@ const exitFailover=(()=>{
    if(focus!=null)selects[focus]?.focus();
   }
   more.onclick=()=>{list.push('');render(list.length-1)};
+  smart.onchange=update;
   auto.onchange=update;
-  $('.draft-actions button',form).onclick=()=>{list=priorities(f).slice();auto.checked=!!f.auto_return;render(0)};
+  $('.draft-actions button',form).onclick=()=>{list=priorities(f).slice();smart.checked=!!f.smart;auto.checked=!!f.auto_return;render(0)};
   render();
  }
+ function quality(f){
+  const box=$('[data-exit-quality]');
+  if(!box)return;
+  const statuses={unavailable:t('Недоступен','Unavailable'),excluded:t('Исключён до','Excluded until'),learning:t('Идёт замер','Sampling'),
+   stable:t('Стабильно','Stable'),unstable:t('Нестабильно','Unstable'),leader:t('Лучший кандидат','Best candidate')};
+  const html=(f.quality||[]).map(q=>{
+   const state=statuses[q.status]||t('Ожидание замера','Awaiting measurement');
+   const when=Date.parse(q.until||'');
+   const latency=q.ms>=0?q.ms+t(' мс',' ms'):'—';
+   const stats=q.count?` · ${latency} · ${t('Потери','Loss')} ${Math.round(100*q.missed/q.count)}% (${q.missed}/${q.count})`:'';
+   const text=state+(Number.isFinite(when)?' '+date(when/1000):'')+stats;
+   return `<p class="small"><strong>${E(name(q.id))}</strong>${q.id===f.selected?' · '+t('Выбран','Selected'):''}<br><span class="muted">${E(text)}</span></p>`;
+  }).join('');
+  if(box.innerHTML!==html)box.innerHTML=html;
+ }
  function status(f){
+  quality(f);
   const mode=$('#exit-mode');
   const label={
    off:uiText("Выключено"),primary:uiText("Выбран основной"),backup:uiText("На резерве"),
    paused:uiText("Резервирование приостановлено"),unavailable:uiText("Резерв недоступен"),
+   testing:t('Проверка нового выхода','Testing new exit'),
    returning:t('Проверка основного выхода','Testing primary exit'),return_failed:t('На резерве','On backup'),limited:t('Пауза переключений','Switching paused'),
    switch_error:uiText("Ошибка переключения"),checking:uiText("Проверяю…"),switching:uiText("Переключение…")
   }[f.state]||uiText("Нет данных");
@@ -816,6 +847,7 @@ const exitFailover=(()=>{
   $('#exit-stale').hidden=false;
   $('#exit-mode').textContent=uiText("Нет данных");
   $('#exit-mode').className='status-badge warn';
+  $('#exit-quality')?.remove();
   const out=$('#exit-result');if(out)out.textContent='';
   for(const el of $$('#exit-backup-form select,#exit-backup-form input,#exit-backup-form button,#exit-backup-off,#exit-check,[data-exit],#exit-options [type=submit]'))el.disabled=true;
  }

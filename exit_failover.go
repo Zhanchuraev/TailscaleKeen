@@ -26,6 +26,7 @@ type exitMonitor struct {
 	wake                                     chan struct{}
 	pendingID, pendingRealm, pendingRevision string
 	last                                     exitSample
+	ranking                                  smartExitRanking
 }
 type exitSample struct {
 	id, realm, rev, result, state string
@@ -114,12 +115,19 @@ func (s *Service) exitInfo(snap M) M {
 		if gs(c, "realm") == lanPeerRealm(snap) {
 			v["primary"], v["backup"] = c["primary"], c["backup"]
 			v["backups"], v["auto_return"] = exitBackups(c), gb(c, "auto_return")
+			if gb(c, "smart") {
+				v["smart"] = true
+				v["quality"] = m.ranking.rows(c, snap, time.Now())
+			}
 			v["active"] = exitExpected(c)
 			v["retry_after"] = gs(c, "retry_after")
 			if exitMatches(c, snap) {
 				v["state"] = "primary"
 				if gs(c, "trial_from") != "" {
 					v["state"] = "returning"
+					if gb(c, "smart") {
+						v["state"] = "testing"
+					}
 				} else if len(exitRecent(c, time.Now())) >= exitHourlyLimit {
 					v["state"] = "limited"
 				} else if gb(c, "attempted") {
@@ -149,6 +157,7 @@ func (s *Service) saveExit(c M) error {
 		return E(exitStoreError, 500)
 	}
 	s.exit.last = exitSample{}
+	s.exit.ranking = smartExitRanking{}
 	s.exit.pendingID, s.exit.pendingRealm = "", ""
 	return nil
 }
@@ -160,6 +169,7 @@ func (s *Service) cancelExit() error {
 	}
 	s.exit.mu.Lock()
 	s.exit.last = exitSample{}
+	s.exit.ranking = smartExitRanking{}
 	s.exit.pendingID, s.exit.pendingRealm = "", ""
 	s.exit.mu.Unlock()
 	return nil
@@ -197,6 +207,10 @@ func (s *Service) exitChoice(params, snap M) (M, error) {
 	next := M{"enabled": true, "realm": lanPeerRealm(snap), "profile": profile, "primary": id, "backup": backups[0]}
 	if len(backups) > 1 || auto {
 		next["backups"], next["auto_return"] = backups, auto
+	}
+	if gb(params, "smart") {
+		next["smart"] = true
+		next["backups"] = backups
 	}
 	return next, nil
 }
@@ -259,6 +273,12 @@ func (s *Service) planExit(params, snap, record, preview M) error {
 	preview["changes"] = []M{{"name": "Резервный выход", "before": before, "after": after}}
 	if gb(c, "auto_return") || gb(old, "auto_return") {
 		preview["changes"] = append(preview["changes"].([]M), M{"name": "Автовозврат на основной узел", "before": gb(old, "auto_return"), "after": gb(c, "auto_return")})
+	}
+	if gb(c, "smart") || gb(old, "smart") {
+		preview["changes"] = append(preview["changes"].([]M), M{"name": "Умный выбор выхода", "before": gb(old, "smart"), "after": gb(c, "smart")})
+		if gb(c, "smart") {
+			preview["message"] = "Раз в минуту роутер сравнит задержки и потери на выбранных узлах. Смена выхода затронет всех, кто его использует. Роутер проверит интернет через новый выход и при неудаче попробует вернуть прежний."
+		}
 	}
 	return nil
 }
@@ -364,6 +384,10 @@ func (s *Service) exitCheck(ctx context.Context, p M) (M, error) {
 }
 
 func (s *Service) sampleExit(ctx context.Context, id, realm string, auto bool, probe func(context.Context) string) (M, error) {
+	return s.sampleExitWith(ctx, id, realm, auto, probe, probeSmartExits)
+}
+
+func (s *Service) sampleExitWith(ctx context.Context, id, realm string, auto bool, probe func(context.Context) string, measure func(context.Context, M, M) map[string]peerQuality) (M, error) {
 	m := &s.exit
 	if !m.busy.TryLock() {
 		return nil, E("Проверка уже выполняется.", 409)
@@ -384,6 +408,10 @@ func (s *Service) sampleExit(ctx context.Context, id, realm string, auto bool, p
 	if !exitReady(snap) || auto && gb(c, "enabled") && !exitMatches(c, snap) {
 		return nil, E(exitFirst, 409)
 	}
+	smart := auto && gb(c, "enabled") && gb(c, "smart")
+	if smart && (len(smartExitIDs(c)) == 0 || gs(c, "profile") == "" || s.exitProfile() != gs(c, "profile")) {
+		return nil, E(exitChanged, 409)
+	}
 	id, realm = exitSelected(snap), lanPeerRealm(snap)
 	obs := exitSample{id: id, realm: realm, rev: rev, state: "checking"}
 	m.mu.Lock()
@@ -391,8 +419,13 @@ func (s *Service) sampleExit(ctx context.Context, id, realm string, auto bool, p
 	m.last = obs
 	m.mu.Unlock()
 	result := probe(ctx)
+	var samples map[string]peerQuality
+	if smart && gs(c, "trial_from") == "" && ctx.Err() == nil && rev == policyRevision(readJSON(s.exitPath())) {
+		samples = measure(ctx, c, snap)
+	}
 	after, err := s.ts.snapshot(true)
 	if ctx.Err() != nil || err != nil || rev != policyRevision(readJSON(s.exitPath())) || !exitReady(after) ||
+		smart && s.exitProfile() != gs(c, "profile") ||
 		lanPeerRealm(after) != realm || exitSelected(after) != id || policyRevision(gm(snap, "prefs")) != policyRevision(gm(after, "prefs")) {
 		m.mu.Lock()
 		if m.last == obs {
@@ -421,9 +454,13 @@ func (s *Service) sampleExit(ctx context.Context, id, realm string, auto bool, p
 	}
 	m.mu.Lock()
 	m.last = obs
+	choice := ""
+	if smart && gs(c, "trial_from") == "" {
+		choice = m.ranking.measure(c, snap, after, obs, samples)
+	}
 	m.mu.Unlock()
 	if auto && gb(c, "enabled") {
-		if gb(c, "attempted") && last.at == 0 {
+		if !smart && gb(c, "attempted") && last.at == 0 {
 			checkEvent := "exit_backup_unconfirmed"
 			if result == "ok" {
 				checkEvent = "exit_backup_ok"
@@ -434,8 +471,16 @@ func (s *Service) sampleExit(ctx context.Context, id, realm string, auto bool, p
 		case gs(c, "trial_from") != "":
 			if result == "ok" && gb(exitPeer(after, id), "Online") {
 				s.changeExit(ctx, c, after, "confirm", "")
+			} else if smart && !exitCandidate(after, gs(c, "trial_from")) {
+				if obs.failures >= exitFailures {
+					s.changeExit(ctx, c, after, "abandon", "")
+				}
 			} else {
 				s.changeExit(ctx, c, after, "rollback", gs(c, "trial_from"))
+			}
+		case smart:
+			if choice != "" {
+				s.changeExit(ctx, c, after, "smart", choice)
 			}
 		case obs.failures >= exitFailures:
 			if target := exitNext(c, after); target != "" {
@@ -497,10 +542,11 @@ func (s *Service) changeExit(ctx context.Context, c, before M, mode, target stri
 			return E(exitChanged, 409)
 		}
 		now := time.Now()
-		if mode != "rollback" && mode != "confirm" && len(exitRecent(c, now)) >= exitHourlyLimit {
+		recordOnly := mode == "confirm" || mode == "abandon"
+		if mode != "rollback" && !recordOnly && len(exitRecent(c, now)) >= exitHourlyLimit {
 			return nil
 		}
-		if mode != "confirm" && lan != nil && gs(lan, "mode") != "off" {
+		if !recordOnly && lan != nil && gs(lan, "mode") != "off" {
 			if _, e = networkOp(s, "lan-recover", M{}); e != nil {
 				return e
 			}
@@ -511,9 +557,22 @@ func (s *Service) changeExit(ctx context.Context, c, before M, mode, target stri
 			return E(exitChanged, 409)
 		}
 		realm := monitorRealm(cur)
+		smart := gb(c, "smart")
 		switch mode {
+		case "abandon":
+			// The prior exit is gone and the trial has failed three checks.
+			// Keep the route in place while learning the remaining candidates.
+			if !smart || gs(c, "trial_from") == "" || exitCandidate(cur, gs(c, "trial_from")) {
+				return E(exitChanged, 409)
+			}
+			excludeFailedSmartExit(c, now)
+			if e = s.saveExit(c); e != nil {
+				return e
+			}
+			s.event("exit_smart_failed", M{"realm": realm})
+			return nil
 		case "confirm":
-			if gs(c, "trial_from") == "" || exitSelected(cur) != gs(c, "primary") || !gb(exitPeer(cur, exitSelected(cur)), "Online") {
+			if gs(c, "trial_from") == "" || !smart && exitSelected(cur) != gs(c, "primary") || !gb(exitPeer(cur, exitSelected(cur)), "Online") {
 				return E(exitChanged, 409)
 			}
 			delete(c, "trial_from")
@@ -522,13 +581,28 @@ func (s *Service) changeExit(ctx context.Context, c, before M, mode, target stri
 			if e = s.saveExit(c); e != nil {
 				return e
 			}
-			s.event("exit_return_selected", M{"realm": realm})
+			if smart {
+				s.event("exit_smart_confirmed", M{"realm": realm})
+			} else {
+				s.event("exit_return_selected", M{"realm": realm})
+			}
 			s.exit.mu.Lock()
 			s.exit.last = exitSample{id: exitSelected(cur), realm: lanPeerRealm(cur), rev: policyRevision(c), at: now.Unix(), result: "ok"}
 			s.exit.mu.Unlock()
 			return nil
 		case "rollback":
-			if target != gs(c, "trial_from") || !contains(exitBackups(c), target) {
+			allowed := exitBackups(c)
+			if smart {
+				allowed = smartExitIDs(c)
+			}
+			if target != gs(c, "trial_from") || !contains(allowed, target) {
+				return E(exitChanged, 409)
+			}
+		case "smart":
+			s.exit.mu.Lock()
+			valid := s.exit.ranking.canSwitch(c, cur, target, now)
+			s.exit.mu.Unlock()
+			if !valid {
 				return E(exitChanged, 409)
 			}
 		case "return":
@@ -536,7 +610,7 @@ func (s *Service) changeExit(ctx context.Context, c, before M, mode, target stri
 				return E(exitChanged, 409)
 			}
 		case "reserve":
-			if gs(c, "trial_from") != "" || target != exitNext(c, cur) {
+			if smart || gs(c, "trial_from") != "" || target != exitNext(c, cur) {
 				return E(exitChanged, 409)
 			}
 		default:
@@ -557,10 +631,15 @@ func (s *Service) changeExit(ctx context.Context, c, before M, mode, target stri
 		}
 		attempt := "exit_failover_attempt"
 		switch mode {
+		case "smart":
+			attempt = "exit_smart_trial"
 		case "return":
 			attempt = "exit_return_trial"
 		case "rollback":
 			attempt = "exit_return_failed"
+			if smart {
+				attempt = "exit_smart_failed"
+			}
 		}
 		s.event(attempt, M{"realm": realm})
 		if len(exitRecent(c, now)) == exitHourlyLimit {
@@ -583,7 +662,11 @@ func (s *Service) changeExit(ctx context.Context, c, before M, mode, target stri
 			s.event("exit_failover_selected", M{"realm": realm, "reconciled": cmdErr != nil})
 		}
 		if mode == "rollback" {
-			s.event("exit_return_rollback", M{"realm": realm})
+			if smart {
+				s.event("exit_smart_rollback", M{"realm": realm})
+			} else {
+				s.event("exit_return_rollback", M{"realm": realm})
+			}
 		}
 		s.requestExitCheck(after)
 		return nil

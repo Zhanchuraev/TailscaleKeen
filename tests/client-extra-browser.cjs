@@ -198,6 +198,43 @@ for(const [width,lang] of [[320,'ru'],[390,'en'],[1024,'en'],[1440,'ru']]){
  });
 }
 
+for(const [width,lang] of [[320,'ru'],[390,'en'],[1024,'en'],[1440,'ru']]){
+ test('smart exits use only confirmed candidates and show scoped quality at '+width,async t=>{
+  const {page,plans,writes,probes,state}=await exitFixture(t,width,lang);
+  const form=page.locator('#exit-backup-form'),smart=form.locator('[name=smart]'),auto=form.locator('[name=auto_return]');
+  assert.equal(await smart.isChecked(),false);
+  await form.locator('select').selectOption('spare');
+  await auto.check();await smart.check();
+  assert.ok(await auto.isDisabled());
+  await checkWidth(page);
+  await form.locator('[type=submit]').click();
+  await page.locator('#confirm[open]').waitFor();
+  assert.deepEqual(plans,[{action:'exit_failover',params:{enabled:true,primary:'peer',backups:['spare'],auto_return:false,smart:true,revision:'a'}}]);
+  await page.keyboard.press('Escape');
+  await form.locator('.draft-actions button').click();
+  assert.equal(await smart.isChecked(),false);
+  assert.equal(await auto.isChecked(),false);
+  Object.assign(state,{enabled:true,smart:true,revision:'b',primary:'peer',selected:'peer',backups:['spare'],state:'testing',quality:[
+   {id:'peer',status:'stable',ms:30,count:5,missed:0},{id:'spare',status:'unstable',ms:75,count:5,missed:2}]});
+  await page.evaluate(()=>refresh());
+  const quality=page.locator('#exit-quality');
+  await quality.waitFor();
+  assert.match(await quality.innerText(),/40% \(2\/5\)/);
+  assert.match(await quality.innerText(),lang==='ru'?/Нестабильно/:/Unstable/);
+  assert.equal(await quality.locator('img').count(),0);
+  if(lang==='en')assert.doesNotMatch(await page.locator('#exit-failover').innerText(),/[а-яё]/i);
+  await checkWidth(page);
+  await quality.locator('summary').click();
+  state.quality[1].status='excluded';
+  state.quality[1].until='2030-01-02T03:04:05Z';
+  await page.evaluate(()=>refresh());
+  assert.equal(await quality.evaluate(node=>node.open),false);
+  await quality.locator('summary').click();
+  assert.match(await quality.innerText(),lang==='ru'?/Исключён до/:/Excluded until/);
+  assert.equal(writes.length,0);assert.equal(probes.length,0);
+ });
+}
+
 test('ordered exit backups are distinct, reversible and require explicit confirmation',async t=>{
  const {page,plans,writes}=await exitFixture(t,320,'en');
  const selects=page.locator('#exit-backup-form select');

@@ -62,6 +62,20 @@
 .mon-peer {display:flex;gap:10px;align-items:baseline;line-height:20px;min-width:0}
 .mon-peer>div {min-width:0}
 .mon-controls {margin:0 0 18px;gap:12px 16px}
+.ha-hint {margin:12px 0 22px;max-width:860px}
+.ha-hint summary {color:var(--blue);cursor:pointer}
+.ha-hint li {margin:8px 0}
+.ha-row {display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:14px;padding:18px 0;border-top:1px solid var(--line);align-items:start;overflow-wrap:anywhere}
+.ha-row b,.ha-row small {display:block;margin:4px 0;font-size:12px;line-height:1.55}
+.ha-row b,.ha-row small:not(.fleet-warning) {color:var(--muted);font-weight:400}
+.ha-actions {display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+#ha-form fieldset {border:0;margin:0;padding:0;min-width:0;max-width:840px}
+.ha-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 20px;margin-top:18px}
+.ha-grid :is(label,input,select) {margin:0;min-width:0;width:100%}
+#ha-form .ha-checkbox {display:flex;align-items:baseline;gap:10px;font-size:14px;color:var(--text);margin:14px 0}
+.ha-checkbox input {margin:0;flex-shrink:0}
+@media(max-width:1100px){.ha-row {grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){.ha-row,.ha-grid {grid-template-columns:minmax(0,1fr);gap:10px}}
 .mon-controls input[type=search],.mon-controls select {width:min(360px,100%);min-width:0}
 .mon-controls label {display:flex;align-items:center;gap:8px;margin:0;font-size:14px;color:var(--text)}
 .mon-row,.mon-check {display:grid;grid-template-columns:1.1fr 1fr 1fr 1.2fr;gap:4px 16px;align-items:center;border-bottom:1px solid var(--line);padding:12px 14px}

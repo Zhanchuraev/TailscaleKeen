@@ -35,49 +35,52 @@ type asset struct {
 }
 
 var staticFiles = map[string]string{
-	"troubleshoot.js":    "text/javascript; charset=utf-8",
-	"fleet.css":          "text/css; charset=utf-8",
-	"fleet-files.js":     "text/javascript; charset=utf-8",
-	"fleet-services.js":  "text/javascript; charset=utf-8",
-	"fleet-batch.js":     "text/javascript; charset=utf-8",
-	"fleet.js":           "text/javascript; charset=utf-8",
-	"admin.js":           "text/javascript; charset=utf-8",
-	"file-queue.css":     "text/css; charset=utf-8",
-	"usb-manager.css":    "text/css; charset=utf-8",
-	"admin.css":          "text/css; charset=utf-8",
-	"search.js":          "text/javascript; charset=utf-8",
-	"wake.js":            "text/javascript; charset=utf-8",
-	"serve.js":           "text/javascript; charset=utf-8",
-	"service-domains.js": "text/javascript; charset=utf-8",
-	"service-catalog.js": "text/javascript; charset=utf-8",
-	"service-funnel.js":  "text/javascript; charset=utf-8",
-	"file-queue.js":      "text/javascript; charset=utf-8",
-	"taildrive.js":       "text/javascript; charset=utf-8",
-	"share-usb.js":       "text/javascript; charset=utf-8",
-	"service-shares.js":  "text/javascript; charset=utf-8",
-	"public-links.js":    "text/javascript; charset=utf-8",
-	"usb-manager.js":     "text/javascript; charset=utf-8",
-	"service-backups.js": "text/javascript; charset=utf-8",
-	"client_extra.js":    "text/javascript; charset=utf-8",
-	"i18n.js":            "text/javascript; charset=utf-8",
-	"app.js":             "text/javascript; charset=utf-8",
-	"app.css":            "text/css; charset=utf-8",
-	"publication.js":     "text/javascript; charset=utf-8",
-	"routing.js":         "text/javascript; charset=utf-8",
-	"routing.css":        "text/css; charset=utf-8",
-	"profiles.js":        "text/javascript; charset=utf-8",
-	"monitor.js":         "text/javascript; charset=utf-8",
-	"performance.js":     "text/javascript; charset=utf-8",
-	"fleet-speed.js":     "text/javascript; charset=utf-8",
-	"recovery.js":        "text/javascript; charset=utf-8",
-	"monitor-export.js":  "text/javascript; charset=utf-8",
-	"monitor.css":        "text/css; charset=utf-8",
-	"traffic.css":        "text/css; charset=utf-8",
-	"traffic.js":         "text/javascript; charset=utf-8",
-	"keenetic.css":       "text/css; charset=utf-8",
-	"favicon.svg":        "image/svg+xml",
-	"fonts/Roboto.ttf":   "font/ttf",
-	"fonts/OFL.txt":      "text/plain; charset=utf-8",
+	"troubleshoot.js":     "text/javascript; charset=utf-8",
+	"fleet.css":           "text/css; charset=utf-8",
+	"fleet-files.js":      "text/javascript; charset=utf-8",
+	"fleet-services.js":   "text/javascript; charset=utf-8",
+	"fleet-batch.js":      "text/javascript; charset=utf-8",
+	"fleet.js":            "text/javascript; charset=utf-8",
+	"admin.js":            "text/javascript; charset=utf-8",
+	"file-queue.css":      "text/css; charset=utf-8",
+	"usb-manager.css":     "text/css; charset=utf-8",
+	"admin.css":           "text/css; charset=utf-8",
+	"search.js":           "text/javascript; charset=utf-8",
+	"wake.js":             "text/javascript; charset=utf-8",
+	"serve.js":            "text/javascript; charset=utf-8",
+	"service-domains.js":  "text/javascript; charset=utf-8",
+	"service-catalog.js":  "text/javascript; charset=utf-8",
+	"service-funnel.js":   "text/javascript; charset=utf-8",
+	"file-queue.js":       "text/javascript; charset=utf-8",
+	"taildrive.js":        "text/javascript; charset=utf-8",
+	"share-usb.js":        "text/javascript; charset=utf-8",
+	"service-shares.js":   "text/javascript; charset=utf-8",
+	"public-links.js":     "text/javascript; charset=utf-8",
+	"usb-manager.js":      "text/javascript; charset=utf-8",
+	"service-backups.js":  "text/javascript; charset=utf-8",
+	"client_extra.js":     "text/javascript; charset=utf-8",
+	"i18n.js":             "text/javascript; charset=utf-8",
+	"app.js":              "text/javascript; charset=utf-8",
+	"app.css":             "text/css; charset=utf-8",
+	"publication.js":      "text/javascript; charset=utf-8",
+	"routing.js":          "text/javascript; charset=utf-8",
+	"routing.css":         "text/css; charset=utf-8",
+	"profiles.js":         "text/javascript; charset=utf-8",
+	"monitor.js":          "text/javascript; charset=utf-8",
+	"performance.js":      "text/javascript; charset=utf-8",
+	"fleet-speed.js":      "text/javascript; charset=utf-8",
+	"peer-relay.js":       "text/javascript; charset=utf-8",
+	"path-diagnostics.js": "text/javascript; charset=utf-8",
+	"subnet-ha.js":        "text/javascript; charset=utf-8",
+	"recovery.js":         "text/javascript; charset=utf-8",
+	"monitor-export.js":   "text/javascript; charset=utf-8",
+	"monitor.css":         "text/css; charset=utf-8",
+	"traffic.css":         "text/css; charset=utf-8",
+	"traffic.js":          "text/javascript; charset=utf-8",
+	"keenetic.css":        "text/css; charset=utf-8",
+	"favicon.svg":         "image/svg+xml",
+	"fonts/Roboto.ttf":    "font/ttf",
+	"fonts/OFL.txt":       "text/plain; charset=utf-8",
 }
 
 type Session struct {
@@ -645,6 +648,10 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.networkSnapshot(false)
 	case path == "/api/monitor/history":
 		data, err = svc.monitorHistoryView(query.Get("period"))
+	case path == "/api/monitor/relay":
+		data, err = svc.peerRelayView()
+	case path == "/api/monitor/subnet-ha":
+		data, err = svc.subnetHAView(r.Context(), nil)
 	case path == "/api/monitor/recovery":
 		data, err = svc.recoveryView(nil)
 	case path == "/api/health":
@@ -866,6 +873,24 @@ func (a *App) doPost(r *http.Request) reply {
 			result, err = svc.coexistence(r.Context())
 		} else {
 			return errReply(E("invalid_request"), generic)
+		}
+	case path == "/api/monitor/relay" || path == "/api/monitor/path-diagnostics" || path == "/api/monitor/subnet-ha":
+		if len(data) == 0 {
+			return errReply(E("invalid_request"), generic)
+		}
+		select {
+		case a.troubleSem <- struct{}{}:
+			defer func() { <-a.troubleSem }()
+		default:
+			return errReply(E("busy", 429), generic)
+		}
+		switch {
+		case path == "/api/monitor/relay":
+			result, err = svc.peerRelayApply(data)
+		case path == "/api/monitor/path-diagnostics":
+			result, err = svc.pathDiagnostics(r.Context(), data)
+		case path == "/api/monitor/subnet-ha":
+			result, err = svc.subnetHAView(r.Context(), data)
 		}
 	case path == "/api/monitor/check":
 		if len(data) != 0 {

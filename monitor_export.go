@@ -169,7 +169,7 @@ func renderMonitorMetrics(sample M, now int64) string {
 	}
 	if alerts, ok := sample["alerts"].(map[string]int); ok {
 		out.WriteString("# TYPE tailscalekeen_alerts gauge\n")
-		for _, kind := range []string{"snapshot", "self", "peer", "route", "dns", "magic", "mtu", "derp", "key_soon", "key_expired"} {
+		for _, kind := range []string{"snapshot", "self", "peer", "route", "dns", "magic", "mtu", "derp", "key_soon", "key_expired", "ha_route", "ha_standby", "ha_probe", "ha_backup_down"} {
 			fmt.Fprintf(&out, "tailscalekeen_alerts{kind=%q} %d\n", kind, alerts[kind])
 		}
 	}

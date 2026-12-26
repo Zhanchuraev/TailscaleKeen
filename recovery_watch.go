@@ -12,6 +12,7 @@ func recoveryLogName(event string) bool {
 		"recovery_routes_alert", "recovery_routes_ok", "recovery_routes_start", "recovery_routes_done", "recovery_routes_failed",
 		"recovery_dns_alert", "recovery_dns_ok", "recovery_thermal_alert", "recovery_thermal_ok",
 		"exit_return_trial", "exit_return_failed", "exit_backup_unconfirmed", "exit_backup_ok",
+		"exit_smart_trial", "exit_smart_confirmed", "exit_smart_failed", "exit_smart_rollback",
 		"exit_failover_attempt", "exit_failover_selected", "exit_failover_blocked", "exit_return_selected", "exit_return_rollback", "exit_failover_limited":
 		return true
 	}

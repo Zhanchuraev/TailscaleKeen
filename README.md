@@ -6,6 +6,10 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## Network tools in 1.55.0
+
+Open **Network health** to [watch subnet failover](docs/subnet-ha.md), [check permissions and configure Peer Relay](docs/peer-relay.md), or [diagnose packet loss, packet size and DNS](docs/path-diagnostics.md). [Smart exit selection](docs/smart-exit.md) is in the exit node failover settings. New modes are opt-in. The upgrade keeps existing routing and access rights.
+
 ## Panel performance
 
 Starting in 1.51.0, editors, files and logs request the general dashboard every 15 seconds after the first poll on a stable connection. System monitor and Clients retain their 5-second interval. Hidden tabs pause dashboard polling and catch up on return if the last response is at least 5 seconds old. Server checks and VPN availability are independent of this timer.

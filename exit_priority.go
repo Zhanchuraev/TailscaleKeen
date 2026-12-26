@@ -92,6 +92,10 @@ func exitRecoveryCount(c, snap M, last, obs exitSample) int {
 func exitRecordSwitch(c M, target, mode string, now time.Time) {
 	stamp := now.UTC().Format(time.RFC3339)
 	c["attempts"] = append(exitRecent(c, now), stamp)
+	if gb(c, "smart") {
+		recordSmartExit(c, target, mode, now)
+		return
+	}
 	switch mode {
 	case "return":
 		c["trial_from"] = exitExpected(c)
@@ -115,7 +119,14 @@ func exitRequestList(params M) ([]string, bool, bool) {
 	}
 	back := strList(params["backups"])
 	auto, ok := params["auto_return"].(bool)
-	if !ok || len(params) != 5 || len(back) == 0 || len(back) > exitBackupLimit {
+	fields := 5
+	if _, smart := params["smart"]; smart {
+		if !gb(params, "smart") || auto {
+			return nil, false, false
+		}
+		fields++
+	}
+	if !ok || len(params) != fields || len(back) == 0 || len(back) > exitBackupLimit {
 		return nil, false, false
 	}
 	if raw, ok := params["backups"].([]any); ok && len(raw) != len(back) {

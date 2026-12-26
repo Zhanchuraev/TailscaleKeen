@@ -42,7 +42,7 @@ const panelMonitor=(()=>{
  const fresh=()=>snapshot?.checks?.at&&performance.now()<snapshot.expires;
  const results=()=>fresh()?snapshot.checks.data:null;
  const stamp=at=>at?new Date(at*1000).toLocaleTimeString(panelLocale):'—';
- const sections=()=>({map:t('Карта сети','Network map'),routes:t('Маршруты','Routes'),checks:t('Проверки','Checks'),history:t('История','History'),events:t('События','Events'),recovery:t('Восстановление','Recovery')});
+ const sections=()=>({map:t('Карта сети','Network map'),routes:t('Маршруты','Routes'),ha:t('Резерв подсетей','Subnet failover'),checks:t('Проверки','Checks'),path:t('Диагностика пути','Path diagnostics'),relay:'Peer Relay',history:t('История','History'),events:t('События','Events'),recovery:t('Восстановление','Recovery')});
  const tag=(str,kind='')=>`<span class="status-badge ${kind}">${E(str)}</span>`;
  const badges=()=>({ok:t('В порядке','OK'),warn:t('Проверить','Check'),unknown:t('Нет данных','Unknown'),unreachable:t('Нет пути','No path'),off:t('Выключено','Off'),na:t('Неприменимо','N/A')});
  const facts=['control4','control6','dns','magic','adguard','derp','mtu_state'];
@@ -254,6 +254,11 @@ const panelMonitor=(()=>{
   self:t('Подключение роутера к Tailscale','Router connection to Tailscale'),
   peer:t('Доступность устройства','Device availability'),
   route:t('Основной маршрут','Primary route'),
+  ha_route:t('Путь через выбранную пару недоступен','No route via selected pair'),
+  ha_switch:t('Смена маршрутизатора','Router change'),
+  ha_standby:t('Подсеть на резервном узле','Subnet on standby'),
+  ha_backup_down:t('Второй узел недоступен','Other router unavailable'),
+  ha_probe:t('Адрес проверки не ответил','Probe address did not respond'),
   dns:t('Разрешение имён DNS','DNS resolution'),
   magic:'MagicDNS',mtu:t('MTU туннеля','Tunnel MTU'),derp:'DERP',
   key_soon:t('Скоро истекает ключ','Key expires within 14 days'),
@@ -277,7 +282,7 @@ const panelMonitor=(()=>{
   const alerts=historyAlerts(),log=historyData?.events||[];
   function row(event){
    const ok=event.state==='recovered';
-   const label=ok?t('Восстановлено','Resolved'):event.kind==='key_soon'?t('Предупреждение','Warning'):
+   const label=event.state==='changed'?t('Переключение','Switched'):ok?t('Восстановлено','Resolved'):event.kind==='key_soon'?t('Предупреждение','Warning'):
     event.kind==='key_expired'?t('Ключ истёк','Key expired'):event.kind==='peer'||event.kind==='self'?t('Не в сети','Offline'):
     event.kind==='route'?t('Маршрут потерян','Route lost'):t('Сбой','Problem');
    return '<div class="mon-event" role="listitem"><time>'+date(event.at)+'</time><span>'+E(incidentName(event))+'</span>'+
@@ -608,6 +613,9 @@ const panelMonitor=(()=>{
   if(!root)return;
   for(const b of $$('[data-mon]'))b.setAttribute('aria-pressed',String(tab===b.dataset.mon));
   root.dataset.section=tab;
+  if(tab==='ha'){panelSubnetHA.mount(root,epoch);return}
+  if(tab==='path'){panelPathDiagnostics.mount(root,epoch);return}
+  if(tab==='relay'){panelPeerRelay.mount(root,epoch);return}
   if(tab==='recovery'){panelRecovery.mount(root,epoch);return}
   if(tab==='routes'){
    root.innerHTML=`<div class="mon-controls"><input type="search" id="mon-filter" aria-label="${t('Поиск маршрута','Find route')}" placeholder="${t('Подсеть или устройство','Subnet or device')}" value="${E(filter)}">
@@ -656,6 +664,9 @@ const panelMonitor=(()=>{
   const w=notices();
   replace($('#mon-notice'),w.length?`<ul>${w.map(x=>`<li>${E(x)}</li>`).join('')}</ul>`:'');
   replace($('#mon-alert-count'),String(historyAlerts().length||''));
+  if(tab==='ha'){panelSubnetHA.tick();return}
+  if(tab==='path'){panelPathDiagnostics.tick();return}
+  if(tab==='relay'){panelPeerRelay.tick();return}
   if(tab==='recovery'){panelRecovery.tick();return}
   if(historical()){
    paintHistory();
@@ -665,10 +676,18 @@ const panelMonitor=(()=>{
   if(tab==='history')syncTargets();
   replace($('#mon-body'),({map:networkMap,routes:routeList,history:latency,checks})[tab]());
  }
+ function resetTools(){
+  panelRecovery.reset();
+  if(typeof panelSubnetHA!=='undefined')panelSubnetHA.reset();
+  if(typeof panelPathDiagnostics!=='undefined')panelPathDiagnostics.reset();
+  if(typeof panelPeerRelay!=='undefined')panelPeerRelay.reset();
+ }
  function switchTab(next){
   if(next!==tab){
    if(tab==='recovery'&&!panelRecovery.leave())return false;
-   panelRecovery.reset();stop();tab=next;frame();
+   if(tab==='relay'&&!panelPeerRelay.leave())return false;
+   if(tab==='ha'&&!panelSubnetHA.leave())return false;
+   resetTools();stop();tab=next;frame();
   }
   paint();return true;
  }
@@ -711,7 +730,7 @@ const panelMonitor=(()=>{
   if(epoch&&!document.hidden)void collect(false);
  }
  function mount(){
-  if(page!=='monitor'){panelRecovery.reset();stop()}
+  if(page!=='monitor'){resetTools();stop()}
   else{
    $('#mon-run').onclick=()=>void collect(true);
    $('#mon-save').onclick=download;
@@ -721,7 +740,7 @@ const panelMonitor=(()=>{
   tick();
  }
  function reset(){
-  panelRecovery.reset();generation++;epoch='';snapshot=null;active=passive=failed=checkError=false;
+  resetTools();generation++;epoch='';snapshot=null;active=passive=failed=checkError=false;
   historySeq++;historyData=null;historyBusy=historyFailed=targetBusy=false;
   historyAt=-Infinity;targetDraft=null;period='hour';
   targetRevision=qualityID='';pathCheck=null;checkingPath=false;
