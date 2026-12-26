@@ -205,7 +205,8 @@
 .perf-plot .traffic-grid{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke;fill:none}
 .perf-charts figure>span,.perf-compare small{font-size:12px;line-height:18px;color:var(--muted);display:block;font-weight:400}
 .perf-save{margin:16px 0 6px;cursor:pointer}
-.perf-save input{accent-color:var(--blue);width:18px;height:18px}
+@media(min-width:1450px){.perf-charts{grid-template-columns:repeat(5,minmax(0,1fr))}}
+.perf-charts figcaption{flex-wrap:wrap}
 .perf-compare{width:100%;border-collapse:collapse;line-height:20px;font-size:14px;table-layout:auto}
 .perf-compare th,.perf-compare td{text-align:left;padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
 .perf-compare th{font-weight:500;overflow-wrap:anywhere;max-width:245px}
