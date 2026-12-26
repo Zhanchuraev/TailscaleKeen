@@ -3,7 +3,8 @@
 // Publication is a draft until the normal server-side plan is confirmed.
 // No calls to the native router configuration API are made on this page.
 const publicationPanel=(()=>{
- const tabs=[['dns','Маршруты DNS'],['receive','Приём маршрутов']];
+ const t=(ru,en)=>panelLanguage==='en'?en:ru;
+ const tabs=[['dns','Публикация','Publish'],['receive','Приём','Receive']];
  const tr=uiText;
  const catalogBytes=512*1024;
  const invalid='Проверьте названия списков, адреса и повторы.';
@@ -18,8 +19,9 @@ const publicationPanel=(()=>{
   return intro(tr('Публикация маршрутов'),tr('Направляйте трафик к выбранным адресам через нужный роутер или телефон без Exit Node.'))+
    `<div id="route-directions" class="publication">
    <div class="pub-tabs" role="tablist" aria-label="${tr('Публикация маршрутов')}">
-   ${tabs.map(([id,text],i)=>`<button type="button" role="tab" id="pub-${id}" aria-selected="${!i}" aria-controls="panel-${id}" tabindex="${i?-1:0}">${tr(text)}</button>`).join('')}
+   ${tabs.map(([id,ru,en],i)=>`<button type="button" role="tab" id="pub-${id}" aria-selected="${!i}" aria-controls="panel-${id}" tabindex="${i?-1:0}">${t(ru,en)}</button>`).join('')}
    </div>
+   <div role="tabpanel" id="panel-dns" aria-labelledby="pub-dns">
    <div id="public-routes">
     <div id="public-status" role="status"></div>
     <div id="public-error" class="error" role="alert"></div>
@@ -27,6 +29,7 @@ const publicationPanel=(()=>{
     <div class="section-heading pub-live-heading"><h2>${tr('Действующие маршруты IPv4')}</h2>
     <button type="button" class="icon-button" id="public-refresh" title="${tr('Обновить')}" aria-label="${tr('Обновить')}">${icon('refresh')}</button></div>
     <div id="pub-live"></div>
+   </div>
    </div>
    <div role="tabpanel" aria-labelledby="pub-receive" id="panel-receive" hidden>
     <section id="route-receive"><h2>${tr('Через другие устройства')}</h2>
@@ -60,12 +63,11 @@ const publicationPanel=(()=>{
  }
  function focus(selector){
   if(!$('.publication'))return;
-  if(selector==='#route-receive')select('receive');
-  if(selector==='#public-routes'||selector==='#egress-section')select('dns');
-  if(selector==='#pub-dns')select('dns');
-
+  if(['#route-receive','#pub-groups','#pub-receive','#pub-assign'].includes(selector))select('receive');
+  if(['#public-routes','#egress-section','#pub-dns','#share-lists','#pub-live'].includes(selector))select('dns');
  }
  function modal(title,content,submit,accept='Сохранить'){
+  const opener=document.activeElement;
   const dialog=document.createElement('dialog');
   dialog.className='pub-dialog';
   dialog.setAttribute('aria-labelledby','publication-title');
@@ -93,7 +95,16 @@ const publicationPanel=(()=>{
    if(problem){$('.error',form).textContent=tr(problem);return}
    dialog.close();
   };
-  dialog.onclose=()=>dialog.remove();
+  dialog.onclose=()=>{
+   dialog.remove();
+   // The draft tables are redrawn on save, replacing the original button.
+   if(opener?.isConnected||document.activeElement!==document.body)return;
+   const root=$('.publication [role=tabpanel]:not([hidden])');
+   if(!root)return;
+   const attrs=[...opener.attributes].filter(a=>a.name.startsWith('data-')||a.name==='aria-label');
+   const replacement=attrs.length&&$$('button:enabled',root).find(b=>attrs.every(a=>b.getAttribute(a.name)===a.value));
+   (replacement||$('button:enabled',root))?.focus();
+  };
   dialog.showModal();
   return form;
  }
@@ -381,6 +392,7 @@ const publicationPanel=(()=>{
    results.innerHTML=table(['Сеть назначения','Интерфейс'],rows.map(v=>
     `<tr><td>${E(v)}</td><td>Tailscale</td></tr>`).join(''),routes.length?'Совпадений нет. Попробуйте другое имя или адрес.':'Нет действующих маршрутов');
   });
+  if(!routes.length)return;
   const note=document.createElement('p');
   note.className='muted small';
   note.textContent=tr('Показаны объявления этой панели. Одобрение и доступ проверяйте в Headscale или Tailscale.');
@@ -391,7 +403,7 @@ const publicationPanel=(()=>{
   if(validate(list,parse)||state.catalog!==null&&(JSON.stringify(active(list))!==JSON.stringify(state.entries)||state.enabled!==!!state.entries.length)||
     !Array.isArray(state.live)||!state.live.every(x=>typeof x==='string'))throw Error(tr(incomplete));
   root.innerHTML=`<form id="public-routes-form">
-   <section role="tabpanel" id="panel-dns" aria-labelledby="pub-dns"></section>
+   <section class="pub-editor"></section>
    <p class="pub-count muted small" role="status"></p>
    <p id="pub-share-size" class="muted small" role="status" hidden></p>
    ${warnings.length?`<div class="note warn">${warnings.join(' ')}</div>`:''}
@@ -459,13 +471,13 @@ const publicationPanel=(()=>{
     finally{file.disabled=btn.disabled=false;text.readOnly=false}
    };
   }
-  function rule(i){
+  function rule(i,preset){
    const row=list[i];
    const eligible=list.map((r,j)=>({id:String(j),label:titleOf(r)})).filter(({id})=>Number(id)===i||!policyOf(list[id]));
    const policies=targets.map(v=>({id:v.id,label:targetName(v.id)+(v.available?'':' '+tr('— нет подключения')),disabled:!v.available}));
    const f=modal('Параметры DNS-маршрута',`<div id="pub-list"></div><div id="pub-policy"></div>
     ${check('enable',tr('Включено'),'',row?.enabled??true)}
-    <p class="muted small">${tr('Политика применяется только к адресам списка для трафика из Tailscale.')}</p>`,form=>{
+    <p class="muted small" id="pub-policy-hint">${t('Политика определяет, через какое подключение роутера пойдёт трафик из Tailscale к адресам списка. Чтобы сохранить обычный выход, оставьте «Как настроено в роутере».','The policy selects the router connection for traffic from Tailscale to this list. Keep the router default to use the usual connection.')}</p>`,form=>{
      const key=selected(),id=target();
      if(!key||!id)return tr('Выберите список и доступную политику.');
      const next=list.slice();
@@ -474,8 +486,10 @@ const publicationPanel=(()=>{
      next[key]={...r,kind:'list',name:r.name||titleOf(r),enabled:form.elements.enable.checked,policy:id};
      return replace(next);
    });
-   const selected=combo(f,'pub-list','Имя списка',eligible,row?String(i):eligible.length===1?eligible[0].id:'');
+   const selected=combo(f,'pub-list','Имя списка',eligible,row?String(i):preset??(eligible.length===1?eligible[0].id:''));
    const target=combo(f,'pub-policy','Политика',policies,row?policyOf(row):'system');
+   $('#pub-policy [role=combobox]',f).setAttribute('aria-describedby','pub-policy-hint');
+   $(selected()?'#pub-policy button':'#pub-list button',f).focus();
   }
   const withoutRule=r=>({...r,kind:'list',name:r.name||titleOf(r),enabled:false,policy:''});
   function paint(){
@@ -484,13 +498,16 @@ const publicationPanel=(()=>{
     (changed()?' · '+tr('Изменения не сохранены'):'');
    $('#pub-reset').hidden=!changed();
    $('[type=submit]',form).disabled=!changed()&&!state.drift&&!state.degraded&&!state.pending;
-   const section=$('#panel-dns',form);
+   const empty=!list.length&&$('[type=submit]',form).disabled;
+   $('.pub-count',form).hidden=empty;
+   $('.form-actions',form).hidden=empty;
+   const section=$('.pub-editor',form);
    const count=list.filter(r=>r.kind==='list'&&r.enabled).length;
    const limit=state.reader_list_limit,legacy=state.reader_page_size;
    const notice=count>limit?tr('Слишком много списков для обмена. Приём каталога будет недоступен.'):
     count>legacy?tr('Для получения такого каталога нужна панель 1.36.2 или новее. Старые клиенты не смогут загрузить списки.'):'';
    const share=$('#pub-share-size',form);
-   share.hidden=!limit;
+   share.hidden=!limit||empty;
    if(limit)share.textContent=tr('Активных списков для обмена')+' · '+count+' / '+limit+' · '+tr('Размер ответа до')+' '+Math.floor(state.reader_byte_limit/1024)+' '+tr('КиБ')+(notice?' · '+notice:'');
    share.classList.toggle('warn',!!notice);
    let rules='';
@@ -505,25 +522,30 @@ const publicationPanel=(()=>{
       <td><button type="button" class="text-link" data-unlink="${i}" aria-label="${tr('Удалить правило')} · ${title}">${tr('Удалить')}</button></td></tr>`;
     }
     return `<tr>
-     <td><button type="button" class="text-link" data-edit="${i}">${title}</button></td>
+     <td><button type="button" class="text-link" data-edit="${i}">${title}</button>
+      ${policy?`<small>${r.enabled?E(targetName(policy)):t('Правило выключено','Rule off')}</small>`:
+       targets.length?`<button type="button" class="text-link pub-shortcut" data-link="${i}" aria-label="${t('Выбрать политику','Choose policy')} · ${title}">${t('Выбрать политику','Choose policy')}</button>`:''}</td>
      <td data-label="${tr('Доменные имена')}">${r.entries.length-v4-v6}</td>
      <td data-label="IPv4">${v4}</td><td data-label="IPv6">${v6}</td>
      <td><div class="pub-tools"><button type="button" class="text-link" data-export="${i}" aria-label="${tr('Сохранить в файл')} · ${title}">${tr('Скачать')}</button>
       <button type="button" class="text-link" data-remove="${i}" aria-label="${tr('Удалить')} · ${title}">${tr('Удалить')}</button></div></td></tr>`;
    }).join('');
    const free=list.some(r=>!policyOf(r));
-   section.innerHTML=`<h2>${tr('Списки доменных имен')}</h2>
-    <div class="pub-tools"><button type="button" class="primary" data-add="dns"><span aria-hidden="true">＋</span> ${tr('Добавить')}</button>
-    <button type="button" data-import>${tr('Загрузить')}</button></div>
-    ${table(['Имя','Доменные имена','IPv4-адреса','IPv6-адреса','Управление'],rows,'Нет списков доменных имён')}
-    <div id="egress-section"><h2>${tr('Правила маршрутизации')}</h2>
-    <div class="pub-tools"><button type="button" class="primary" data-add="rule" ${free&&targets.length?'':'disabled'}><span aria-hidden="true">＋</span> ${tr('Добавить')}</button></div>
-    ${table(['Включено','Имя списка','Политика','Управление'],rules,rows?'Нет правил. Выберите список и политику для публикации.':'Сначала добавьте список доменных имён.')}
+   section.innerHTML=`<div class="pub-tools pub-heading"><h2>${t('Списки доменов и IP','Domain and IP lists')} <span class="pill">${list.length}</span></h2>
+    <button type="button" class="primary" data-add="dns"><span aria-hidden="true">＋</span> ${t('Добавить список','Add list')}</button>
+    <button type="button" data-import>${tr('Загрузить')} TXT</button></div>
+    ${rows?table(['Имя','Доменные имена','IPv4-адреса','IPv6-адреса','Управление'],rows):
+     `<p class="pub-tip">${t('Объедините домены, IP-адреса и подсети одного сервиса в список. Затем выберите политику и проверьте изменения перед публикацией.','Group domains, IP addresses and subnets for one service into a list. Then choose a policy and review your changes before publishing.')}</p>`}
+    <div id="egress-section">
+    <div class="pub-tools pub-heading" ${rows?'':'hidden'}><h2>${tr('Правила маршрутизации')}</h2>
+    <button type="button" data-add="rule" ${free?'':'hidden'} ${free&&targets.length?'':'disabled'}><span aria-hidden="true">＋</span> ${t('Добавить правило','Add rule')}</button></div>
+    ${rules?table(['Включено','Имя списка','Политика','Управление'],rules):rows?`<p class="pub-tip">${t('Список сам по себе не публикуется. В правиле выберите список и политику выхода через этот роутер.','To publish a list, add a rule and choose which router policy to use for these destinations.')}</p>`:''}
     ${targets.length?'':`<p class="error">${tr('Не удалось получить политики роутера. Обновите страницу.')}</p>`}
     <p class="muted small">${tr('Публикуются только IPv4. IPv6 сохраняется в списке. Сайты с общим IP тоже могут сменить маршрут.')}</p></div>`;
    $('[data-add=dns]',section).onclick=()=>edit(-1);
    $('[data-import]',section).onclick=()=>edit(-1,true);
    $('[data-add=rule]',section).onclick=()=>rule(-1);
+   for(const b of $$('[data-link]',section))b.onclick=()=>rule(-1,b.dataset.link);
    for(const b of $$('[data-rule]',section))b.onclick=()=>rule(Number(b.dataset.rule));
    for(const b of $$('[data-unlink]',section))b.onclick=()=>{
     const i=Number(b.dataset.unlink);
@@ -582,15 +604,14 @@ const publicationPanel=(()=>{
    ${supported?`<div id="pub-groups" role="region" aria-labelledby="pub-groups-title">
     <div class="pub-tools"><h3 id="pub-groups-title">${tr('Группы приёма')} <span id="pub-group-count" class="pill"></span></h3>
      <button type="button" class="primary" id="pub-add-group">${tr('Добавить группу')}</button></div>
-    <p class="muted small">${tr('Действует первая подходящая группа сверху. Новые устройства из «Доступа устройств» учитываются автоматически. Устройства с запретом доступа пропускаются.')}</p>
+    <p class="muted small">${t('Действует первая подходящая группа. «Все» и «Все, кроме» учитывают новые устройства с разрешённым доступом.','The first matching group takes priority. All and All except include newly allowed devices.')}</p>
     <div id="pub-group-rows"></div>
    </div>`:''}
    <div ${devices.length?'':'hidden'}>
    <div class="pub-tools">${supported?`<h3>${tr('Индивидуальные настройки')}</h3>`:''}
     <button type="button" class="${supported?'':'primary'}" id="pub-assign">${tr('Выбрать устройства')}</button></div>
-   ${supported?`<p class="muted small">${tr('Группа заменяет индивидуальный выбор источников и DNS для списков. Если устройство выйдет из всех групп, его настройки снова вступят в силу.')}</p>`:''}
+   <p class="muted small">${supported?t('Настройки действуют вне групп. Выберите одно или несколько устройств из текущего списка.','Settings apply outside groups. Select one or more devices from the current list.'):tr('Выбор применяется к устройствам из «Доступа устройств» на момент сохранения. Публикация и доступ к локальным сетям сохраняются.')}</p>
    <div id="pub-receivers"></div>
-   <p class="muted small">${tr('Выбор применяется к устройствам из «Доступа устройств» на момент сохранения. Публикация и доступ к локальным сетям сохраняются.')}</p>
    </div><p role="alert" id="pub-group-error" class="error"></p>
    <div class="form-actions"><button type="submit" class="primary">${tr('Сохранить приём')}</button>
    <button type="button" class="text-link" id="receiver-reset">${tr('Отменить изменения')}</button></div></form>`;
@@ -694,6 +715,7 @@ const publicationPanel=(()=>{
      <option value="off">${tr('Не принимать')}</option>
      ${grouped?'':`<option value="follow">${tr('Как в режиме доступа')}</option>`}
     </select></label>
+    <p class="pub-source-summary" role="status" id="pub-source-summary" hidden></p>
     <div id="pub-limits" hidden>
      <p class="muted small">${tr('Без выбора списков принимаются внешние сети /24–/32. В выбранных списках доступны /14–/32.')}</p>
      <p class="muted small" role="status" id="pub-budget"></p>
@@ -757,6 +779,11 @@ const publicationPanel=(()=>{
     else $('#pub-static-group',f).hidden=scope.value==='selected';
     $('#pub-limits',f).hidden=mode.value!=='peers'||!data.list_realm;
     const {used,targets,rule}=selection(),line=$('#pub-budget',f);
+    const summary=$('#pub-source-summary',f);
+    summary.hidden=mode.value!=='peers';
+    const sourceInfo=rule.sources.length?t('Выбрано источников','Sources selected')+' · '+rule.sources.length+' / 64':
+     t('Отметьте один или несколько источников маршрутов.','Select one or more route sources.');
+    if(summary.textContent!==sourceInfo)summary.textContent=sourceInfo;
     line.textContent=tr('Источники с выбором списков во всей конфигурации')+' · '+used.sources+' / 8 · '+tr('Назначений списков')+' · '+used.keys+' / 2048';
     line.classList.toggle('warn',!!used.error);
     $('#pub-clients',f).hidden=scope.value==='all';

@@ -304,7 +304,7 @@ const panelMonitor=(()=>{
   const format=speed?[rate,rate]:[ms,n=>metric(n)?n.toLocaleString(panelLocale,{maximumFractionDigits:1})+'%':'—'];
   if(kind==='peer'){keys.push('jitter');legend.push(t('Джиттер','Jitter'));format.push(ms)}
   const traces=['rx','tx','jitter'];
-  const end=historyData.server_time,span=periods[period],start=end-span;
+  const end=historyData.server_time,span=periods[period],start=end-span,step=historyData.step;
   // The server timestamps a bucket at its opening. The initial partial
   // bucket may begin just before the requested period.
   const points=(source||[]).filter(p=>p.at>start-historyData.step&&p.at<=end);
@@ -342,7 +342,7 @@ const panelMonitor=(()=>{
    index=i;
    const point=points[i];
    cursor.setAttribute('d','M'+x(point)+' 0 V100');
-   time.textContent=date(point.at);
+   time.textContent=chartPeriodLabel(point.at,step,end);
    values.forEach((v,n)=>{v.textContent=format[n](point[keys[n]])});
    if(online)online.textContent=metric(point.online)&&metric(point.total)?t('В сети ','Online ')+point.online+' / '+point.total:'';
    svg.setAttribute('aria-valuenow',String(i+1));
@@ -354,8 +354,8 @@ const panelMonitor=(()=>{
    show(points.reduce((best,p,i)=>Math.abs(p.at-at)<Math.abs(points[best].at-at)?i:best,0));
   };
   svg.onkeydown=e=>{
-   const next={Home:0,End:points.length-1,ArrowRight:index+1,ArrowLeft:index-1,ArrowUp:index+1,ArrowDown:index-1};
-   if(Object.hasOwn(next,e.key)){e.preventDefault();show(Math.max(0,Math.min(points.length-1,next[e.key])))}
+   const next=chartKeyIndex(e,index,points.length);
+   if(next!==null)show(next);
   };
   show(points.length-1);
  }
@@ -502,7 +502,8 @@ const panelMonitor=(()=>{
   const message=$('#mon-history-state');
   message.textContent=historyFailed||failed?t('Не удалось обновить историю. Проверьте подключение и повторите попытку.','Unable to refresh history. Check your connection and try again.'):
    !historyData?t('Загрузка истории…','Loading history…'):
-   tab==='history'?t('Интервал замеров на графике · ','Chart interval · ')+elapsed(historyData.step):'';
+   tab==='history'?t('Интервал замеров на графике · ','Chart interval · ')+elapsed(historyData.step)+
+    (historyData.points?.length?t('. Выберите время на графике касанием, мышью или стрелками.','. Select a time on the chart by touch, mouse or arrow keys.'):''):'';
   message.classList.toggle('mon-attention',historyFailed||failed);
   message.hidden=!message.textContent;
   if(tab==='events'){replace($('#mon-body'),eventLog());return}
@@ -517,7 +518,7 @@ const panelMonitor=(()=>{
    $('#mon-paths').replaceChildren();
    return;
   }
-  if(root._sample===historyData||$('.mon-history-plot svg:focus'))return;
+  if(root._sample===historyData||$('.mon-history-plot svg:focus,.perf-charts svg:focus'))return;
   root._sample=historyData;
   chart(root,'speed');
   if(typeof panelPerformance!=='undefined')panelPerformance.history($('#mon-performance'),historyData,()=>{historyAt=-Infinity;void loadHistory(true)});

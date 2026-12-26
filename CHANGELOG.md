@@ -1,5 +1,23 @@
 # Изменения
 
+## 1.50.0
+
+**Русский**
+
+- В системном мониторе график скорости поднят выше. Можно выбрать интервал и посмотреть приём и передачу. В истории один выбор времени показывает значения на всех графиках ресурсов.
+- В «Моих роутерах» и «Производительности» появилось меню «Действия». Переход к клиентам, маршрутам, управлению и скорости учитывает права и версию панели. Запуск теста требует подтверждения.
+- В «Публикации маршрутов» осталось две вкладки — «Публикация» и «Приём». Для списка без правила можно выбрать политику прямо из строки. Приём показывает количество выбранных источников.
+- Группы меню можно сворачивать. Поиск открывает дополнительные вкладки и исправляет ошибки раскладки. Добавлены подсказки по выбору разделов, доработаны фокус клавиатуры, диалоги и мобильная вёрстка в обеих темах.
+- Обновление не меняет маршруты, права доступа, настройки роутера или клиент Tailscale.
+
+**English**
+
+- Select a traffic interval in System monitor and compare resource samples across charts at the same time in History.
+- Open Actions in My routers or Performance for direct access to supported views. Starting a speed test still requires confirmation.
+- Publish and Receive have separate tabs. Choose a policy from an unassigned list and check the number of sources selected for each group.
+- Collapse sidebar groups, search more destinations and recover from a wrong English or Russian keyboard layout. Added contextual guides and refined keyboard focus, dialogs and small-screen layouts in both themes.
+- No changes to routes, permissions, router settings or the Tailscale client.
+
 ## 1.49.1
 
 **Русский**

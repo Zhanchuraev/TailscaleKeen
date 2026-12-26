@@ -23,7 +23,7 @@
 #fleet-content .fleet-routers th:nth-child(3){width:15%}
 #fleet-content .fleet-routers th:nth-child(4){width:11%}
 #fleet-content .fleet-routers th:nth-child(6){width:12%}
-#fleet-content .fleet-routers th:last-child{width:108px}
+#fleet-content .fleet-routers th:last-child{width:128px}
 #fleet-content .fleet-routers td:last-child,#fleet-content .fleet-clients td:last-child{text-align:right}
 #fleet-content .fleet-table td:first-child>div{display:inline-block;vertical-align:top;max-width:calc(100% - 18px)}
 #fleet-content .fleet-dot{display:inline-block;vertical-align:top;width:7px;height:7px;border-radius:50%;margin:7px 10px 0 0;background:var(--muted)}
@@ -51,6 +51,14 @@
 #fleet-content .fleet-link .icon{width:17px;height:17px}
 #fleet-content details{margin-top:24px}
 #fleet-content summary{color:var(--link);cursor:pointer;padding-block:6px}
+#fleet-content details.fleet-quick{margin:0;font-weight:400}
+#fleet-content .fleet-quick summary{min-height:32px;line-height:20px;white-space:nowrap}
+#fleet-content .fleet-quick div{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:0 16px}
+#fleet-content .fleet-routers .fleet-quick div{justify-content:flex-end}
+#fleet-content .fleet-quick button.text-link{min-height:34px;padding:0;white-space:normal;overflow-wrap:anywhere}
+#fleet-content .fleet-quick :is(button,summary):focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#fleet-content .fleet-quick :is(button,summary),#fleet-content [data-fleet-view]{scroll-margin-block:86px}
+#fleet-content .perf-compare td{font-variant-numeric:tabular-nums}
 #fleet-content .fleet-stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px;margin:20px 0 24px}
 #fleet-content .fleet-stats dt{color:var(--muted);font-size:13px}
 #fleet-content .fleet-stats dd{margin:4px 0 0;font-size:20px;line-height:28px;font-variant-numeric:tabular-nums}
@@ -99,6 +107,9 @@
 #fleet-content [data-fleet-history] ul{list-style:none;margin:0;padding:0 0 10px 20px}
 #fleet-content [data-fleet-history] li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0}
 @container fleet (max-width:990px){
+ #fleet-content .fleet-routers .fleet-quick div{justify-content:flex-start}
+ #fleet-content .fleet-quick :is(button.text-link,summary){min-height:42px}
+ #fleet-content .fleet-quick summary{padding-block:11px}
  #fleet-content .fleet-routers :is(thead,tbody,tr,td),#fleet-content .fleet-clients :is(thead,tbody,tr,td){display:block;width:100%}
  #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients) thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
  #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients) tr{border-top:1px solid var(--line);padding-block:12px}

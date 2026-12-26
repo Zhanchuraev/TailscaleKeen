@@ -41,6 +41,36 @@ async function fits(page,shot){
   }
  }
 }
+for(const lang of ['ru','en'])test('Quick actions respect access, support keyboard and return to the comparison '+lang,async t=>{
+ const metrics=ms=>({at:1750000000,slots:Array.from({length:12},()=>({samples:1,up:1,attempts:1,answers:1,rtt:ms}))});
+ const self={...base,report:{...report,performance:metrics(20)}};
+ const remote={...office,name:'LongRouter'.repeat(7),report:{...report,performance:metrics(80)}};
+ const {page,reads,plans}=await start(t,lang,{self,peers:[remote,locked]});
+ const menu=page.locator('.fleet-quick[data-router=peer1]'),summary=menu.locator('summary');
+ assert.equal(await page.locator('.fleet-quick').count(),2);
+ assert.deepEqual(await menu.locator('button').evaluateAll(nodes=>nodes.map(b=>b.dataset.fleetQuick)),['clients','routes']);
+ await summary.press('Enter');
+ await fits(page,'quick-'+lang);
+ await summary.press('Tab');
+ await page.keyboard.press('Escape');
+ assert.equal(await menu.evaluate(m=>m.open),false);
+ assert.equal(await summary.evaluate(b=>b===document.activeElement),true);
+ assert.deepEqual(reads,[]);
+ await page.click('[data-fleet-tab=performance]');
+ await page.locator('[data-latency-scale]').waitFor();
+ assert.match(await page.innerText('[data-latency-scale]'),/0–80 (мс|ms)/);
+ const latency=page.locator('.perf-compare td:nth-child(3) .traffic-line');
+ assert.match(await latency.first().getAttribute('d'),/^M0\.00 42\.50/);
+ assert.match(await latency.last().getAttribute('d'),/^M0\.00 5\.00/);
+ await summary.press('Space');
+ await fits(page);
+ await menu.locator('[data-fleet-quick=routes]').press('Enter');
+ await page.waitForSelector('[data-fleet-view=routes][aria-pressed=true]:focus');
+ assert.deepEqual(reads,[{realm:'scope1',source:'peer1'}]);
+ await page.click('[data-fleet-back]');
+ await page.waitForSelector('.perf-compare [data-router=peer1] summary:focus');
+ assert.deepEqual(plans,[]);
+});
 test('Fleet opens a router without a new login. Remote Wake uses its target and requires explicit review',async t=>{
  const {page,plans,applied,reads}=await start(t,'ru');
  assert.match(await page.textContent('#fleet-content'),/Нужен доступ/);

@@ -164,3 +164,46 @@ test('the shortcut does not expose settings on the sign-in screen', async t => {
     await page.keyboard.press('Meta+k');
     assert.equal(await dialog.isVisible(), false);
 });
+
+test('search retries wrong layouts and keeps speed tests behind the router selector', async t=>{
+    const {page,open,input,items}=await fixture(t);
+    await open.click();
+    for(const [text,section] of [['gfhjkm','system'],['вты','routes'],['скорость между роутерами','fleet'],['speed test','fleet'],['карта сети','monitor'],['архив','monitor'],['приём маршрутов','publish']]){
+        await input.fill(text);
+        assert.equal(await items.first().getAttribute('data-page'),section,text);
+    }
+    await input.fill('gfhjkm');
+    assert.match(await page.locator('#settings-search-status').innerText(),/раскладке/);
+    await input.fill('с');
+    await input.press('PageDown');
+    assert.notEqual(await input.getAttribute('aria-activedescendant'),'search-item-0');
+    await input.press('PageUp');
+    assert.equal(await input.getAttribute('aria-activedescendant'),'search-item-0');
+    await input.fill('gfhjkm');
+    await input.press('Enter');
+    await page.locator('#account-form').waitFor();
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'account-form');
+});
+
+test('folded navigation survives reload, search reveals its destination and guide links only navigate',async t=>{
+    const {page,open,input}=await fixture(t);
+    const group=page.locator('.nav-group').filter({has:page.locator('[data-page=routes]')});
+    const toggle=group.getByRole('button'),link=group.locator('a[data-page=routes]');
+    await toggle.focus();
+    await toggle.press('Enter');
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+    assert.equal(await link.isVisible(),false);
+    await page.reload();
+    await page.locator('#overview-state').waitFor();
+    assert.equal(await link.isVisible(),false);
+    await open.click();
+    await input.fill('dns');
+    await input.press('Enter');
+    await page.locator('#dns-form').waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+    assert.equal(await link.getAttribute('aria-current'),'page');
+    await page.locator('.section-guide summary').click();
+    await page.locator('.section-guide a[href="#exit"]').click();
+    await page.locator('#exit-chooser').waitFor();
+    assert.equal(await page.locator('.section-guide[open]').count(),0);
+});

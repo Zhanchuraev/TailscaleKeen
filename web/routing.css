@@ -65,3 +65,23 @@
  #routing-reload { min-height: 40px; }
  .routing-tools input[type=text], #routing-filter { font-size: 16px; }
 }
+
+/* Publication and reception use the same compact tables as the router. */
+.publication .pub-heading { margin: 0 0 14px; }
+.publication .pub-editor .pub-heading h2 { margin: 0; }
+.publication .pub-editor #egress-section:not(:has(.pub-heading[hidden])) { margin-top: 28px; }
+.publication .pub-editor #egress-section:has(.pub-heading[hidden]) { margin-top: 12px; }
+.publication .pub-tip { margin: 0 0 12px; max-width: 72ch; line-height: 1.55; }
+.publication .pub-source-summary { margin: 16px 0 8px; font-weight: 500; }
+.publication .pub-editor .pub-shortcut { display: block; font-size: 13px; }
+.publication .pub-tabs button:focus-visible,
+.publication .pub-table .text-link:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+@container publication (max-width: 720px) {
+ .publication .pub-heading h2 { flex-basis: 100%; }
+ .publication .pub-heading button { min-height: 40px; }
+ .publication .pub-editor td:first-child .pub-shortcut { display: inline-block; margin-inline-start: 10px; }
+ .publication .pub-table button.text-link { max-width: 100%; }
+ .publication .pub-table td[data-label] { max-width: 100%; }
+ .publication .pub-options input[type=checkbox] { flex-shrink: 0; }
+ .publication .pub-dialog :is(input[type=text], input:not([type]), select, textarea[name=domains]) { font-size: 16px; }
+}

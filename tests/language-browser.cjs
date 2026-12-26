@@ -507,7 +507,7 @@ test('mobile menu contains keyboard focus and returns it to the destination or t
     await page.goto(origin+'/?lang=en#routes');
     const toggle=page.locator('#menu');
     const sidebar=page.locator('.sidebar');
-    const focused=()=>page.evaluate(()=>document.activeElement.id||document.activeElement.dataset.page);
+    const focused=()=>page.evaluate(()=>document.activeElement.dataset.page||document.activeElement.id);
     await page.getByRole('heading',{name:'Subnets and DNS'}).waitFor();
     assert.equal(await sidebar.evaluate(e=>e.inert),true);
     await toggle.focus();
@@ -518,6 +518,8 @@ test('mobile menu contains keyboard focus and returns it to the destination or t
     await page.locator('#nav a').last().focus();
     await page.keyboard.press('Tab');
     assert.equal(await focused(),'menu');
+    await page.keyboard.press('Tab');
+    assert.ok(await page.locator('#nav .rail-group').first().evaluate(button=>button===document.activeElement));
     await page.keyboard.press('Tab');
     assert.equal(await focused(),'overview');
     await page.keyboard.press('Escape');
@@ -539,7 +541,7 @@ test('collapsed desktop navigation exposes group controls and opens the relevant
     await page.setViewportSize({width:1280,height:840});
     await page.goto(origin+'/?lang=en#lan-access');
     await page.getByRole('heading',{name:'Device access'}).waitFor();
-    assert.equal(await page.locator('#nav button:visible').count(),0);
+    assert.equal(await page.locator('#nav .rail-group[aria-expanded=true]:visible').count(),5);
     await page.locator('#collapse-menu').click();
     const group=page.locator('.nav-group').filter({has:page.locator('[data-page="lan-access"]')});
     const expand=group.getByRole('button');
@@ -547,7 +549,7 @@ test('collapsed desktop navigation exposes group controls and opens the relevant
     await expand.focus();
     await page.keyboard.press('Space');
     assert.equal(await page.locator('#nav [data-page="lan-access"]').evaluate(link=>link===document.activeElement),true);
-    assert.equal(await page.locator('#nav button:visible').count(),0);
+    assert.equal(await page.locator('#nav .rail-group[aria-expanded=true]:visible').count(),5);
     await page.locator('#collapse-menu').click();
     await page.setViewportSize({width:375,height:720});
     await page.locator('#menu').click();

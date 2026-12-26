@@ -46,6 +46,21 @@ const fleetPanel=(()=>{
  const canRead=r=>r?.status==='ready'&&['view','wake','update','manage','admin'].includes(r.role);
  const thermalLabel=t('Температура','Temperature');
  const temperature=(r,local=false)=>canRead(r)&&(local||r.online)?thermalReading(r.report?.thermal):'—';
+ const speedSupported=r=>versionOK(r.version)&&!older(r.version,'1.49.0');
+ function quickLinks(r,local){
+  if(!canRead(r)||(!local&&!r.online))return '';
+  const items=[['clients',t('Клиенты','Clients')],['routes',t('Маршруты','Routes')]];
+  if(!local&&r.role==='admin'){
+   items.push(['control',adminTitle]);
+   if(speedSupported(r))items.push(['speed',t('Скорость','Speed')]);
+  }
+  const title=t('Действия','Actions');
+  return `<details class="fleet-quick" data-router="${E(r.id)}">
+   <summary aria-label="${title} · ${E(label(r))}">${title}</summary>
+   <div>${items.map(([view,text])=>`<button type="button" class="text-link" data-fleet-quick="${view}" aria-label="${text} · ${E(label(r))}">${text}</button>`).join('')}</div>
+  </details>`;
+ }
+ const backLink=state=>`<button type="button" class="text-link" data-fleet-back>← ${state.tab==='performance'?t('Производительность','Performance'):t('Все роутеры','All routers')}</button>`;
  function overview(s,expanded){
   const headers=[t('Роутер','Router'),t('Доступ','Access'),t('Панель и клиент','Panel and client'),t('Нагрузка за 1 мин','1 min load'),t('Память','Memory used'),thermalLabel,t('Маршруты','Routes'),''];
   const unavailable=r=>['offline','unavailable'].includes(r.status);
@@ -57,14 +72,14 @@ const fleetPanel=(()=>{
     ${cell(headers[1],local?t('Этот роутер','This router'):live&&r.role==='admin'?`<button type="button" class="text-link" data-fleet-admin="${E(r.id)}">${adminTitle}</button>`:E(statusText(r)))}
     ${cell(headers[2],`${E(r.version||'—')}${v?`<small>Tailscale ${E(v.client_version||'—')}</small>`:''}`)}
     ${cell(headers[3],load(v)+panelRecovery.summary(v?.recovery)+(v?.alerts>0?`<small class="fleet-warning">${t('Предупреждения','Alerts')} · ${E(v.alerts)}</small>`:''))}${cell(headers[4],memory(v))}${cell(headers[5],E(temperature(r,local)))}${cell(headers[6],E(v?.route_count??'—'))}
-    <td>${local?'':panelLink(r)}</td></tr>`;
+    <td>${quickLinks(r,local)}${local?'':panelLink(r)}</td></tr>`;
   });
   const available=peerList(s).filter(r=>!unavailable(r));
   const monitored=available.filter(r=>canRead(r)&&versionOK(r.version)&&!older(r.version,'1.40.0'));
   const alerts=monitored.reduce((sum,r)=>sum+(r.report?.alerts||0),0);
   return `<div class="section-heading"><h2>${t('Панели в сети','Panels on this network')} <span class="pill">${available.length}</span></h2>
     ${monitored.length?`<span class="${alerts?'fleet-warning':'muted'}">${dot(!alerts)}${t('Мониторинг роутеров','Monitored routers')} · ${monitored.length} &nbsp; ${t('Предупреждения','Alerts')} · ${alerts}</span>`:''}</div>
-   <p class="muted">${t('Нажмите на имя роутера, чтобы посмотреть клиентов и маршруты. Ссылка «Панель» открывает отдельный вход по адресу Tailscale.','Choose a router name to view clients and routes. The Panel link opens a separate sign-in at its Tailscale address.')}</p>
+   <p class="muted">${t('В «Действиях» выберите раздел роутера. Ссылка «Панель» открывает отдельный вход по адресу Tailscale.','Choose a section under Actions. The Panel link opens a separate sign-in at the Tailscale address.')}</p>
    ${!s.ready?`<p class="note warn">${t('Проверьте соединение Tailscale и разрешение входящих подключений.','Check Tailscale connectivity and allow incoming connections.')}</p>`:''}
    ${s.truncated?`<p class="note">${t('Удалённых узлов в обзоре','Remote peers in this view')} · ${s.peers.length} / ${s.choices.length}. ${t('Первыми показаны узлы с доступом к этому роутеру.','Peers with access to this router are listed first.')}</p>`:''}
    ${table(headers,rows(available),'routers')}
@@ -193,7 +208,7 @@ const fleetPanel=(()=>{
   if(['files','services'].includes(state.view)&&!r.extras?.[state.view])state.view='clients';
   const other=peerList(s).filter(canRead);
   const warnings=r.compare?.overlaps?.length||0;
-  body.innerHTML=`<button type="button" class="text-link" data-fleet-back>← ${t('Все роутеры','All routers')}</button>
+  body.innerHTML=`${backLink(state)}
    <div class="fleet-select"><label>${t('Роутер','Router')}<select data-fleet-select>${other.map(p=>`<option value="${E(p.id)}" ${p.id===r.id?'selected':''}>${E(label(p))} · ${E(p.ip)}</option>`).join('')}</select></label>
    ${local?'':panelLink(r)}</div>
    <p class="muted">${local?t('Этот роутер','This router'):E(statusText(r))} · TailscaleKeen ${E(r.version)} · Tailscale ${E(v.client_version)}</p>
@@ -217,7 +232,7 @@ const fleetPanel=(()=>{
    if(view==='control'&&admin){void control(state,r,pane);return}
    if(view==='speed'&&admin){
     const scope=startExtra(state);
-    trackExtra(scope,fleetSpeed.mount(pane,{node:r,self:s.self,realm:s.realm,supported:versionOK(r.version)&&!older(r.version,'1.49.0'),alive:scope.alive}));
+    trackExtra(scope,fleetSpeed.mount(pane,{node:r,self:s.self,realm:s.realm,supported:speedSupported(r),alive:scope.alive}));
     return;
    }
    if((view==='files'||view==='services')&&r.extras?.[view]){
@@ -930,6 +945,7 @@ const fleetPanel=(()=>{
  const alive=state=>current===state&&state.root.isConnected&&state.account===session&&session.authenticated&&data&&networkIdentity(data)===state.network&&data.list_realm===state.realm;
  function draw(state){
   const {body,root,s,tab}=state;
+  const expandedMenus=new Set($$('.fleet-quick[open]',body).map(menu=>menu.dataset.router));
   leaveExtra(state);
   leaveControl(state);
   leaveUpdates(state);
@@ -939,15 +955,19 @@ const fleetPanel=(()=>{
   if(tab==='access')access(state);
   else if(tab==='updates')updates(state);
   else if(tab==='journal')void journal(state);
-  else if(tab==='performance')panelPerformance.fleet(body,peerList(s).map(r=>({
-   name:label(r),ready:canRead(r),status:statusText(r),performance:canRead(r)&&(r===s.self||r.online)?r.report?.performance:null
-  })));
+  else if(tab==='performance'){
+   const routers=peerList(s);
+   panelPerformance.fleet(body,routers.map(r=>({
+    name:label(r),ready:canRead(r),status:statusText(r),performance:canRead(r)&&(r===s.self||r.online)?r.report?.performance:null
+   })),index=>quickLinks(routers[index],index===0));
+  }
   else if(tab==='batch'){
    const scope=startExtra(state);
    body.replaceChildren();
    trackExtra(scope,fleetBatch.mount(body,{state:s,alive:scope.alive,refresh:()=>{if(scope.alive())void read(state)}}));
   }
   else body.innerHTML=overview(s,state.expanded);
+  if(expandedMenus.size)for(const menu of $$('.fleet-quick',body))menu.open=expandedMenus.has(menu.dataset.router);
  }
  function cancel(state){
   leaveExtra(state);
@@ -957,7 +977,7 @@ const fleetPanel=(()=>{
   state.pending=null;state.busy=false;state.button.disabled=false;
   state.status.textContent='';
  }
- async function read(state,id=''){
+ async function read(state,id='',navigate=false){
   if(!alive(state))return;
   cancel(state);
   const {body,button,status}=state,request=new AbortController();
@@ -968,7 +988,7 @@ const fleetPanel=(()=>{
   const timer=setTimeout(()=>request.abort(),40000);
   const loading=t('Получаю данные…','Loading…');
   status.textContent=loading;
-  if(id)body.innerHTML=`<button type="button" class="text-link" data-fleet-back>← ${t('Все роутеры','All routers')}</button>`;
+  if(id)body.innerHTML=backLink(state);
   try{
    if(id){
     const row=await api('/api/fleet-read',{realm:previous.realm,source:id},request.signal);
@@ -979,6 +999,7 @@ const fleetPanel=(()=>{
     if(source.report)source.report.thermal=row.report.thermal;
     state.selected=id;
     details(state,row);
+    if(navigate&&document.activeElement===document.body)$('[data-fleet-view][aria-pressed=true]',body)?.focus();
    }else{
     const s=await api('/api/fleet',undefined,request.signal);
     if(!valid())return;
@@ -1009,6 +1030,14 @@ const fleetPanel=(()=>{
   returnToUpdates=null;
   state.button.onclick=()=>{if(discard()){if(state.tab!=='routers'){settingsEditors.delete('fleet');state.body.innerHTML=''}void read(state,state.selected)}};
   root.addEventListener('toggle',event=>{if(event.target.matches('[data-fleet-hidden]'))state.expanded=event.target.open},true);
+  root.addEventListener('keydown',event=>{
+   const menu=event.target.closest('.fleet-quick[open]');
+   if(menu&&event.key==='Escape'){
+    event.preventDefault();
+    menu.open=false;
+    $('summary',menu).focus();
+   }
+  });
   root.onclick=event=>{
    const b=event.target.closest('button');
    if(!b||!alive(state))return;
@@ -1016,12 +1045,20 @@ const fleetPanel=(()=>{
    if(tab||b.hasAttribute('data-fleet-back')){
     if(tab===state.tab&&!state.selected&&!state.busy||!discard())return;
     if(state.s)cancel(state);
-    state.tab=tab||'routers';state.selected='';
+    const previous=state.selected;
+    state.tab=tab||state.tab;state.selected='';
     draw(state);
+    if(!tab){
+     const menu=$$('.fleet-quick',state.body).find(el=>el.dataset.router===previous);
+     (menu?.querySelector('summary')||$('[data-fleet-tab][aria-pressed=true]',root))?.focus();
+    }
     if(!state.s&&!state.busy)void read(state);
    }
-   if(b.dataset.fleetOpen){state.view='clients';void read(state,b.dataset.fleetOpen)}
-   if(b.dataset.fleetAdmin){state.view='control';void read(state,b.dataset.fleetAdmin)}
+   const id=b.dataset.fleetOpen||b.dataset.fleetAdmin||b.closest('.fleet-quick')?.dataset.router;
+   if(id){
+    state.view=b.dataset.fleetQuick||(b.dataset.fleetAdmin?'control':'clients');
+    void read(state,id,true);
+   }
   };
   return read(state);
  }

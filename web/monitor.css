@@ -197,6 +197,11 @@
 /* Router and client samples use the existing traffic palette. */
 .perf-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:18px 26px;margin:12px 0}
 .perf-charts figure{margin:0;min-width:0}
+.perf-charts .perf-plot{cursor:crosshair;touch-action:pan-y}
+.perf-charts .perf-plot:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.perf-charts .perf-cursor{stroke:var(--muted);stroke-width:1;vector-effect:non-scaling-stroke}
+.perf-charts time{display:block;color:var(--text);font-size:12px;line-height:18px;margin-top:6px}
+.perf-charts time,.perf-charts b{font-variant-numeric:tabular-nums}
 .perf-charts figcaption,.perf-save{display:flex;align-items:center;gap:10px;font-size:14px}
 .perf-charts figcaption{justify-content:space-between;margin-bottom:8px}
 .perf-charts b{white-space:nowrap;font-weight:500}

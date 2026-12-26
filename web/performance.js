@@ -31,6 +31,7 @@ const panelPerformance=(()=>{
   return `<svg class="perf-plot" role="img" aria-label="${E(title)}" viewBox="0 0 300 60" preserveAspectRatio="none">
    <path class="traffic-grid" d="M0 5H300 M0 30H300 M0 55H300"/><path class="traffic-line traffic-rx" d="${d}"/></svg>`;
  }
+ const historyStart=data=>data.server_time-({hour:3600,day:86400,week:604800}[data.period]);
  function graph(data,field){
   const [key,name,,unit]=field,points=data.points||[];
   const series=points.map(p=>[p.at,value(p.resources,field)]);
@@ -38,10 +39,52 @@ const panelPerformance=(()=>{
   const title=`<figcaption>${name} <b>${fmt(series.at(-1)?.[1],unit)}</b></figcaption>`;
   if(!values.length)return `<figure>${title}<span>${t('Пока нет замеров','No samples yet')}</span></figure>`;
   const min=Math.min(...values),max=Math.max(...values);
-  const end=data.server_time,start=end-({hour:3600,day:86400,week:604800}[data.period]);
+  const end=data.server_time,start=historyStart(data);
   const lo=key==='Temp'?Math.floor(min/5)*5:0,hi=unit==='%'?100:Math.max(lo+5,Math.ceil(max/5)*5);
   const legend=t('Мин. ','Min ')+fmt(min,unit)+t(' · макс. ',' · max ')+fmt(max,unit);
-  return `<figure>${title}${plot(series,data.step,start,end,lo,hi,name+' · '+legend)}<span>${legend}</span></figure>`;
+  return `<figure>${title}${plot(series,data.step,start,end,lo,hi,name+' · '+legend)}<time></time><span>${legend}</span></figure>`;
+ }
+ function inspectResources(root,data){
+  const points=data.points||[],start=historyStart(data),span=data.server_time-start;
+  const metrics=fields(),charts=[];
+  root.querySelectorAll('.perf-charts figure').forEach((figure,n)=>{
+   const svg=figure.querySelector('svg');
+   if(!svg)return;
+   const field=metrics[n],cursor=document.createElementNS(svg.namespaceURI,'path');
+   cursor.setAttribute('class','perf-cursor');
+   svg.append(cursor);
+   svg.setAttribute('role','slider');
+   svg.setAttribute('tabindex','0');
+   svg.setAttribute('aria-valuemin','1');
+   svg.setAttribute('aria-valuemax',points.length);
+   charts.push({svg,field,cursor,reading:figure.querySelector('b'),time:figure.querySelector('time')});
+   svg.onpointermove=svg.onpointerdown=e=>{
+    const box=svg.getBoundingClientRect();
+    const at=start+span*(e.clientX-box.left)/box.width;
+    show(points.reduce((best,p,i)=>Math.abs(p.at-at)<Math.abs(points[best].at-at)?i:best,0));
+   };
+   svg.onkeydown=e=>{
+    const next=chartKeyIndex(e,index,points.length);
+    if(next!==null)show(next);
+   };
+  });
+  let index;
+  function show(i){
+   if(i===index)return;
+   index=i;
+   const p=points[i],x=Math.max(0,Math.min(300,300*(p.at-start)/span));
+   const stamp=chartPeriodLabel(p.at,data.step,data.server_time);
+   for(const {svg,field,cursor,reading,time} of charts){
+    const v=value(p.resources,field);
+    const text=v==null?'—':v.toLocaleString(panelLocale,{maximumFractionDigits:2})+field[3];
+    reading.textContent=text;
+    time.textContent=stamp;
+    cursor.setAttribute('d','M'+x.toFixed(2)+' 2V58');
+    svg.setAttribute('aria-valuenow',i+1);
+    svg.setAttribute('aria-valuetext',stamp+', '+(v==null?t('Нет замера','No sample'):text));
+   }
+  }
+  if(charts.length)show(points.length-1);
  }
  function indicators(metrics,loss){
   const flags=[];
@@ -68,16 +111,17 @@ const panelPerformance=(()=>{
   const a=data.archive,available=!!(a&&a.revision&&data.epoch),saved=a?.enabled;
   const account=session;
   const title=t('Сохранять историю на накопителе','Save history to storage');
-  const focused=root.contains(document.activeElement);
+  const focused=root.querySelector('#mon-archive')===document.activeElement;
   root._report=data;
   root.innerHTML=`<h3>${t('Ресурсы роутера','Router resources')}</h3>
    <div class="perf-charts">${fields().map(f=>graph(data,f)).join('')}</div>
-   <p class="mon-note">${date(data.server_time-({hour:3600,day:86400,week:604800}[data.period]))} — ${date(data.server_time)} · ${t('Средние за интервал. Загрузка Tailscale указана от мощности всех ядер.','Interval averages. Tailscale CPU is relative to all cores.')}</p>${observation(data)}
+   <p class="mon-note">${date(historyStart(data))} — ${date(data.server_time)} · ${t('Средние за интервал. Загрузка Tailscale указана от мощности всех ядер.','Interval averages. Tailscale CPU is relative to all cores.')}</p>${observation(data)}
    ${available?`<label class="perf-save"><input type="checkbox" role="switch" id="mon-archive" ${saved?'checked':''}>${title}</label>`:''}
    <p class="mon-note">${t('Панель собирает замеры каждую минуту, даже если браузер закрыт. История за семь дней хранится в памяти до перезапуска панели, если сохранение выключено.','The panel samples every minute, even with your browser closed. Unsaved history lasts up to seven days or until the panel restarts.')}
    ${saved?t('Последняя запись','Last saved')+' · '+date(a.saved)+' · '+t('Восстановлено','Restored')+' '+Number(a.restored||0):''}</p>
    ${a?.error?`<p role="alert" class="mon-attention">${t('Ошибка архива. Проверьте накопитель Entware.','Archive error. Check the Entware drive.')}</p>`:''}
    ${a?.skipped?`<p class="mon-attention">${t('Пропущено повреждённых блоков','Damaged blocks skipped')} · ${Number(a.skipped)}</p>`:''}`;
+  inspectResources(root,data);
   if(!available)return;
   const toggle=root.querySelector('#mon-archive');
   if(focused)toggle.focus({preventScroll:true});
@@ -96,14 +140,18 @@ const panelPerformance=(()=>{
    finally{if(current()){toggle.disabled=false;reload()}}
   };
  }
- function fleet(root,routers){
+ function fleet(root,routers,actions=()=>''){
   const f=fields(),health=t('В сети','Online'),rtt=t('Задержка','Latency'),lossText=t('Без ответа','Unanswered');
   const headers=[t('Роутер','Router'),health,rtt,lossText,t('ЦП','CPU'),t('Память','RAM'),t('Температура','Temperature'),'Tailscale'];
   const item=(col,content)=>`<td data-label="${headers[col]}">${content}</td>`;
-  const rows=routers.map(r=>{
-   const slots=r.performance?.slots;
-   const name=`<th scope="row">${E(r.name)}</th>`;
-   if(!Array.isArray(slots)||slots.length!==12||!slots.some(s=>s.samples)){
+  const series=routers.map(r=>r.performance?.slots).map(slots=>Array.isArray(slots)&&slots.length===12&&slots.some(s=>s.samples)?slots:null);
+  const latency=s=>s.answers>0&&Number.isFinite(s.rtt)?s.rtt:null;
+  const peak=Math.max(0,...series.flatMap(slots=>slots?.map(latency)||[]));
+  const scale=Math.max(1,Math.ceil(peak));
+  const rows=routers.map((r,index)=>{
+   const slots=series[index],links=actions(index);
+   if(!slots){
+    const name=`<th scope="row">${E(r.name)}${links}</th>`;
     return `<tr>${name}<td colspan="7">${E(!r.ready?r.status:t('Нет замеров за час. Нужна панель 1.49 или новее.','No hourly data. Requires panel 1.49 or later.'))}</td></tr>`;
    }
    const sum=k=>slots.reduce((a,x)=>a+x[k],0);
@@ -115,19 +163,19 @@ const panelPerformance=(()=>{
    if(online<100)warn.push(t('Были отключения','Disconnects observed'));
    const graph=(getter,n,unit,limit,title)=>{
     const values=slots.map((s,i)=>[i,getter(s)]);
-    const hi=limit||Math.max(1,...values.map(x=>x[1]||0));
-    return fmt(n,unit)+plot(values,1,0,11,0,hi,title+' · '+fmt(n,unit));
+    return fmt(n,unit)+plot(values,1,0,11,0,limit,r.name+' · '+title+' · '+fmt(n,unit));
    };
    const show=i=>fmt(value(metrics,f[i]),f[i][3]);
    return `<tr><th scope="row">${E(r.name)}<small>${date(r.performance.at)} · ${t('Замеров','Samples')} ${sum('samples')}</small>
-    ${warn.length?`<small class="mon-attention">${warn.join(' · ')}</small>`:''}</th>
+    ${warn.length?`<small class="mon-attention">${warn.join(' · ')}</small>`:''}${links}</th>
     ${item(1,graph(s=>s.samples?100*s.up/s.samples:null,online,'%',100,health))}
-    ${item(2,graph(s=>s.rtt,ms,t(' мс',' ms'),0,rtt))}
+    ${item(2,graph(latency,ms,t(' мс',' ms'),scale,rtt))}
     ${item(3,fmt(loss,'%')+`<small>${attempts-answers} / ${attempts}</small>`)}
     ${item(4,show(0))}${item(5,show(1))}${item(6,show(2))}${item(7,show(3)+`<small>${show(4)}</small>`)}</tr>`;
   });
   root.innerHTML=`<h2>${t('Последний час','Last hour')}</h2>
    <p class="mon-note">${t('Графики по пять минут. «В сети» — доля успешных замеров состояния Tailscale. Задержка и потери относятся к первому узлу проверки каждого роутера. Пропуски не учитываются.','Five-minute intervals. Online is the fraction of samples with Tailscale connected. Latency and loss use each router’s first probe target. Gaps are excluded.')}</p>
+   ${peak?`<p class="mon-note" data-latency-scale>${t('Общая шкала задержки','Shared latency scale')} · 0–${fmt(scale,t(' мс',' ms'))}</p>`:''}
    <table class="perf-compare"><thead><tr>${headers.map(x=>`<th scope="col">${x}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>
    <p class="mon-note">${t('Ресурсы за последние пять минут. В столбце Tailscale указаны доля процессора и физическая память клиента.','Resources over the last five minutes. Tailscale shows the client’s CPU share and resident memory.')}</p>`;
  }

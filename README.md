@@ -6,6 +6,14 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## Quick navigation
+
+Select a sidebar group heading to collapse it. The browser remembers the setting. Use the magnifier or **Ctrl+K** (**⌘K** on Mac) outside text fields to find a setting. Try “speed test” or “archive”. Search runs locally and can retry the other Russian or English keyboard layout when there are no matches.
+
+Select an interval on the traffic graph in **System monitor**. In **Network health → History**, selecting a time on one graph shows the matching samples across charts. Use touch, a pointer or the arrow keys.
+
+Open **Actions** on a remote row in **My routers**. Available actions depend on permissions and panel version. Opening the speed tab does not trigger a transfer.
+
 ## Public links
 
 For KeenDNS or CrazeDNS use the suggested `files` subdomain and HTTPS port. Use **Change domain** to repair links pointing at the router login. **Check link** tests the HTTPS path from the router. Test from another network to confirm external access.
@@ -267,12 +275,12 @@ Repairs require a known template and trusted directory permissions. Review custo
 
 Open **Network rules → Route publishing**. A home router and an office router can publish different destinations. Another router or phone can use both sources at once. Unrelated traffic keeps its normal path.
 
-1. Under **DNS routes → Domain name lists**, select **Add**. Name the list and enter exact domains, public IPv4 and IPv6 addresses or networks, one per line. You can import UTF-8 TXT. Saving a new list leaves it unpublished.
-2. Under **Routing rules**, select **Add**, choose the list and an access policy, then save. Review the resolved networks and confirm. Removing a rule keeps the list. Disable rules to withdraw their advertisements.
+1. Under **Publish → Domain and IP lists**, select **Add**. Name the list and enter exact domains, public IPv4 and IPv6 addresses or networks, one per line. You can import UTF-8 TXT. Saving a new list leaves it unpublished.
+2. Select **Choose policy** in the list row, select an access policy and save. Review the resolved networks and confirm. Removing a rule keeps the list. Disable rules to withdraw their advertisements.
    For individual policies, leave global egress on the router default. The panel checks the router’s mark and routing table. The `TSK_PUB4` chain marks packets and connections arriving from Tailscale for the selected networks. Overlapping destinations across different policies prevent application. Native static routes and **Subnets and DNS** remain separate.
    List capacity depends on the compact JSON size. The catalog can occupy up to 512 KiB and the full request including the active projection up to 1 MiB. Check the size below the lists. Search live routes and browse them in pages of 50. Use public IPv4 network masks from `/14` to `/32`. Public IPv6 entries are retained for editing and export. These rules publish IPv4 only. Receivers may impose stricter limits on prefix sizes and route counts.
 3. Check route approval and access rules on the controller, including newly resolved addresses. Avoid duplicate prefixes across sources. Tailscale treats them as alternative paths to the same address.
-4. Add clients under **Device access** on the receiving router. In **Receive routes**, choose **Add group** for a persistent rule or **Select devices** for a one-time assignment. Pick the sources, save reception and review the changes. Existing one-time assignments keep their scope.
+4. Add clients under **Device access** on the receiving router. In **Receive**, choose **Add group** for a persistent rule or **Select devices** for a one-time assignment. Pick the sources, save reception and review the changes. Existing one-time assignments keep their scope.
 5. On iPhone, use [ZHeadscale 0.19.0](https://github.com/Zhanchuraev/ZHeadscale/releases/tag/v0.19.0) or later. To publish from the phone, keep the tunnel connected and check which network the phone is using.
 
 #### Named lists and split DNS
@@ -286,7 +294,7 @@ The optional LAN DNS listener accepts only selected IP/MAC pairs on their bridge
 ### Public route groups
 
 1. Under **Device access**, select **Per device** and add clients. Joining Wi-Fi or plugging in a cable grants no group access.
-2. Go to **Route publishing → Receive routes → Add group**. Name it and choose **All devices**, **Selected devices** or **All except selected**. The first and last options include future entries in **Device access**. Membership and exceptions use MAC addresses. Update the IP/MAC pair under **Device access** after an address change.
+2. Go to **Route publishing → Receive → Add group**. Name it and choose **All devices**, **Selected devices** or **All except selected**. The first and last options include future entries in **Device access**. Membership and exceptions use MAC addresses. Update the IP/MAC pair under **Device access** after an address change.
 3. Choose sources, optional named lists and optional DNS on port 42588. DNS also requires client configuration. Save the group, save reception, review and apply.
 4. Move specific groups above general ones with the arrows. For example, assign TVs to the home router first and all other clients to the office router second. Denied devices never participate.
 

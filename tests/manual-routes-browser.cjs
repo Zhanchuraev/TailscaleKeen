@@ -86,6 +86,38 @@ test('after saving the policy keep the list and review it against the current re
 
 const catalog={version:'1.25.0',publish:true,catalog:true};
 const dlg='.pub-dialog[open]',save=dlg+' [type=submit]';
+test('switch direction by keyboard and choose a policy from the correct list row',async t=>{
+ const {page,state}=await fixture(t,{...catalog,width:320});
+ await page.focus('#pub-dns');
+ await page.keyboard.press('ArrowRight');
+ assert.equal(await page.locator('#pub-receive:focus').count(),1);
+ assert.ok(await page.isHidden('#panel-dns'));
+ await page.keyboard.press('Home');
+ assert.equal(await page.locator('#pub-dns:focus').count(),1);
+ assert.ok(await page.isHidden('[data-add=rule]'));
+ for(const name of ['First','Second']){
+  await page.click('[data-add=dns]');
+  await page.fill(dlg+' [name=labelText]',name);
+  await page.fill(dlg+' textarea',name+'.example.org');
+  await page.click(save);
+  await page.waitForSelector('[data-add=dns]:focus');
+ }
+ await page.click('[data-link="1"]');
+ assert.equal(await page.innerText('#pub-list button'),'Second');
+ assert.equal(await page.locator('#pub-policy button:focus').count(),1);
+ await page.keyboard.press('Escape');
+ await page.waitForSelector('[data-link="1"]:focus');
+ await page.keyboard.press('Enter');
+ await page.click(save);
+ assert.equal(await page.innerText('[data-rule]'),'Second');
+ assert.ok(await page.isVisible('[data-link="0"]'));
+ assert.equal(state.plans.length,0);
+ await fits(page);
+ await page.click(submit);
+ await review(page);
+ assert.deepEqual(state.plans[0].params.entries,['second.example.org']);
+ assert.equal(state.applies.length,0);
+});
 for(const [width,lang] of [[320,'ru'],[390,'en'],[1280,'ru'],[1440,'en']]){
  test('catalogue tabs, drafts and router-style network editor '+width,async t=>{
   const {page,state}=await fixture(t,{...catalog,width,lang});

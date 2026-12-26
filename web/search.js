@@ -34,9 +34,9 @@ function initSettingsSearch(){
   ['routes','#routes-form','Маршруты подсетей','advertise routes subnet опубликовать раздача подсети маршрутов'],
   ['routes','[name=accept_routes]','Принимать маршруты','accept routes приём маршрутов других устройств'],
   ['publish','h1','Публикация маршрутов','advertise routes публикация публичные домены список ipv4 опубликовать'],
-  ['publish','#pub-dns','Маршруты DNS','списки доменов domains lists'],
+  ['publish','#pub-dns','Маршруты DNS','списки доменов domains lists правила политика dns fqdn адреса'],
   ['publish','#public-routes','Раздавать маршруты','точные домены ip sites domains manually внешние адреса подсети'],
-  ['publish','#route-receive','Принимать внешние маршруты','источник приём группы устройств исключения source receive external routes groups exceptions'],
+  ['publish','#route-receive','Принимать внешние маршруты','источник приём группы устройств исключения source receive external routes groups exceptions', ['прием маршрутов','прием','receive']],
   ['publish','#egress-section','Выход для внешних адресов','провайдер policy выход публичных маршрутов'],
   ['routes','[name=snat]','SNAT для маршрутов подсетей','masquerade nat подмена адреса'],
   ['routes','[name=stateful]','Фильтрация перенаправленных соединений','stateful filtering'],
@@ -51,6 +51,7 @@ function initSettingsSearch(){
   ['peers','#router-clients-tab','Клиенты роутера','пробуждение по сети wake on lan wake-on-lan wol разбудить компьютер включить пк lan mac локальные устройства router clients'],
   ['peers','#peer-search','Клиенты','устройства peers devices ip адреса'],
   ['fleet','[data-fleet-tab="routers"]','Мои роутеры','другие роутеры все панели сравнение маршрутов конфликты нагрузка температура temperature routers fleet'],
+  ['fleet','[data-fleet-tab="routers"]','Скорость между роутерами','проверка замер измерить speed test throughput iperf',['скорость между роутерами','speed test']],
   ['fleet','[data-fleet-tab="access"]','Доступ к роутеру','разрешения роутеры управление пробуждение права файлы usb сервисы порты wake router access'],
   ['fleet','[data-fleet-tab="journal"]','Журнал роутеров','события доступность предупреждения управление router journal events'],
   ['fleet','[data-fleet-tab="batch"]','Групповая настройка','роутеры dns snat маршруты фильтрация group settings batch'],
@@ -62,8 +63,11 @@ function initSettingsSearch(){
   ['files','#drop-send-title','Отправить файл','taildrop передача файлов send upload'],
   ['native','h1','Подключение Keenetic','opkgtun opkgtun0 туннель tunnel интерфейс netcraze'],
   ['awg','h1','AmneziaWG','awg 3.1 wireguard профиль'],
-  ['fleet','[data-fleet-tab="performance"]','Производительность','сравнение доступность загрузка температура роутеры cpu ram performance'],
-  ['monitor','[data-mon="history"]','История ресурсов','графики память процессор температура измерения задержка джиттер потери archive performance'],
+  ['fleet','[data-fleet-tab="performance"]','Производительность','сравнение доступность загрузка температура роутеры cpu ram performance задержка latency'],
+  ['monitor','[data-mon="history"]','История ресурсов','графики график память процессор температура измерения задержка джиттер потери архив history charts cpu ram archive performance'],
+  ['monitor','[data-mon="map"]','Карта сети','топология соединения direct peer relay derp topology'],
+  ['monitor','[data-mon="checks"]','Проверки доступности','тесты проверка хостов серверов ping probes servers'],
+  ['monitor','[data-mon="events"]','События сети','журнал сбои оповещения предупреждения alerts failures'],
   ['monitor','[data-mon="recovery"]','Восстановление','автовосстановление перезапуск маршрутов dns температура automatic recovery restart alerts'],
   ['monitor','h1','Состояние сети','мониторинг задержка потери доступность latency loss'],
   ['overview','h1','Системный монитор','обзор статус трафик скорость температура датчик cpu soc temperature traffic status dashboard'],
@@ -80,9 +84,25 @@ function initSettingsSearch(){
   ['appearance','#theme-mode','Настройки интерфейса','цвет оформление тема тёмная светлая язык перезагрузка роутера консоль журнал dark light theme language reboot restart rci cli']
  ].map(([page,selector,ru,keywords,aliases=[]])=>{
   const label=uiText(ru),section=pages[page]||uiText('Настройки интерфейса');
-  const title=normalize([ru,enMessages[ru],...aliases].join(' '));
+  const title=normalize([ru,label,enMessages[ru],...aliases].join(' '));
   return {page,selector,label,section,title,aliases,terms:normalize(title+' '+section+' '+keywords)};
  });
+ // Retry an empty result with the other keyboard layout, locally only.
+ const latin="qwertyuiop[]asdfghjkl;'zxcvbnm,.",cyrillic="йцукенгшщзхъфывапролджэячсмитьбю";
+ function switchLayout(text){
+  return Array.from(text.toLowerCase(),ch=>cyrillic[latin.indexOf(ch)]||latin[cyrillic.indexOf(ch)]||ch).join('');
+ }
+ function ranked(query){
+  const words=query.split(' ');
+  function score(item){
+   if(normalize(item.label)===query||item.aliases.includes(query))return 0;
+   if(item.title.includes(query))return 1;
+   if(words.every(w=>item.title.includes(w)))return 2;
+   if((' '+item.terms+' ').includes(' '+query+' '))return 3;
+   return 4;
+  }
+  return entries.filter(item=>words.every(w=>item.terms.includes(w))).sort((a,b)=>score(a)-score(b));
+ }
  let matches=[],active=-1,pending=null;
  function select(i){
   if(!matches.length)return;
@@ -94,12 +114,14 @@ function initSettingsSearch(){
   row.scrollIntoView({block:'nearest'});
  }
  function update(){
-  const q=normalize(input.value),words=q.split(' ');
-  const rank=item=>normalize(item.label)===q||item.aliases.includes(q)?0:item.title.includes(q)?1:2;
-  matches=q?entries.filter(item=>words.every(w=>item.terms.includes(w))).sort((a,b)=>rank(a)-rank(b)):entries.slice(0,6);
+  const q=normalize(input.value);
+  matches=q?ranked(q):entries.slice(0,6);
+  const retry=!matches.length&&q.length>=3?normalize(switchLayout(input.value)):'';
+  if(retry&&retry!==q)matches=ranked(retry);
   active=-1;
   input.removeAttribute('aria-activedescendant');
   status.textContent=!q?uiText("Популярные настройки"):matches.length?uiText("Найдено настроек")+' · '+matches.length:uiText("Ничего не найдено. Попробуйте другое название.");
+  if(retry&&matches.length)status.textContent+=(panelLanguage==='en'?' · Other keyboard layout':' · В другой раскладке');
   list.replaceChildren(...matches.map((item,i)=>{
    const row=document.createElement('button');
    row.id='search-item-'+i;
@@ -164,6 +186,10 @@ function initSettingsSearch(){
   if(e.isComposing)return;
   if(e.key==='ArrowDown'||e.key==='ArrowUp'){
    e.preventDefault();select(active+(e.key==='ArrowDown'?1:-1));
+  }else if(e.key==='PageUp'||e.key==='PageDown'){
+   e.preventDefault();
+   const step=Math.max(1,Math.floor(list.clientHeight/(list.firstElementChild?.offsetHeight||48)));
+   select(Math.max(0,Math.min(matches.length-1,active+(e.key==='PageUp'?-step:step))));
   }else if(e.key==='Enter'){e.preventDefault();choose(matches[active])}
  };
  document.addEventListener('keydown',e=>{

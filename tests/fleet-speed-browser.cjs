@@ -49,6 +49,27 @@ for(const lang of ['ru','en'])test('speed is manual, confirmed and bound to the 
  assert.equal(await stats.count(),0);
  assert.equal(calls.length,1);
 });
+test('Speed shortcut navigates only and is hidden on local, older and restricted panels',async t=>{
+ for(const [role,version,eligible] of [['admin','1.49.0',true],['manage','1.49.0',false],['admin','1.48.0',false]]){
+  const {page,calls}=await open(t,{role,version});
+  await page.click('[data-fleet-back]');
+  for(const tab of ['routers','performance']){
+   await page.click('[data-fleet-tab='+tab+']');
+   await page.click('[data-router=remote1] summary');
+   const button=page.locator('[data-fleet-quick=speed]');
+   assert.equal(await button.count(),Number(eligible));
+   assert.equal(await page.locator('[data-fleet-quick=control]').count(),Number(role==='admin'));
+   if(eligible){
+    await button.click();
+    await page.waitForSelector('[data-speed-check]');
+    await page.click('[data-speed-check]');
+    await page.click('[data-speed-back]');
+    await page.click('[data-fleet-back]');
+   }
+   assert.deepEqual(calls,[]);
+  }
+ }
+});
 test('speed transfer requires admin rights and compatible peer',async t=>{
  const limited=await open(t,{role:'manage'});
  assert.equal(await limited.page.locator('[data-fleet-view=speed]').count(),0);

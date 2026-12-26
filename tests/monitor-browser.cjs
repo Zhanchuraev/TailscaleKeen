@@ -136,6 +136,39 @@ async function fixture(t,width,lang){
  return {page,calls,fixture};
 }
 
+for(const [width,lang] of [[320,'ru'],[390,'en'],[1024,'ru'],[1440,'en']]){
+ test('inspect the live traffic chart by keyboard and touch at '+width,async t=>{
+  const {page}=await fixture(t,width,lang);
+  await page.evaluate(()=>location.hash='overview');
+  await page.locator('#traffic-chart').waitFor();
+  await page.evaluate(()=>{
+   document.documentElement.dataset.theme=innerWidth>=1024?'dark':'light';
+   let time=0;
+   Object.defineProperty(performance,'now',{value:()=>time,configurable:true});
+   resetTraffic();
+   const state={tailscale:{self:{ID:'router'},backend_state:'Running'},metrics:{rx_bytes:0,tx_bytes:0}};
+   window.testTraffic=()=>{
+    time+=5000;
+    state.metrics.rx_bytes+=time;
+    sampleTraffic(state);
+   };
+   testTraffic();testTraffic();testTraffic();
+  });
+  const chart=page.locator('#traffic-chart'),slider=chart.locator('[role=slider]');
+  assert.match(await slider.getAttribute('aria-valuetext'),/24 (кбит|kbit)/);
+  await slider.press('Home');
+  assert.match(await slider.getAttribute('aria-valuetext'),/16 (кбит|kbit)/);
+  await page.evaluate(()=>testTraffic());
+  assert.equal(await slider.evaluate(el=>document.activeElement===el),true);
+  assert.match(await chart.locator('.traffic-rx b').innerText(),/16 (кбит|kbit)/);
+  await slider.press('PageUp');
+  assert.equal(await slider.getAttribute('aria-valuenow'),'3');
+  await slider.evaluate(el=>el.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'touch',clientX:el.getBoundingClientRect().left})));
+  assert.equal(await slider.getAttribute('aria-valuenow'),'1');
+  assert.ok(await chart.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+ });
+}
+
 async function visual(page,width,name){
  const overflow=await page.evaluate(()=>[document.documentElement.scrollWidth-innerWidth,
    ...[...document.querySelectorAll('#mon-content,.mon-tabs,.mon-row,.mon-check,.mon-controls,.mon-peer,.rec-pane,.rec-row,.rec-log,#recovery-form,[data-rec-plan]')].map(e=>e.scrollWidth-e.clientWidth)]);

@@ -1114,3 +1114,76 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 @container serve (max-width:405px){
  .lan-service-form .serve-fields{grid-template-columns:minmax(0,1fr)}
 }
+
+/* One group control in both the full sidebar and the compact rail. */
+#nav .rail-group{
+ display:block;position:absolute;inset:0;width:100%;height:100%;padding:0;
+ border:0;border-radius:0;color:var(--link);background:transparent
+}
+#nav .rail-group::after{
+ content:"";position:absolute;right:24px;top:calc(50% - 5px);width:6px;height:6px;
+ border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)
+}
+#nav .folded .rail-group::after{top:calc(50% - 4px);transform:rotate(-45deg)}
+#nav .folded a{display:none}
+#nav .folded:has(a.active) .nav-group-title{box-shadow:inset 3px 0 var(--blue);background:var(--raised)}
+#nav .nav-group-title:hover{background:color-mix(in srgb,var(--blue) 8%,transparent)}
+@media(min-width:761px){.menu-collapsed #nav .rail-group::after{display:none}}
+.page-overview .stat-row{
+ padding:16px 0;margin:16px 0 8px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+ gap:12px;border-block:1px solid var(--line);font-variant-numeric:tabular-nums;overflow-wrap:anywhere
+}
+.page-overview .stat-row strong{font-size:clamp(16px,4.4cqi,22px);line-height:1.35;font-weight:500}
+.page-overview .stat-row a:hover span{color:inherit}
+.page-overview .section-heading{flex-wrap:wrap;gap:6px 16px}
+.page-overview .network-head{margin-bottom:16px}
+.page-overview .definition dd,.page-overview .stat-row span{font-variant-numeric:tabular-nums}
+@container network-card (max-width:345px){
+ .page-overview .stat-row{gap:6px;padding:12px 0}
+ .page-overview .stat-row span{font-size:11px;line-height:16px}
+}
+#main .page-intro:has(+.section-guide){margin-bottom:6px}
+.section-guide{margin:0 0 24px;padding:0;max-width:810px;font-size:13px;line-height:20px}
+.section-guide summary{width:fit-content;color:var(--link);cursor:pointer;padding:4px 0}
+.section-guide summary:hover{text-decoration:underline}
+.section-guide>div{display:grid;grid-template-columns:minmax(150px,27%) 1fr;gap:4px 16px;padding:8px 14px;background:var(--sidebar);border-left:2px solid var(--blue)}
+.section-guide>div:first-of-type{margin-top:8px;padding-top:14px}
+.section-guide>div:last-child{padding-bottom:14px}
+.section-guide>div span{color:var(--muted)}
+#main :is(a,summary,button,input[type=checkbox]):focus-visible,#nav .rail-group:focus-visible{
+ outline:2px solid var(--link);outline-offset:2px
+}
+#nav .rail-group:focus-visible{outline-offset:-3px}
+#main :where(tbody tr):focus-within{background-color:color-mix(in srgb,var(--blue) 7%,transparent)}
+#main :where(th,td) :where(a,button){scroll-margin-block:12px}
+#main :where(.check-row):has(input:focus-visible)>span{color:var(--link)}
+dialog[open]:not(.settings-drawer){overscroll-behavior:contain;scroll-padding-block:16px}
+dialog .dialog-actions{flex-wrap:wrap;row-gap:10px}
+dialog .dialog-actions>button{max-width:100%;white-space:normal;height:auto;min-height:32px}
+#settings-search-results button[aria-selected=true]{background:color-mix(in srgb,var(--link) 12%,var(--surface))}
+#settings-search-results button small{overflow-wrap:anywhere}
+@media(max-width:600px){
+ .section-guide>div{grid-template-columns:1fr}
+ .section-guide{margin-bottom:16px}
+ #nav a{min-height:42px}
+ #main .check-row{gap:12px;min-height:44px}
+ dialog .dialog-actions>button{min-height:40px}
+}
+@media(pointer:coarse){
+ #main .check-row{min-height:44px}
+ select:not([multiple],[size]) option,.publication .pub-select [role=option]{min-height:44px}
+}
+@media(forced-colors:active){
+ #nav .rail-group:focus-visible,#main :focus-visible{outline-color:Highlight}
+ #settings-search-results [aria-selected=true]{outline:2px solid Highlight;outline-offset:-2px}
+}
+
+@container network-card (max-width:495px){
+ #traffic-chart figcaption strong{flex-basis:100%}
+ #traffic-chart figcaption{column-gap:12px}
+}
+@media(max-width:480px){
+ .page-overview .definition{grid-template-columns:1fr}
+ .page-overview .definition dt{padding:9px 0 0;border-bottom:0;font-size:12px;line-height:18px}
+ .page-overview .definition dd{padding:2px 0 9px}
+}

@@ -21,6 +21,10 @@
  font-weight: 500;
 }
 .traffic-rx { --trace: var(--link); }
+#traffic-chart time { white-space: nowrap; color: var(--text); }
+#traffic-chart svg { cursor: crosshair; touch-action: pan-y; }
+#traffic-chart svg:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+#traffic-chart .traffic-cursor { stroke: var(--muted); stroke-width: 1; }
 .traffic-tx { --trace: var(--good); }
 .traffic-legend {
  display: inline-flex;

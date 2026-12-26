@@ -58,6 +58,7 @@ for(const [width,lang] of [[320,'ru'],[390,'en'],[1024,'ru'],[1440,'en']]){
   assert.equal(await page.isDisabled(submit),true);
   assert.equal(await page.locator('#pub-receivers tbody tr').count(),2);
   await add(page,name,'except','peers');
+  assert.match(await page.innerText('#pub-source-summary'),lang==='en'?/one or more/:/один или несколько/);
   assert.equal(await page.locator('#pub-clients input').count(),2);
   await page.locator('#pub-clients input').last().check();
   for(const [i,id] of ['home','office'].entries()){
@@ -67,6 +68,7 @@ for(const [width,lang] of [[320,'ru'],[390,'en'],[1024,'ru'],[1440,'en']]){
    await box.locator('[data-choices] input').check();
   }
   await page.check('[name=listDNS]');
+  assert.match(await page.innerText('#pub-source-summary'),/2 \/ 64/);
   assert.match(await page.innerText('#pub-budget'),/2 \/ 8.*2 \/ 2048/);
   assert.match(await page.innerText('#pub-count'),/1 \/ 2/);
   await checkLayout(page,lang);
