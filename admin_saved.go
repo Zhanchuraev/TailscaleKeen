@@ -79,7 +79,9 @@ func sealAdminToken(state string, scope []byte, token string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return base64.RawURLEncoding.EncodeToString(box.Seal(nil, nil, []byte(token), scope)), nil
+	plain := []byte(token)
+	defer clear(plain)
+	return base64.RawURLEncoding.EncodeToString(box.Seal(nil, nil, plain, scope)), nil
 }
 
 func openAdminToken(state string, scope []byte, saved string) (string, error) {

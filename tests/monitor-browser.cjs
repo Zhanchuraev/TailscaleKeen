@@ -116,7 +116,7 @@ async function fixture(t,width,lang){
    case '/api/monitor/check':
     assert.deepEqual(request.postDataJSON(),{});calls.push('active');
     await fixture.delay;
-    return send({epoch,sample:snap,server_time:now+600,history:{enabled:true,alerts:fixture.alerts||[]},checks:{at:now+600-fixture.age,data:{dns:'ok',control4:'ok',control6:fixture.control6,magic:'ok',derp:'ok',adguard:'unknown',adguard_configured:true,mtu_state:'ok',mtu:1280,regions:[{code:'901',ms:14.25}],notes:'never-in-report'}}});
+    return send({epoch,sample:snap,server_time:now+600,history:{enabled:true,alerts:fixture.alerts||[]},checks:{at:now+600-fixture.age,data:{dns:'ok',control4:'ok',control6:fixture.control6,magic:'ok',derp:'ok',adguard:'unknown',adguard_configured:true,mtu_state:'ok',mtu:1280,regions:[{code:'901',ms:14.25}],notes:'never-in-report',...fixture.checks}}});
    case '/api/client-tools':{
     const req=request.postDataJSON();
     assert.deepEqual(req,{kind:'icmp',id:'device0',target:'100.64.10.2'});
@@ -497,6 +497,47 @@ test('reject stale network reply after account switch',async t=>{
  await page.click('[data-mon="checks"]');
  assert.equal(await page.locator('.mon-regions').count(),0);
  assert.doesNotMatch(await page.locator('#mon-notice').innerText(),/IPv6/);
+});
+
+test('IPv6 inside the tunnel remains independent of an IPv4-only uplink',async t=>{
+ const {page,fixture:state}=await fixture(t,320,'ru');
+ state.checks={tunnel6:'ok',netcheck6:'unconfirmed',default6:'absent',control6:'warn',https6:false,dns4:'ok',dns6:'ok',ip6:'fd7a::abc'};
+ await page.click('#mon-run');
+ await page.locator('.mon-regions').waitFor();
+ assert.doesNotMatch(await page.locator('#mon-notice').innerText(),/IPv6/);
+ assert.match(await page.locator('[data-check=tunnel6]').innerText(),/Адрес назначен/);
+ assert.match(await page.locator('[data-check=control6]').innerText(),/Сервер доступен по IPv4/);
+ assert.match(await page.locator('[data-check=netcheck6]').innerText(),/нет общего маршрута/);
+ assert.match(await page.locator('[data-check=dns]').innerText(),/AAAA · есть/);
+ await visual(page,320,'ipv6');
+ const get=page.waitForEvent('download');
+ await page.click('#mon-save');
+ const report=await fs.readFile(await (await get).path(),'utf8');
+ assert.doesNotMatch(report,/fd7a|never-in-report/);
+ const observed=JSON.parse(report).checks;
+ for(const key of ['tunnel6','netcheck6','default6','dns4','dns6','control6'])assert.equal(observed[key],state.checks[key]);
+});
+
+test('an IPv6 HTTPS error is not hidden by a missing default route',async t=>{
+ const {page,fixture:state}=await fixture(t,390,'en');
+ state.checks={tunnel6:'absent',netcheck6:'unconfirmed',default6:'absent',control6:'warn',https6:true,dns4:'ok',dns6:'ok'};
+ await page.click('#mon-run');
+ await page.locator('.mon-regions').waitFor();
+ assert.match(await page.locator('#mon-notice').innerText(),/IPv6/);
+ assert.match(await page.locator('[data-check=control6]').innerText(),/HTTPS responded/);
+ assert.match(await page.locator('[data-check=tunnel6]').innerText(),/only lists IPv4/);
+ await visual(page,390,'ipv6-error');
+});
+
+test('missing AAAA differs from missing netcheck output',async t=>{
+ const {page,fixture:state}=await fixture(t,390,'en');
+ state.checks={control6:'na',dns4:'ok',dns6:'absent',default6:'present'};
+ await page.click('#mon-run');
+ await page.locator('.mon-regions').waitFor();
+ assert.doesNotMatch(await page.locator('#mon-notice').innerText(),/IPv6/);
+ assert.match(await page.locator('[data-check=control6]').innerText(),/no AAAA/);
+ assert.match(await page.locator('[data-check=netcheck6]').innerText(),/No IPv6 result.*contains a default route/);
+ assert.match(await page.locator('[data-check=tunnel6]').innerText(),/Unknown/);
 });
 
 test('duplicate ZeroTier paths are informational and IPv4 success stays visible',async t=>{

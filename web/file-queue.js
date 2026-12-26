@@ -13,7 +13,7 @@ const fileQueue=(()=>{
  let refreshForm,disposePicker,ready=false,scopeEpoch=0;
 
  function view(){
-  return intro(uiText("Файлы"),t('Передавайте файлы между устройствами, открывайте доступ к папкам или делитесь ссылками на скачивание.','Send files between devices, share folders or create download links.'))+
+  return intro(uiText("Файлы"),'')+
   `<div class="serve-tabs" role="group" aria-label="${uiText("Файлы")}">
    <button type="button" data-file-tab="taildrop">Taildrop</button>
    <button type="button" data-file-tab="usb">${t('Файловый менеджер','File manager')}</button>

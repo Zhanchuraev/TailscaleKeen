@@ -21,6 +21,7 @@ type adminRequest struct {
 	Policy              string `json:"policy"`
 	Ticket              string `json:"ticket"`
 	policyCtx           adminPolicyContext
+	sessionValid        func() bool
 	Provider            string   `json:"provider"`
 	Server              string   `json:"server"`
 	Token               string   `json:"token"`
@@ -207,17 +208,31 @@ func adminNumericID(id string) bool {
 }
 
 type adminAPI struct {
-	ctx         context.Context
-	client      *http.Client
-	base, token string
-	cloud       bool
-	remaining   int64
+	ctx          context.Context
+	client       *http.Client
+	base, token  string
+	cloud        bool
+	remaining    int64
+	sessionValid func() bool
+}
+
+func validAdminToken(token string) bool {
+	return token != "" && len(token) <= 4096 && strings.IndexFunc(token, func(x rune) bool { return x < 33 || x > 126 }) < 0
+}
+
+// Each list page, validation and write is a new privileged operation. A
+// password reset must also invalidate follow-up requests in a running job.
+func (a *adminAPI) do(req *http.Request) (*http.Response, error) {
+	if req.Context().Err() != nil || (a.sessionValid != nil && !a.sessionValid()) {
+		return nil, context.Canceled
+	}
+	return a.client.Do(req)
 }
 
 func adminProvider(ctx context.Context, client *http.Client, req adminRequest) (any, error) {
 	u, err := url.Parse(req.Server)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || req.Server != "https://"+u.Host ||
-		client == nil || req.Token == "" || len(req.Token) > 4096 || strings.IndexFunc(req.Token, func(x rune) bool { return x < 33 || x > 126 }) >= 0 {
+		client == nil || !validAdminToken(req.Token) {
 		return nil, errAdminRequest
 	}
 	// Refuse even same-origin redirects. Data-changing calls must not silently
@@ -225,7 +240,7 @@ func adminProvider(ctx context.Context, client *http.Client, req adminRequest) (
 	httpClient := *client
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	httpClient.Jar = nil
-	a := adminAPI{ctx: ctx, client: &httpClient, token: req.Token, remaining: adminMaxBytes}
+	a := adminAPI{ctx: ctx, client: &httpClient, token: req.Token, remaining: adminMaxBytes, sessionValid: req.sessionValid}
 	switch req.Provider {
 	case "headscale":
 		a.base = req.Server + "/api/headscale/v0"
@@ -300,7 +315,7 @@ func (a *adminAPI) call(method, path string, payload any, revision string, outpu
 		}
 		r.Header.Set("If-Match", `"`+revision+`"`)
 	}
-	res, err := a.client.Do(r)
+	res, err := a.do(r)
 	if err != nil {
 		if method != http.MethodGet {
 			return errAdminUnknown
@@ -352,7 +367,11 @@ func (a *adminAPI) call(method, path string, payload any, revision string, outpu
 	// Only inspect the decoded fields retained by our provider.
 	if len(a.token) >= 16 {
 		fields, err := json.Marshal(output)
-		if err != nil || bytes.Contains(fields, []byte(a.token)) {
+		defer clear(fields)
+		// Compare serialized values on both sides, including JSON's HTML escapes.
+		quoted, _ := json.Marshal(a.token)
+		defer clear(quoted)
+		if err != nil || bytes.Contains(fields, quoted[1:len(quoted)-1]) {
 			return errAdminInvalid
 		}
 	}

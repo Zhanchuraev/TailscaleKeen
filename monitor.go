@@ -78,6 +78,7 @@ func (s *Service) networkSnapshot(check bool) (M, error) {
 			}
 			s.monitor.historyMu.Unlock()
 			v := s.monitorProbes(snap)
+			v["default6"] = gs(gm(gm(passive, "data"), "routing"), "default6")
 			s.monitor.historyMu.Lock()
 			if h := &s.monitor.history; h.realm != "" && h.realm == monitorRealm(snap) {
 				h.events.checks(time.Now(), v)

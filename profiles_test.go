@@ -115,8 +115,7 @@ func TestProfileLoginURLIsTransient(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	j.lock.Lock()
-	j.lock.Unlock()
+	j.waitIdle()
 	id := gs(job, "id")
 	if strings.Contains(string(jsonBytes(j.list())), u) {
 		t.Fatal("URL in job history")

@@ -1,5 +1,23 @@
 # Изменения
 
+## 1.58.0
+
+**Русский**
+
+- 1.56. Сессия и CSRF проверяются до чтения команд и повторно перед их выполнением. Выход из панели отменяет активные обращения к API управления. Добавлены проверки смены пароля, сохранения токена, нагрузки и восстановления после неудачной миграции. Диагностика различает туннельный и внешний IPv6, DNS и HTTPS.
+- 1.57. Вкладки «Моих роутеров» не перекрываются на узких экранах. Упрощены заголовки и подсказки, выровнены элементы управления. Клавиши со стрелками перемещают фокус без сброса черновика. При уходе из «Портов и сервисов» отменяются лишние запросы чтения.
+- 1.58. Исправлена остановка проверки резервного выхода при устаревшем статусе Tailscale. Добавлен отдельный [стенд Headscale](docs/audit-158.ru.md) для проверки Peer Relay, потери основного маршрутизатора и возврата после неудачной смены выхода.
+
+Все три этапа входят в одно обновление панели. Клиент Tailscale, настройки маршрутов и права доступа сохраняются. Резервирование и ретрансляция не включаются при установке.
+
+**English**
+
+- 1.56. Check the session and CSRF before reading a command and again before dispatch. Cancel pending controller requests on logout. Added password, token, HTTP load and upgrade rollback tests. IPv6 checks now distinguish the tunnel, public connectivity, DNS and HTTPS.
+- 1.57. Fixed overlapping fleet tabs on narrow screens. Simplified headings, adjusted mobile controls and improved keyboard navigation. Cancel obsolete reads when leaving Ports and services.
+- 1.58. Handle an outdated offline summary for a verified Exit Node. Added an [isolated Headscale lab](docs/audit-158.md) covering Peer Relay, subnet failover and automatic exit selection with rollback.
+
+This panel update preserves the Tailscale client, routes and permissions. It does not enable any new networking modes.
+
 ## 1.55.0
 
 **Русский**

@@ -1888,8 +1888,7 @@ loginLanguage.form.addEventListener('reset', () => { loginEdited = false; });
 function switchLanguage(lang) {
     if (lang === panelLanguage || !Object.hasOwn(panelLanguages, lang)) return false;
     const dirty = loginEdited || (typeof hasDrafts === 'function' && hasDrafts());
-    if (typeof dropTransfer !== 'undefined' && dropTransfer &&
-        !window.confirm(uiText('Смена языка прервёт передачу файла. Продолжить?'))) return false;
+    // The transfer queue owns the beforeunload prompt, including paused uploads.
     if (dirty && !window.confirm(uiText('Сменить язык и сбросить несохранённые изменения на экране?'))) return false;
     const url = new URL(location.href);
     try {

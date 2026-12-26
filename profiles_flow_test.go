@@ -107,8 +107,7 @@ func profileFlowApply(t *testing.T, s *Service, preview M, want string) M {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.jobs.lock.Lock()
-	s.jobs.lock.Unlock()
+	s.jobs.waitIdle()
 	final, err := s.jobs.get(gs(job, "id"))
 	if err != nil || gs(final, "state") != want {
 		t.Fatalf("job state = %q, want %q (%v)", gs(final, "state"), want, err)

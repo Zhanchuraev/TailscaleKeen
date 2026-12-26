@@ -30,6 +30,52 @@ func monitorRouteFixture(v4, v6 string) monitorRouteReader {
 	}
 }
 
+func TestMonitorIPv6Default(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"", "absent"},
+		{"fe80::/64 dev br0 proto kernel\n", "absent"},
+		{"unreachable default dev lo metric 4294967295\nblackhole ::/0\nprohibit default dev lo", "absent"},
+		{"default dev opkgtun0\ndefault dev zt123ab456\ndefault dev tailscale0", "absent"},
+		{"default dev eth0 linkdown\ndefault dev eth1 dead", "absent"},
+		{"default from 2001:db8::/64 dev eth0", "absent"},
+		{"default via fe80::1 dev eth0 proto ra metric 10", "present"},
+		{"unicast ::/0 dev ppp0 metric 1", "present"},
+		{"default dev opkgtun0\ndefault dev eth0", "present"},
+		{"default dev", "unknown"},
+		{"default via fe80::1", "unknown"},
+		{"default nexthop dev eth0 nexthop dev eth1", "unknown"},
+		{"command not supported", "unknown"},
+	} {
+		if got := monitorDefault6(tc.text, "opkgtun0"); got != tc.want {
+			t.Errorf("%q gave %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestMonitorIPv6TableRead(t *testing.T) {
+	r := routerAt(&Service{tun: "opkgtun0"}, t.TempDir())
+	for _, tc := range []struct {
+		ok, truncated bool
+		want          string
+	}{{true, false, "present"}, {true, true, "unknown"}, {false, false, "unknown"}} {
+		reads := 0
+		got := r.collectMonitorRoutes(M{"prefs": M{}, "peers": []M{}}, func(family, table string) (string, bool, bool) {
+			reads++
+			if table != "main" {
+				t.Errorf("unexpected table %s", table)
+			}
+			if family == "-6" {
+				return "default via fe80::1 dev private6", tc.ok, tc.truncated
+			}
+			return "", true, false
+		})
+		raw, err := json.Marshal(got)
+		if reads != 2 || got["default6"] != tc.want || err != nil || strings.Contains(string(raw), "private6") || strings.Contains(string(raw), "fe80::1") {
+			t.Errorf("reads=%d got %s (%v)", reads, raw, err)
+		}
+	}
+}
+
 func TestMonitorRoutesMap(t *testing.T) {
 	r := routerAt(&Service{tun: "opkgtun0"}, t.TempDir())
 	snap := M{"online": true, "prefs": M{"AdvertiseRoutes": []any{"192.168.10.0/24", "::/0"}}, "peers": []M{

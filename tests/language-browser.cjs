@@ -883,3 +883,69 @@ test('editors reduce dashboard reads while live pages, hidden tabs and resume ke
     await resumed;
     assert.equal(reads.length,6);
 });
+
+test('router, service, file and monitoring navigation fits the screen and supports keyboard review', async t => {
+    const page = await fixture(t, true);
+    page.setDefaultTimeout(5000);
+    for (const language of ['ru', 'en']) {
+        await page.goto(origin + '/?lang=' + language + '#fleet');
+        for (const name of ['fleet', 'files', 'monitor', 'serve']) {
+            await page.evaluate(key => { location.hash = key; }, name);
+            const tabs = page.locator('#main.page-' + name + ' :is(.mon-tabs,.serve-tabs)').first();
+            await tabs.waitFor();
+            await page.evaluate(() => document.fonts.ready);
+            for (const width of [320, 390, 600, 768, 1024]) {
+                await page.setViewportSize({width, height: 800});
+                const issues = await tabs.evaluate(el => {
+                    const failures = [];
+                    if (document.documentElement.scrollWidth > innerWidth + 1) failures.push('page overflow');
+                    for (const b of el.querySelectorAll('button')) {
+                        const rect = b.getBoundingClientRect();
+                        if (rect.left < -1 || rect.right > innerWidth + 1 ||
+                            b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1 ||
+                            (innerWidth <= 600 && rect.height < 44)) failures.push(b.textContent);
+                    }
+                    return failures;
+                });
+                assert.deepEqual(issues, [], [name, language, width].join(' '));
+                if (width <= 600 && name === 'files') {
+                    const controls = page.locator('#drop-pick, #drop-send select, #drop-send button[type=submit]');
+                    assert.equal(await controls.count(), 3);
+                    assert.ok(await controls.evaluateAll(elements => elements.every(el => {
+                        const rect = el.getBoundingClientRect();
+                        return rect.height >= 44 && rect.left >= 0 && rect.right <= innerWidth;
+                    })), 'File controls at ' + width);
+                }
+            }
+            const active = await tabs.locator('[aria-pressed=true]').textContent();
+            const buttons = tabs.getByRole('button');
+            await buttons.first().press('ArrowLeft');
+            assert.ok(await buttons.last().evaluate(b => b.matches(':focus-visible')));
+            await buttons.last().press('Home');
+            assert.ok(await buttons.first().evaluate(b => b.matches(':focus-visible')));
+            assert.equal(await tabs.locator('[aria-pressed=true]').textContent(), active);
+        }
+    }
+});
+
+test('changing service tabs and pages cancels obsolete reads', async t => {
+    const page = await fixture(t, true);
+    page.setDefaultTimeout(5000);
+    await page.addInitScript(() => {
+        const fetch = window.fetch;
+        window.pendingReads = [];
+        window.fetch = (url, opts) => {
+            if (url !== '/api/serve' && url !== '/api/lan-services') return fetch(url, opts);
+            window.pendingReads.push(opts.signal);
+            return new Promise((resolve, reject) => {
+                opts.signal.addEventListener('abort', () => reject(opts.signal.reason), {once:true});
+            });
+        };
+    });
+    await page.goto(origin + '/#serve');
+    await page.locator('[data-serve-tab=lan]').click();
+    assert.deepEqual(await page.evaluate(() => pendingReads.map(s => s.aborted)), [true, false]);
+    await page.evaluate(() => { location.hash = 'files'; });
+    await page.locator('#main.page-files').waitFor();
+    assert.deepEqual(await page.evaluate(() => pendingReads.map(s => s.aborted)), [true, true]);
+});

@@ -145,7 +145,7 @@ func (t *Tailscale) snapshot(fresh bool) (M, error) {
 		"updated_at":      time.Now().Unix(),
 	}
 	if status := gm(s, "ExitNodeStatus"); status != nil {
-		r["exit_status"] = pick(status, []string{"ID", "Online"})
+		r["exit_status"] = pick(status, []string{"ID", "Online", "TailscaleIPs"})
 	}
 	r["monitor_epoch"] = monitorEpoch(r)
 	t.cache = r

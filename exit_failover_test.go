@@ -225,6 +225,36 @@ func TestExitDisableWithoutClientAndAPIProtection(t *testing.T) {
 	}
 }
 
+func TestExitStaleOfflineSummary(t *testing.T) {
+	s, _ := exitFixture(t, true)
+	snap, err := s.ts.snapshot(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := gm(snap, "exit_status")
+	st["Online"] = false
+	for _, v := range []string{"", "100.64.0.10/24", "100.64.0.20/32"} {
+		st["TailscaleIPs"] = []string{v}
+		if exitReady(snap) {
+			t.Fatal("unconfirmed identity", v)
+		}
+	}
+	st["TailscaleIPs"] = []string{"100.64.0.10/32"}
+	if !exitReady(snap) {
+		t.Fatal("valid selection with stale summary")
+	}
+	st["ID"] = "b"
+	if exitReady(snap) {
+		t.Fatal("different identity")
+	}
+	st["ID"] = "a"
+	st["Online"] = true
+	exitPeer(snap, "a")["Online"] = false
+	if exitReady(snap) {
+		t.Fatal("online summary cannot revive peer")
+	}
+}
+
 func TestExitOfflineAndUnavailableBackup(t *testing.T) {
 	for _, ready := range []bool{false, true} {
 		s, dir := exitFixture(t, true)

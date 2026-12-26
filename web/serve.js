@@ -3,11 +3,16 @@
 // The daemon owns the configuration. The UI holds only this page's draft and
 // the revision it was based on. Review and apply go through normal panel jobs.
 let serveTab='router';
+let serveRead;
+function cancelServeRead(){
+ serveRead?.abort();
+ serveRead=null;
+}
 const serveText=(ru,en)=>panelLanguage==='en'?en:ru;
 const serveProtocols={http:'HTTP',https:'HTTPS',tcp:'TCP','tls-terminated-tcp':'TLS → TCP'};
 function serveView(){
  const t=serveText;
- return intro(uiText("Порты и сервисы"),t('Откройте доступ к приложениям и файлам в сети Tailscale. Публичные ссылки создаются отдельно на вкладке Funnel.','Share applications and files over Tailscale. Public links are managed separately on the Funnel tab.'))+
+ return intro(uiText("Порты и сервисы"),t('Для доступа из интернета используйте вкладку Funnel.','For public internet access, use the Funnel tab.'))+
  `<div class="serve-tabs" role="group" aria-label="${uiText('Порты и сервисы')}">
  <button data-serve-tab="router">${t('Роутер','Router')}</button><button data-serve-tab="services">${t('Сервисы','Services')}</button>
  <button data-serve-tab="lan">${t('Устройства LAN','LAN devices')}</button>
@@ -350,13 +355,17 @@ async function bindServe(){
   }else root.innerHTML=serveTab==='lan'?lanServiceList(state):serveList(state);
  }
  async function load(){
+  if(!root.isConnected)return;
+  cancelServeRead();
+  const controller=serveRead=new AbortController();
   const id=++request,lan=serveTab==='lan';
   state=null;
   select();
   root.textContent=lan?t('Чтение устройств LAN…','Reading LAN devices…'):t('Загрузка…','Loading…');
   try{
-   const next=await api(modules[serveTab]?'/api/service-'+serveTab:lan?'/api/lan-services':'/api/serve');
-   if(!root.isConnected||id!==request)return;
+   const next=await api(modules[serveTab]?'/api/service-'+serveTab:lan?'/api/lan-services':'/api/serve',
+    undefined,AbortSignal.any([controller.signal,AbortSignal.timeout(45000)]));
+   if(controller.signal.aborted||!root.isConnected||id!==request)return;
    if(lan){
     next.clients=(next.clients||[]).filter(c=>c.mac&&c.ip);
     next.peers=(next.peers||[]).filter(p=>p.id);
@@ -366,7 +375,9 @@ async function bindServe(){
    state=next;
    select();
   }catch(e){
-   if(root.isConnected&&id===request)root.innerHTML=`<p class="error" role="alert">${E(e.message)}</p><button data-serve="reload">${t('Повторить','Try again')}</button>`;
+   if(!controller.signal.aborted&&root.isConnected&&id===request)root.innerHTML=`<p class="error" role="alert">${E(e.message)}</p><button data-serve="reload">${t('Повторить','Try again')}</button>`;
+  }finally{
+   if(serveRead===controller)serveRead=null;
   }
  }
  tabs.forEach(b=>b.onclick=()=>{

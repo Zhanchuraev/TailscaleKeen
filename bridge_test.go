@@ -55,8 +55,7 @@ func TestNativePlanPrivacyAndJobLifetime(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(filepath.Dir(cli), "finish"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	app.svc.jobs.lock.Lock()
-	app.svc.jobs.lock.Unlock()
+	app.svc.jobs.waitIdle()
 	final := readJSON(filepath.Join(app.svc.jobs.dir, gs(job, "id")+".json"))
 	if gs(final, "state") != "done" {
 		t.Fatal(final)

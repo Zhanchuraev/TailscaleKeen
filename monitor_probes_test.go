@@ -14,6 +14,107 @@ import (
 	"time"
 )
 
+func TestMonitorIPv6Tunnel(t *testing.T) {
+	for _, tc := range []struct {
+		addrs any
+		want  string
+	}{
+		{nil, "unknown"},
+		{[]any{}, "unknown"},
+		{[]any{"100.64.0.1", false}, "unknown"},
+		{[]string{"100.64.0.1", "bad"}, "unknown"},
+		{[]string{"fd7a::a", "bad"}, "unknown"},
+		{[]string{"::"}, "unknown"},
+		{[]string{"fe80::a"}, "unknown"},
+		{[]string{"fd7a::a%tun0"}, "unknown"},
+		{[]string{"::ffff:100.64.0.1"}, "unknown"},
+		{[]string{"100.64.0.1"}, "absent"},
+		{[]any{"100.64.0.1", "fd7a:115c:a1e0::1"}, "ok"},
+		{[]string{"fd7a:115c:a1e0::1"}, "ok"},
+	} {
+		if got := monitorTunnel6(M{"self": M{"TailscaleIPs": tc.addrs}}); got != tc.want {
+			t.Errorf("%v gave %q, want %q", tc.addrs, got, tc.want)
+		}
+	}
+}
+
+func TestMonitorIPv6DNSIncomplete(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		has4                bool
+		addr6               string
+		err6                error
+		dns6, dns, control6 string
+	}{
+		{"A only", true, "", &net.DNSError{IsNotFound: true}, "absent", "ok", "na"},
+		{"A and timeout", true, "", context.DeadlineExceeded, "unknown", "ok", "unknown"},
+		{"A and wrong family", true, "192.0.2.1", nil, "unknown", "ok", "unknown"},
+		{"no A and timeout", false, "", context.DeadlineExceeded, "unknown", "unknown", "unknown"},
+		{"no A and no AAAA", false, "", nil, "absent", "warn", "na"},
+		{"IPv6 only", false, "2001:db8::1", nil, "ok", "ok", "ok"},
+		{"dual stack", true, "2001:db8::1", nil, "ok", "ok", "ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := func(_ context.Context, family, host string) ([]netip.Addr, error) {
+				if family == "ip4" {
+					if tc.has4 {
+						return []netip.Addr{netip.MustParseAddr("192.0.2.10")}, nil
+					}
+					return nil, &net.DNSError{IsNotFound: true}
+				}
+				if tc.addr6 == "" {
+					return nil, tc.err6
+				}
+				return []netip.Addr{netip.MustParseAddr(tc.addr6)}, nil
+			}
+			health := func(_ context.Context, target string, ip netip.Addr) (string, bool) {
+				if ip.String() == "192.0.2.1" {
+					t.Error("probed an answer of the wrong family")
+				}
+				return "ok", true
+			}
+			got := probeControl(t.Context(), "https://control.example.test", lookup, health)
+			if got["dns6"] != tc.dns6 || got["dns"] != tc.dns || got["control6"] != tc.control6 || (got["dns4"] == "ok") != tc.has4 {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestMonitorIPv6Netcheck(t *testing.T) {
+	for _, tc := range []struct {
+		report, want, derp string
+	}{
+		{`{"RegionLatency":{"1":5000000},"IPv6":true,"GlobalV6":"[2001:db8::1]:234"}`, "ok", "ok"},
+		{`{"RegionLatency":{"1":5000000},"IPv6":false}`, "unconfirmed", "ok"},
+		{`{"RegionLatency":{"1":5000000},"IPv6":"false"}`, "unknown", "ok"},
+		{`{"RegionLatency":{"1":5000000},"IPv6":null}`, "unknown", "ok"},
+		{`{"RegionLatency":{"1":5000000}}`, "unknown", "ok"},
+		{`{"RegionLatency":{"2":5000000},"IPv6":true}`, "unknown", "unknown"},
+		{`{"IPv6":true}`, "ok", "unknown"},
+		{`{"IPv6":true,`, "unknown", "unknown"},
+	} {
+		got := M{"netcheck6": "unknown", "derp": "unknown"}
+		probeTailnet(t.Context(), got, M{}, "fixture", func(_ context.Context, _ time.Duration, _ string, args ...string) []byte {
+			switch strings.Join(args, " ") {
+			case "debug derp-map":
+				return []byte(`{"Regions":{"1":{"RegionID":1}}}`)
+			case "netcheck --format=json":
+				return []byte(tc.report)
+			case "dns status --json":
+				return nil
+			default:
+				t.Errorf("unexpected command %v", args)
+				return nil
+			}
+		})
+		data, err := json.Marshal(got)
+		if err != nil || bytes.Contains(data, []byte("2001:db8")) || got["netcheck6"] != tc.want || got["derp"] != tc.derp {
+			t.Errorf("%s gave %s (%v)", tc.report, data, err)
+		}
+	}
+}
+
 func TestMonitorProbeControlFamilies(t *testing.T) {
 	lookup := func(ctx context.Context, network, host string) ([]netip.Addr, error) {
 		if _, ok := ctx.Deadline(); !ok || host != "control.example.test" {
@@ -88,7 +189,7 @@ type probeTestRoundTrip func(*http.Request) (*http.Response, error)
 func (f probeTestRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestMonitorProbeFamilyUnavailable(t *testing.T) {
-	for _, e := range []error{syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.EADDRNOTAVAIL, syscall.ECONNREFUSED} {
+	for _, e := range []error{syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.EADDRNOTAVAIL, syscall.EAFNOSUPPORT, syscall.ECONNREFUSED} {
 		state, https := probeHealthHTTP(t.Context(), "https://control.example/health", probeTestRoundTrip(func(*http.Request) (*http.Response, error) {
 			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: e}
 		}))

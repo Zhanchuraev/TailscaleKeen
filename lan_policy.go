@@ -297,7 +297,7 @@ func (n *networkRuntime) hosts(raw any) ([]M, error) {
 		return nil, e
 	}
 	names := map[string]string{}
-	for _, sec := range regexp.MustCompile("(?m)^\\s*host:\\s*$").Split(hotspot, -1) {
+	for _, sec := range regexp.MustCompile(`(?m)^\s*host:\s*$`).Split(hotspot, -1) {
 		names[strings.ToLower(lanField(sec, "mac"))] = lanLabel(lanField(sec, "name"))
 	}
 	out := []M{}

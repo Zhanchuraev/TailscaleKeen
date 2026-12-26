@@ -161,11 +161,17 @@
  .page-monitor .page-intro>.actions button {padding:6px 10px}
  .mon-check strong {font-size:13px}
 }
+@media(max-width:650px) {
+ .mon-tabs {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 4px;align-items:stretch}
+ .mon-tabs button {min-width:0;height:auto;white-space:normal;overflow-wrap:anywhere}
+ .page-monitor .page-intro>.actions {width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .page-monitor .page-intro>.actions button {padding-inline:4px;white-space:normal;min-width:0;height:auto}
+}
+@media(max-width:360px) {
+ .mon-tabs {grid-template-columns:minmax(0,.84fr) minmax(0,1fr) minmax(0,1.16fr)}
+}
 @media(max-width:410px) {
- .mon-tabs {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 4px}
- .mon-tabs button {white-space:normal}
  .mon-history-plot .traffic-ticks span:nth-child(2) {display:none}
- .page-monitor .page-intro>.actions button {flex:1 0 100%}
  .mon-row {grid-template-columns:1fr;gap:2px}
  .mon-row>div:last-child {color:var(--muted)}
 }
@@ -189,7 +195,6 @@
  .rec-state {text-align:left}
  .rec-pane .actions {flex-wrap:wrap}
 }
-@media(max-width:430px){.mon-tabs button[data-mon=recovery]{grid-column:1/-1}}
 
 .mon-controls [hidden] {display:none!important}
 #mon-peer-picker {width:min(360px,100%);min-width:0;border:1px solid var(--line);border-radius:4px}

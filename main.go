@@ -146,8 +146,7 @@ func main() {
 	svc.flushMonitorArchive()
 	close(stop)
 	app.ports.close()
-	svc.jobs.lock.Lock()
-	svc.jobs.lock.Unlock()
+	svc.jobs.waitIdle()
 	<-finished
 	<-exitDone
 	<-publicDone

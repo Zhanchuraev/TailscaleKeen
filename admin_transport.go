@@ -159,15 +159,32 @@ type adminLoginRequest struct {
 	SavedToken string `json:"savedToken"`
 }
 
+// Do not hold the session lock while waiting for DNS or the controller.
+// Bound each operation by both the request deadline and the session lifetime.
+func (s *Session) adminContext(parent context.Context) (context.Context, context.CancelFunc) {
+	end := time.Now().Add(25 * time.Second)
+	if s.expires.Before(end) {
+		end = s.expires
+	}
+	ctx, cancel := context.WithDeadline(parent, end)
+	stop := context.AfterFunc(s.lifetime, cancel)
+	if s.lifetime.Err() != nil {
+		cancel()
+	}
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
 func (a *App) adminCall(r *http.Request, data M, session *Session) (any, error) {
 	if !adminAllowedRequest(r) {
 		return nil, E("Откройте панель по локальному IP-адресу роутера или по HTTPS.", 403)
 	}
-	if r.ContentLength > 512<<10 {
-		return nil, E("Недопустимый размер запроса", 413)
-	}
 	var q adminLoginRequest
-	dec := json.NewDecoder(bytes.NewReader(jsonBytes(data)))
+	raw := jsonBytes(data)
+	defer clear(raw)
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&q) != nil || q.Action == "" {
 		return nil, E(errAdminRequest.Error())
@@ -178,15 +195,23 @@ func (a *App) adminCall(r *http.Request, data M, session *Session) (any, error) 
 	}
 	q.Server = origin
 	q.policyCtx = adminPolicyContext{state: a.state, runtime: &a.policyEditor, session: session.csrf}
+	q.sessionValid = func() bool {
+		_, current := a.current(r)
+		return current == session
+	}
 	select {
 	case a.adminSem <- struct{}{}:
 		defer func() { <-a.adminSem }()
 	default:
 		return nil, E("Дождитесь окончания предыдущего запроса к API.", 429)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := session.adminContext(r.Context())
 	defer cancel()
-	return q.execute(ctx, a.state, r.Header.Get("Origin"), session.rev, adminClient)
+	result, err := q.execute(ctx, a.state, r.Header.Get("Origin"), session.rev, adminClient)
+	if !q.sessionValid() {
+		return nil, E("Войдите в панель", 401)
+	}
+	return result, err
 }
 
 func (q adminLoginRequest) execute(ctx context.Context, state, origin, revision string,
@@ -205,7 +230,7 @@ func (q adminLoginRequest) execute(ctx context.Context, state, origin, revision 
 			return nil, E("Сохранённый токен недоступен. Введите API-токен заново.")
 		}
 	}
-	if (q.Provider == "headscale" && strings.HasPrefix(q.Token, "tskey-")) ||
+	if !validAdminToken(q.Token) || (q.Provider == "headscale" && strings.HasPrefix(q.Token, "tskey-")) ||
 		(q.Provider == "tailscale" && strings.HasPrefix(q.Token, "hskey-")) ||
 		strings.HasPrefix(q.Token, "tskey-auth-") || strings.HasPrefix(q.Token, "tskey-client-") ||
 		strings.HasPrefix(q.Token, "hskey-auth-") || strings.HasPrefix(q.Token, "hskey-authreq-") {
@@ -221,6 +246,9 @@ func (q adminLoginRequest) execute(ctx context.Context, state, origin, revision 
 		return nil, E(err.Error(), 400)
 	}
 	if overview, ok := result.(adminOverview); ok && q.Remember {
+		if ctx.Err() != nil || (q.sessionValid != nil && !q.sessionValid()) {
+			return nil, E("Войдите в панель", 401)
+		}
 		saved, err := sealAdminToken(state, scope, q.Token)
 		return struct {
 			adminOverview

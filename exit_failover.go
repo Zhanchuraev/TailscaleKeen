@@ -72,8 +72,21 @@ func exitReady(snap M) bool {
 	id := exitSelected(snap)
 	peer := exitPeer(snap, id)
 	status := gm(snap, "exit_status")
-	if status != nil && (idOf(status) != id || status["Online"] != peer["Online"]) {
-		return false
+	if status != nil {
+		online, known := status["Online"].(bool)
+		if !known || idOf(status) != id {
+			return false
+		}
+		// In 1.106.6 a Headscale map delta can update Peer.Online before
+		// ExitNodeStatus.Online. Accept the stale offline bit only for the
+		// same selected peer and its unambiguous host address. Internet
+		// probes and trial confirmation are still required.
+		if online != gb(peer, "Online") {
+			ip := exitAddress(peer, snap)
+			if online || ip == "" || !contains(strList(status["TailscaleIPs"]), ip+"/32") {
+				return false
+			}
+		}
 	}
 	_, onlineKnown := peer["Online"].(bool)
 	_, lanKnown := p["ExitNodeAllowLANAccess"].(bool)

@@ -149,7 +149,7 @@ const publicationPanel=(()=>{
    return ip[1]+'/'+bits;
   }
   if(!/^[\p{L}\p{M}\p{N}.-]+$/u.test(s))return null;
-  if(/[^\x00-\x7f]/.test(s))try{s=new URL('https://'+s).hostname}catch{return null}
+  if(/\P{ASCII}/u.test(s))try{s=new URL('https://'+s).hostname}catch{return null}
   const parsed=parse(s,1);
   return parsed?.length===1&&!parsed[0].includes('/')?parsed[0]:null;
  }

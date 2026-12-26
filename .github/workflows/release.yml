@@ -37,6 +37,17 @@ jobs:
           NODE_PATH="$deps/node_modules" node --test --test-concurrency=1 tests/serve-browser.cjs tests/service-backups-browser.cjs tests/service-catalog-browser.cjs tests/service-domains-browser.cjs tests/service-shares-browser.cjs tests/taildrive-browser.cjs tests/fleet-browser.cjs tests/file-queue-browser.cjs tests/service-funnel-browser.cjs tests/client-extra-browser.cjs tests/monitor-browser.cjs tests/peer-relay-browser.cjs tests/path-diagnostics-browser.cjs tests/subnet-ha-browser.cjs tests/profiles-browser.cjs tests/routing-browser.cjs tests/lan-limits-browser.cjs tests/wake-browser.cjs tests/login-help-browser.cjs tests/settings-search-browser.cjs tests/router-menu-browser.cjs tests/device-egress-browser.cjs tests/site-routes-browser.cjs tests/public-routes-browser.cjs tests/manual-routes-browser.cjs tests/route-groups-browser.cjs tests/policy-hook-browser.cjs tests/admin-browser.cjs tests/troubleshoot-browser.cjs tests/thermal-browser.cjs tests/public-links-browser.cjs tests/usb-manager-browser.cjs tests/fleet-batch-browser.cjs tests/fleet-files-browser.cjs tests/fleet-services-browser.cjs tests/fleet-speed-browser.cjs tests/performance-browser.cjs
       - run: sh -n install.sh && sh -n scripts/S98tailscale-panel
       - run: go run -mod=vendor ./scripts/buildrelease
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+        with:
+          go-version-file: scripts/go-version
+          cache: false
+      - name: Check concurrent sessions, HTTP load, rollback and network state
+        run: go test -mod=vendor -race -run '^Test(AdminSession|Audit|MonitorIPv6|PeerRelay|SubnetHA|ExitStale|ExitSmart)' .
   verify-arm64:
     runs-on: ubuntu-24.04-arm
     steps:
@@ -65,7 +76,7 @@ jobs:
         run: sh tests/legacy-upgrade.sh
   publish:
     if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/ci-retry-v')))
-    needs: [verify, verify-arm64]
+    needs: [verify, verify-arm64, race]
     runs-on: ubuntu-latest
     permissions:
       contents: write

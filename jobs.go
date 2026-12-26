@@ -30,6 +30,13 @@ func NewJobs(state string) *Jobs {
 	return &Jobs{state: state, dir: dir}
 }
 
+// waitIdle waits for a running job to persist its final state before shutdown
+// or inspection. It is a barrier, not a way to prevent new jobs.
+func (j *Jobs) waitIdle() {
+	j.lock.Lock()
+	defer j.lock.Unlock()
+}
+
 func (j *Jobs) files() []string {
 	list, _ := filepath.Glob(filepath.Join(j.dir, "*.json"))
 	return list

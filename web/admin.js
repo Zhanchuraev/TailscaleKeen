@@ -84,7 +84,8 @@ const networkAdmin=(()=>{
  // validate a policy. Unsupported syntax stays editable in the source view.
  function policyTree(source){
   if(!source.trim())source='{}';
-  const token=/\s+|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\u0000-\u001f]|\\.)*"|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\],:]/y;
+  // eslint-disable-next-line no-control-regex -- JSON strings reject unescaped U+0000 through U+001F.
+  const token=/\s+|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\u0000-\u001f]|\\.)*"|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}[\],:]/y;
   const fail=()=>{throw Error(t('Проверьте синтаксис в редакторе HuJSON.','Check syntax in the HuJSON editor.'))};
   let at=0,comments=0;
   function peek(){
@@ -404,7 +405,7 @@ const networkAdmin=(()=>{
    </div>
    <p role="status" id="admin-status"></p>
    ${state.warning?`<p class="note warn">${E(panelMessage(state.warning))}</p>`:''}
-   <div class="serve-tabs admin-tabs">
+   <div class="serve-tabs admin-tabs" role="group" aria-label="${t('Управление сетью','Network administration')}">
     <button id="admin-devices" type="button" aria-pressed="${section==='devices'}">${devicesLabel} <span class="pill">${state.devices.length}</span></button>
     <button id="admin-users" type="button" aria-pressed="${section==='users'}">${usersLabel} <span class="pill">${state.users.length}</span></button>
     ${hs?`<button id="admin-policy" type="button" aria-pressed="${section==='policy'}">${t('Правила доступа','Access rules')}</button>`:''}

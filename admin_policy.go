@@ -146,7 +146,7 @@ func (a *adminAPI) requestPolicy(text, rev string, check bool) (doc adminPolicyD
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("If-Match", `"`+rev+`"`)
 	}
-	resp, e := a.client.Do(req)
+	resp, e := a.do(req)
 	if e != nil {
 		return doc, nil, invalid
 	}
@@ -241,6 +241,7 @@ func (b adminPolicyStore) read() (hist adminPolicyHistory, err error) {
 		return hist, errPolicyBackup
 	}
 	buf, e := box.Open(nil, nil, cipherText, []byte(b.scope))
+	defer clear(buf)
 	if e != nil || json.Unmarshal(buf, &hist) != nil {
 		return adminPolicyHistory{}, errPolicyBackup
 	}
@@ -269,6 +270,7 @@ func (b adminPolicyStore) save(hist adminPolicyHistory) error {
 		return errPolicyBackup
 	}
 	raw := jsonBytes(hist)
+	defer clear(raw)
 	if writeJSON(b.path(), box.Seal(nil, nil, raw, []byte(b.scope))) != nil {
 		return errPolicyBackup
 	}

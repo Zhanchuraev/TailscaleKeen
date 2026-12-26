@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,7 +14,6 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,10 +84,12 @@ var staticFiles = map[string]string{
 }
 
 type Session struct {
-	user    string
-	csrf    string
-	rev     string
-	expires time.Time
+	user     string
+	csrf     string
+	rev      string
+	expires  time.Time
+	lifetime context.Context
+	revoke   context.CancelFunc
 }
 
 type App struct {
@@ -157,32 +159,53 @@ func indexAsset(file, ctype string, buf []byte) (*asset, error) {
 
 // ---- сессии ----
 
-func (a *App) session(token string) *Session {
+// Called with a.mu held. Retiring a session also stops its remote admin calls.
+func (a *App) retireSession(token string) {
+	if rec := a.sessions[token]; rec != nil && rec.revoke != nil {
+		rec.revoke()
+	}
+	delete(a.sessions, token)
+}
+
+// Cheap preflight only. Check the on-disk account revision before dispatch.
+func (a *App) liveSession(token string) *Session {
 	if token == "" {
 		return nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	rec := a.sessions[token]
-	if rec != nil && rec.expires.After(time.Now()) {
-		if rec.user == "" {
-			return rec
-		}
-		if rev := a.acc.revision(); rev != "" && rec.rev == rev {
-			return rec
-		}
+	if rec != nil && !rec.expires.After(time.Now()) {
+		a.retireSession(token)
+		return nil
 	}
-	delete(a.sessions, token)
+	return rec
+}
+
+func (a *App) session(token string) *Session {
+	rec := a.liveSession(token)
+	if rec == nil || rec.user == "" {
+		return rec
+	}
+	// Reading from USB may block. Do not hold the session lock over I/O.
+	if rev := a.acc.revision(); rev != "" && rec.rev == rev {
+		return a.liveSession(token)
+	}
+	a.dropSession(token)
 	return nil
 }
 
 func (a *App) createSession(user string) (string, *Session) {
+	rev := ""
+	if user != "" {
+		rev = a.acc.revision()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
 	for k, v := range a.sessions {
 		if !v.expires.After(now) {
-			delete(a.sessions, k)
+			a.retireSession(k)
 		}
 	}
 	// Публичные сессии никогда не вытесняют вошедшего администратора.
@@ -199,11 +222,14 @@ func (a *App) createSession(user string) (string, *Session) {
 	sort.Slice(peers, func(i, j int) bool { return a.sessions[peers[i]].expires.Before(a.sessions[peers[j]].expires) })
 	if n := len(peers) - limit + 1; n > 0 {
 		for _, k := range peers[:n] {
-			delete(a.sessions, k)
+			a.retireSession(k)
 		}
 	}
 	token := b64Token()
-	rec := &Session{user: user, csrf: b64Token(), rev: a.acc.revision(), expires: now.Add(8 * time.Hour)}
+	rec := &Session{user: user, csrf: b64Token(), rev: rev, expires: now.Add(8 * time.Hour)}
+	if user != "" {
+		rec.lifetime, rec.revoke = context.WithCancel(context.Background())
+	}
 	a.sessions[token] = rec
 	return token, rec
 }
@@ -218,13 +244,15 @@ func b64Token() string {
 
 func (a *App) clearSessions() {
 	a.mu.Lock()
-	a.sessions = map[string]*Session{}
+	for token := range a.sessions {
+		a.retireSession(token)
+	}
 	a.mu.Unlock()
 }
 
 func (a *App) dropSession(token string) {
 	a.mu.Lock()
-	delete(a.sessions, token)
+	a.retireSession(token)
 	a.mu.Unlock()
 }
 
@@ -306,6 +334,10 @@ func (a *App) setupAccount(ip string, fields M) (string, *Session, error) {
 		var token string
 		var rec *Session
 		err := withOpLock(a.state, func() error {
+			// A panel update may have started while reading the request body.
+			if a.svc.updateActive() {
+				return E("Дождитесь обновления панели перед созданием учётной записи", 409)
+			}
 			if err := a.acc.setup(fields); err != nil {
 				return err
 			}
@@ -387,6 +419,9 @@ func (a *App) write(w http.ResponseWriter, r *http.Request, rp reply) {
 	}
 	securityHeaders(h)
 	if rp.cookie != "" {
+		if r.TLS != nil {
+			rp.cookie += "; Secure"
+		}
 		h.Set("Set-Cookie", rp.cookie)
 	}
 	if rp.download != "" {
@@ -429,14 +464,15 @@ func (a *App) current(r *http.Request) (string, *Session) {
 }
 
 func (a *App) csrf(r *http.Request, s *Session) error {
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		if err != nil || u.User != nil || u.Host != r.Host || (u.Scheme != "http" && u.Scheme != "https") {
+	if origins := r.Header.Values("Origin"); len(origins) > 0 {
+		// Also allow a same-host HTTPS frontend when TLS terminates at the router.
+		if len(origins) != 1 || r.Host == "" ||
+			(origins[0] != "https://"+r.Host && (r.TLS != nil || origins[0] != "http://"+r.Host)) {
 			return E("Запрос с другого сайта запрещён", 403)
 		}
 	}
 	tok := r.Header.Get("X-CSRF-Token")
-	if s == nil || tok == "" || !hmac.Equal([]byte(tok), []byte(s.csrf)) {
+	if s == nil || len(r.Header.Values("X-CSRF-Token")) != 1 || tok == "" || !hmac.Equal([]byte(tok), []byte(s.csrf)) {
 		return E("Проверка сессии не пройдена. Обновите страницу.", 403)
 	}
 	return nil
@@ -562,9 +598,10 @@ func (a *App) doGet(r *http.Request) reply {
 		return a.staticReply(r, name)
 	}
 	if path == "/api/session" {
-		token, s := a.current(r)
+		_, s := a.current(r)
 		cookie := ""
 		if s == nil {
+			var token string
 			token, s = a.createSession("")
 			cookie = cookieFor(token)
 		}
@@ -720,20 +757,27 @@ func (a *App) doGet(r *http.Request) reply {
 
 func (a *App) readBody(r *http.Request) (M, error) {
 	n := r.ContentLength
-	if n <= 0 || n > 1024*1024 {
+	limit := int64(1 << 20)
+	switch r.URL.Path {
+	case "/api/login", "/api/setup":
+		limit = 16 << 10
+	case "/api/admin":
+		limit = 512 << 10
+	}
+	if n <= 0 || n > limit {
 		return nil, E("Недопустимый размер запроса", 413)
 	}
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		return nil, E("Ожидается JSON", 415)
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, n))
-	if err != nil {
+	defer clear(raw)
+	if err != nil || int64(len(raw)) != n || !utf8.Valid(raw) {
 		return nil, E("Повреждённый JSON")
 	}
 	var m M
 	if err := json.Unmarshal(raw, &m); err != nil {
-		var any1 any
-		if json.Unmarshal(raw, &any1) == nil {
+		if json.Valid(raw) {
 			return nil, E("Ожидается объект JSON")
 		}
 		return nil, E("Повреждённый JSON")
@@ -750,19 +794,32 @@ func (a *App) doPost(r *http.Request) reply {
 		return errReply(E("Панель завершает работу. Дождитесь завершения текущей операции.", 503), generic)
 	}
 	path := r.URL.Path
+	if path == "/api/setup" && a.svc.updateActive() {
+		return errReply(E("Дождитесь обновления панели перед созданием учётной записи", 409), generic)
+	}
+	// Check the in-memory session and CSRF before allocating the JSON body.
+	// Login and first setup also require a CSRF-bearing guest session.
+	token := ""
+	if c, err := r.Cookie("ts_panel"); err == nil {
+		token = c.Value
+	}
+	session := a.liveSession(token)
+	guestEndpoint := path == "/api/login" || path == "/api/setup"
+	if !guestEndpoint && (session == nil || session.user == "") {
+		return errReply(E("Войдите в панель", 401), generic)
+	}
+	if err := a.csrf(r, session); err != nil {
+		return errReply(err, generic)
+	}
 	data, err := a.readBody(r)
 	if err != nil {
 		return errReply(err, generic)
 	}
-	if path == "/api/setup" && a.svc.updateActive() {
-		return errReply(E("Дождитесь обновления панели перед созданием учётной записи", 409), generic)
+	if a.session(token) != session {
+		return errReply(E("Войдите в панель", 401), generic)
 	}
-	if path == "/api/login" || path == "/api/setup" {
-		old, s := a.current(r)
-		if err := a.csrf(r, s); err != nil {
-			return errReply(err, generic)
-		}
-		var token string
+	if guestEndpoint {
+		old := token
 		var rec *Session
 		if path == "/api/setup" {
 			token, rec, err = a.setupAccount(clientIP(r), data)
@@ -778,10 +835,6 @@ func (a *App) doPost(r *http.Request) reply {
 		rp := jsonReply(200, M{"authenticated": true, "user": rec.user, "csrf": rec.csrf})
 		rp.cookie = cookieFor(token)
 		return rp
-	}
-	token, session, err := a.require(r, true)
-	if err != nil {
-		return errReply(err, generic)
 	}
 	svc := a.svc
 	if path != "/api/logout" && svc.updateActive() {

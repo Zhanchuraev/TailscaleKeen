@@ -245,6 +245,12 @@ test('orphaned LAN rules can still be disabled or removed after review',async t=
 });
 test('delayed LAN failures cannot overwrite the router editor and native presets stay local',async t=>{
  const {page}=await fixture(t);
+ // Model a response already past the transport's cancellation point. This
+ // race is distinct from the pending request abort in language-browser.cjs.
+ await page.evaluate(()=>{
+  const original=window.fetch;
+  window.fetch=(url,options)=>original(url,url==='/api/lan-services'?{...options,signal:undefined}:options);
+ });
  let release;
  const gate=new Promise(resolve=>{release=resolve;});
  await page.route('**/api/lan-services',async route=>{

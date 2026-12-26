@@ -33,7 +33,7 @@ function showConnection(label,good){
  }
 }
 let lastUpdateText='';
-function status(){
+function renderConnectionStatus(){
  for(const el of $$('#overview-thermal,[data-local-thermal]')){
   el.textContent=thermalReading(data.system?.thermal);
   if(el.closest('[data-thermal-inline]'))el.parentElement.hidden=!data.system?.thermal;
@@ -54,7 +54,7 @@ function status(){
 function thermalReading(value){
  if(!['SoC','CPU'].includes(value?.sensor)||!Number.isInteger(value.milli_c)||value.milli_c< -273150||value.milli_c>=2147483647)return panelLanguage==='en'?'No data':'Нет данных';
  const degrees=(value.milli_c/1000).toLocaleString(panelLocale,{minimumFractionDigits:1,maximumFractionDigits:1});
- return `${degrees} °C · ${value.sensor}`;
+ return `${degrees}\u00a0°C · ${value.sensor}`;
 }
 function localThermalLabel(){
  return `<span data-thermal-inline ${data.system?.thermal?'':'hidden'}> · <span data-local-thermal>${E(thermalReading(data.system?.thermal))}</span></span>`;
@@ -102,7 +102,7 @@ function sectionGuide(){
 }
 function intro(title,description,buttons='',titleAction=''){
  const heading=`<h1>${E(title)}</h1>`;
- return `<div class="page-intro"><div>${titleAction?`<div class="title-row">${heading}${titleAction}</div>`:heading}<p>${E(description)}</p></div>${buttons?`<div class="actions">${buttons}</div>`:''}</div>`}
+ return `<div class="page-intro"><div>${titleAction?`<div class="title-row">${heading}${titleAction}</div>`:heading}${description?`<p>${E(description)}</p>`:''}</div>${buttons?`<div class="actions">${buttons}</div>`:''}</div>`}
 function check(key,title,description,value){return `<label class="check-row"><span>${E(title)}<small>${E(description)}</small></span><input type="checkbox" name="${E(key)}" ${value?'checked':''}></label>`}
 function pairs(items){return '<dl class="definition">'+items.map(([k,v])=>`<dt>${E(k)}</dt><dd>${v}</dd>`).join('')+'</dl>'}
 function address(n){return (n?.TailscaleIPs||[]).find(x=>!x.includes(':'))||(n?.TailscaleIPs||[])[0]||'—'}
@@ -2266,7 +2266,7 @@ function systemFooter(){
  </footer>`;
 }
 const renderers={fleet:fleetPanel.render,admin:networkAdmin.view,profiles:networkProfiles.view,monitor:panelMonitor.view,serve:serveView,awg:awgView,overview,exit:exitView,peers:peersView,files:filesView,routes:routesView,publish:publicRoutes.publishView,routing:routeMap.view,'lan-access':lanAccessView,native:nativeView,diagnostics:()=>diagnosticsView()+clientToolsView(),logs:logsView,backups:backupsView,system:()=>systemView()+panelAccessView()+systemFooter()};
-async function render(){if(!data)return;if(page==='diagnostics')troublePanel.reset();if(page==='admin')networkAdmin.reset();if(page==='fleet')fleetPanel.reset();if(page==='files'&&typeof publicLinks!=='undefined')publicLinks.reset();if(page==='files'&&typeof usbManager!=='undefined')usbManager.reset();page=location.hash.slice(1)||'overview';if(!pages[page])page='overview';if(page!=='peers')wakePanel.reset();$('#page-title').textContent=pages[page];$$('#nav a').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);if(a.dataset.page===page){a.setAttribute('aria-current','page');revealNavLink(a)}else a.removeAttribute('aria-current')});$('#main').className='page-'+page;$('#main').innerHTML=renderers[page]();sectionGuide();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system')loadPanelSettings()}
+async function render(){if(!data)return;if(page==='serve')cancelServeRead();if(page==='diagnostics')troublePanel.reset();if(page==='admin')networkAdmin.reset();if(page==='fleet')fleetPanel.reset();if(page==='files'&&typeof publicLinks!=='undefined')publicLinks.reset();if(page==='files'&&typeof usbManager!=='undefined')usbManager.reset();page=location.hash.slice(1)||'overview';if(!pages[page])page='overview';if(page!=='peers')wakePanel.reset();$('#page-title').textContent=pages[page];$$('#nav a').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);if(a.dataset.page===page){a.setAttribute('aria-current','page');revealNavLink(a)}else a.removeAttribute('aria-current')});$('#main').className='page-'+page;$('#main').innerHTML=renderers[page]();sectionGuide();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system')loadPanelSettings()}
 async function refresh(manual=false,completedJob=null){
  if(profileJob||credentialsBusy||!session.authenticated)return;
  if(refreshBusy){
@@ -2289,7 +2289,7 @@ async function refresh(manual=false,completedJob=null){
   sampleTraffic(data,!repaint||manual||completedJob);
   const capacity=$('[data-lan-capacity]');
   if(capacity)capacity.hidden=!data.lan_access?.capacity_warning;
-  status();
+  renderConnectionStatus();
   if(completedJob?.updatedClient||(previous&&(previous.panel_version!==data.panel_version||previous.tailscale.version!==data.tailscale.version||previous.client_channel!==data.client_channel||previous.client_release!==data.client_release))){
    resetUpdateNotices();
    void loadUpdateNotices();
@@ -2764,6 +2764,7 @@ async function checkUpdate(){
  finally{button.disabled=false;}
 }
 function showLogin(guest=null){
+ if(page==='serve')cancelServeRead();
  networkAdmin.reset();
  // Login and first setup both need the fresh guest session. On logout
  // or a failed session load, discard the previous session immediately.
@@ -2799,7 +2800,7 @@ async function loadSession(){
    $('#login-screen').hidden=true;
    $('#app').hidden=false;
    data=await api('/api/dashboard');lastDashboard=performance.now();panelMonitor.observe(data);sampleTraffic(data);
-   status();void loadUpdateNotices();
+   renderConnectionStatus();void loadUpdateNotices();
    await render();
    const trial=new URLSearchParams(location.hash.slice(1)).get('port-confirm');
    if(trial)await showPortTrial(trial);
@@ -3024,6 +3025,20 @@ function mobileMenu(open){
 narrowNav.addEventListener('change',()=>mobileMenu(false));
 menuButton.onclick=()=>mobileMenu(!sidebar.classList.contains('open'));
 $('#menu-scrim').onclick=()=>mobileMenu(false);
+// These are toggle buttons. Arrow navigation must not apply a change,
+// open a dialog or discard an unsaved draft. Enter and Space activate.
+$('#main').addEventListener('keydown',event=>{
+ if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
+ const button=event.target.closest('.serve-tabs>button,.mon-tabs>button');
+ if(!button||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+ const buttons=Array.from(button.parentElement.children).filter(el=>el.matches('button:enabled')&&el.getClientRects().length);
+ const index=buttons.indexOf(button);
+ if(index<0)return;
+ const delta=event.key==='ArrowRight'?1:-1;
+ const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+delta+buttons.length)%buttons.length;
+ event.preventDefault();
+ buttons[next].focus();
+});
 $('#nav').addEventListener('click',event=>{
  const link=event.target.closest('a');
  if(link&&link===currentNavLink()&&sidebar.classList.contains('open')){

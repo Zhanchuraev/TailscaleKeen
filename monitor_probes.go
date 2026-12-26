@@ -32,6 +32,7 @@ func (s *Service) monitorProbes(snap M) M {
 		control = probeControl(ctx, gs(gm(snap, "prefs"), "ControlURL"), net.DefaultResolver.LookupNetIP, probeHTTPS)
 	}()
 	result := M{"adguard": "unknown", "adguard_configured": false, "mtu": 0, "mtu_state": "unknown",
+		"tunnel6": monitorTunnel6(snap), "netcheck6": "unknown",
 		"magic": "unknown", "derp": "unknown", "regions": []M{}}
 	if link, err := net.InterfaceByName(s.tun); err == nil && link.MTU > 0 {
 		result["mtu"] = link.MTU
@@ -61,6 +62,36 @@ func (s *Service) monitorProbes(snap M) M {
 	return result
 }
 
+// A tailnet IPv6 address may be assigned even when the WAN is IPv4-only.
+// A missing or malformed list does not prove that the node is IPv4-only.
+func monitorTunnel6(snap M) string {
+	raw := gm(snap, "self")["TailscaleIPs"]
+	addrs := strList(raw)
+	switch list := raw.(type) {
+	case []any:
+		if len(list) != len(addrs) {
+			return "unknown"
+		}
+	case []string:
+	default:
+		return "unknown"
+	}
+	if len(addrs) == 0 {
+		return "unknown"
+	}
+	state := "absent"
+	for _, s := range addrs {
+		ip, err := netip.ParseAddr(s)
+		if err != nil || ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.Is4In6() {
+			return "unknown"
+		}
+		if ip.Is6() {
+			state = "ok"
+		}
+	}
+	return state
+}
+
 type probeCommand func(context.Context, time.Duration, string, ...string) []byte
 
 func probeExec(parent context.Context, timeout time.Duration, program string, args ...string) []byte {
@@ -80,7 +111,8 @@ type probeLookup func(context.Context, string, string) ([]netip.Addr, error)
 type probeHealth func(context.Context, string, netip.Addr) (string, bool)
 
 func probeControl(ctx context.Context, raw string, lookup probeLookup, health probeHealth) M {
-	result := M{"control4": "unknown", "control6": "unknown", "https4": false, "https6": false, "dns": "unknown"}
+	result := M{"control4": "unknown", "control6": "unknown", "https4": false, "https6": false,
+		"dns": "unknown", "dns4": "unknown", "dns6": "unknown"}
 	validated, err := validateServer(raw)
 	if err != nil {
 		return result
@@ -108,27 +140,39 @@ func probeControl(ctx context.Context, raw string, lookup probeLookup, health pr
 	cloud := host == "controlplane.tailscale.com" || host == "login.tailscale.com" || host == "control.tailscale.com"
 
 	type observation struct {
-		family, state   string
-		resolved, https bool
+		family, state, dns string
+		https              bool
 	}
 	replies := make(chan observation, 2)
 	for _, family := range []string{"4", "6"} {
 		go func() {
-			reply := observation{family: family, state: "na"}
+			reply := observation{family: family, state: "na", dns: "na"}
 			defer func() { replies <- reply }()
 			ips := []netip.Addr{literal}
 			if !literal.IsValid() {
+				reply.dns = "absent"
 				query, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 				addresses, e := lookup(query, "ip"+family, host)
 				cancel()
 				if e != nil {
 					var dnsErr *net.DNSError
-					if !cloud && (!errors.As(e, &dnsErr) || !dnsErr.IsNotFound) {
-						reply.state = "unknown"
+					if !errors.As(e, &dnsErr) || !dnsErr.IsNotFound {
+						reply.dns = "unknown"
+						if !cloud {
+							reply.state = "unknown"
+						}
 					}
 					return
 				}
 				ips = addresses
+				// An answer of the wrong family or a malformed response cannot
+				// establish that the DNS record is absent.
+				if len(ips) > 0 {
+					reply.dns = "unknown"
+					if !cloud {
+						reply.state = "unknown"
+					}
+				}
 			}
 			attempts := 0
 			for _, ip := range ips {
@@ -139,7 +183,9 @@ func probeControl(ctx context.Context, raw string, lookup probeLookup, health pr
 				if !ip.IsValid() || ip.Is4() != (family == "4") || ip.Is4In6() || ip.Zone() != "" {
 					continue
 				}
-				reply.resolved = true
+				if !literal.IsValid() {
+					reply.dns = "ok"
+				}
 				if cloud {
 					return
 				}
@@ -166,17 +212,18 @@ func probeControl(ctx context.Context, raw string, lookup probeLookup, health pr
 			}
 		}()
 	}
-	resolved := false
 	for range 2 {
 		o := <-replies
 		result["control"+o.family] = o.state
 		result["https"+o.family] = o.https
-		resolved = resolved || o.resolved
+		result["dns"+o.family] = o.dns
 	}
 	if !literal.IsValid() {
-		result["dns"] = "warn"
-		if resolved {
+		switch {
+		case result["dns4"] == "ok" || result["dns6"] == "ok":
 			result["dns"] = "ok"
+		case result["dns4"] == "absent" && result["dns6"] == "absent":
+			result["dns"] = "warn"
 		}
 	}
 	return result
@@ -209,7 +256,7 @@ func probeHealthHTTP(ctx context.Context, target string, transport http.RoundTri
 	// new endpoint to contact.
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
-		if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.EADDRNOTAVAIL) {
+		if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT) {
 			return "unreachable", false
 		}
 		return "warn", false
@@ -267,13 +314,12 @@ func probeTailnet(ctx context.Context, result, snap M, bin string, run probeComm
 			return
 		}
 	}
-	var report struct{ RegionLatency map[int]time.Duration }
-	raw = run(ctx, 6*time.Second, bin, "netcheck", "--format=json")
-	if json.Unmarshal(raw, &report) != nil || report.RegionLatency == nil {
-		return
+	var report struct {
+		RegionLatency map[int]time.Duration
+		IPv6          json.RawMessage
 	}
-	if len(report.RegionLatency) == 0 {
-		result["derp"] = "warn"
+	raw = run(ctx, 6*time.Second, bin, "netcheck", "--format=json")
+	if json.Unmarshal(raw, &report) != nil {
 		return
 	}
 	ids := make([]int, 0, len(report.RegionLatency))
@@ -282,6 +328,21 @@ func probeTailnet(ctx context.Context, result, snap M, bin string, run probeComm
 			return
 		}
 		ids = append(ids, id)
+	}
+	// A negative netcheck is not proof that all IPv6 traffic fails. Some
+	// clients omit this field, and a missing result differs from false.
+	switch string(report.IPv6) {
+	case "false":
+		result["netcheck6"] = "unconfirmed"
+	case "true":
+		result["netcheck6"] = "ok"
+	}
+	if report.RegionLatency == nil {
+		return
+	}
+	if len(report.RegionLatency) == 0 {
+		result["derp"] = "warn"
+		return
 	}
 	sort.Slice(ids, func(i, j int) bool {
 		a, b := report.RegionLatency[ids[i]], report.RegionLatency[ids[j]]

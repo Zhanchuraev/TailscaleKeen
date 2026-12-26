@@ -16,7 +16,7 @@ const fleetPanel=(()=>{
  const title=t('Мои роутеры','My routers');
  const refreshText=t('Обновить','Refresh');
  function render(){
-  return intro(title,t('Подключённые панели TailscaleKeen и доступ к этому роутеру из сети Tailscale.','TailscaleKeen panels and access to this router from Tailscale.'),
+  return intro(title,'',
    `<button type="button" data-fleet-refresh>${icon('refresh')} ${refreshText}</button>`)+
    `<div id="fleet-content">${tabs([['routers',t('Роутеры','Routers')],...(typeof panelPerformance!=='undefined'?[['performance',t('Производительность','Performance')]]:[]),['journal',t('Журнал','Journal')],['batch',t('Групповая настройка','Group settings')],['updates',t('Обновления','Updates')],['access',t('Доступ к роутеру','Router access')]],'tab','routers')}
     <div data-fleet-status role="status"></div><div data-fleet-body></div></div>`;

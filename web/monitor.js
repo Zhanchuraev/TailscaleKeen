@@ -44,8 +44,14 @@ const panelMonitor=(()=>{
  const stamp=at=>at?new Date(at*1000).toLocaleTimeString(panelLocale):'—';
  const sections=()=>({map:t('Карта сети','Network map'),routes:t('Маршруты','Routes'),ha:t('Резерв подсетей','Subnet failover'),checks:t('Проверки','Checks'),path:t('Диагностика пути','Path diagnostics'),relay:'Peer Relay',history:t('История','History'),events:t('События','Events'),recovery:t('Восстановление','Recovery')});
  const tag=(str,kind='')=>`<span class="status-badge ${kind}">${E(str)}</span>`;
- const badges=()=>({ok:t('В порядке','OK'),warn:t('Проверить','Check'),unknown:t('Нет данных','Unknown'),unreachable:t('Нет пути','No path'),off:t('Выключено','Off'),na:t('Неприменимо','N/A')});
- const facts=['control4','control6','dns','magic','adguard','derp','mtu_state'];
+ const badges=()=>({ok:t('В порядке','OK'),warn:t('Проверить','Check'),unknown:t('Нет данных','Unknown'),unreachable:t('Нет пути','No path'),off:t('Выключено','Off'),na:t('Неприменимо','N/A'),
+  absent:t('Нет','Absent'),present:t('Есть','Present'),unconfirmed:t('Не подтверждён','Unconfirmed')});
+ const facts=['control4','control6','tunnel6','netcheck6','dns','magic','adguard','derp','mtu_state'];
+ // Preserve failures reported by /health. A failed IPv6 dial without a
+ // default route or a positive netcheck does not invalidate a working IPv4 path.
+ const v4Fallback=(k,r)=>k==='control6'&&r.control4==='ok'&&r.control6==='warn'&&r.https6===false&&r.default6==='absent'&&r.netcheck6==='unconfirmed';
+ const statusValue=v=>typeof v==='string'&&Object.hasOwn(badges(),v)?v:'unknown';
+ const checkState=(k,r)=>v4Fallback(k,r)?'unconfirmed':statusValue(r[k]);
  const conflicts=['local-overlap','overlay-overlap','duplicate','nested'];
  const hasIssue=r=>r.issues?.some(v=>conflicts.includes(v));
  function notices(){
@@ -64,7 +70,7 @@ const panelMonitor=(()=>{
   if(routing()&&(!routing().complete||routing().truncated))warnings.push(t('Часть маршрутов недоступна. Список пересечений может быть неполным.','Some routes are unavailable. Overlap detection may be incomplete.'));
   if(checkError)warnings.push(t('Не удалось завершить проверку. Повторите позже.','Check failed. Try again later.'));
   const checks=results();
-  const bad=facts.filter(k=>checks?.[k]==='warn'||(checks?.[k]==='unreachable'&&!['control4','control6'].some(f=>checks[f]==='ok'))).map(k=>checkNames()[k]);
+  const bad=checks?facts.filter(k=>checkState(k,checks)==='warn'||(checks[k]==='unreachable'&&!['control4','control6'].some(f=>checks[f]==='ok'))).map(k=>checkNames()[k]):[];
   if(bad.length)warnings.push(t('Требуют внимания — ','Check ')+bad.join(', '));
   const alerts=historyAlerts();
   if(alerts.length){
@@ -87,7 +93,7 @@ const panelMonitor=(()=>{
   return intro(title(),t('Подключения, маршруты и история работы Tailscale на этом роутере.','Connections, routes and Tailscale history on this router.'),
    `<button id="mon-save">${t('Скачать отчёт','Download report')}</button><button id="mon-run" class="primary">${t('Проверить сеть','Run checks')}</button>`)
    +`<div id="mon-notice" role="status"></div>
-   <div class="mon-tabs" aria-label="${title()}">${Object.entries(sections()).map(([k,v])=>`<button type="button" data-mon="${k}">${v}${k==='events'?'<span id="mon-alert-count"></span>':''}</button>`).join('')}</div>
+   <div class="mon-tabs" role="group" aria-label="${title()}">${Object.entries(sections()).map(([k,v])=>`<button type="button" data-mon="${k}">${v}${k==='events'?'<span id="mon-alert-count"></span>':''}</button>`).join('')}</div>
    <section id="mon-content"></section>
    <p class="mon-note">${t('В отчёте JSON только сводные показатели. Имена, IP-адреса, маршруты и ключи в него не входят.','The JSON report only includes summary statistics. Names, IPs, routes and keys are excluded.')}</p>`;
  }
@@ -143,18 +149,35 @@ const panelMonitor=(()=>{
  }
 
  function pending(){return `<p class="mon-note">${failed||!ts().monitor_epoch?t('Нет актуальных данных.','No current data.'):t('Получаем данные…','Loading…')}</p>`}
- const checkNames=()=>({control4:'Headscale · IPv4',control6:'Headscale · IPv6',dns:t('DNS роутера','Router DNS'),magic:'MagicDNS',adguard:'AdGuard Home',derp:'DERP',mtu_state:t('MTU интерфейса','Interface MTU')});
+ const checkNames=()=>({control4:'Headscale · IPv4',control6:'Headscale · IPv6',tunnel6:t('IPv6 в Tailscale','Tailscale IPv6'),netcheck6:t('Внешний IPv6','External IPv6'),dns:t('DNS роутера','Router DNS'),magic:'MagicDNS',adguard:'AdGuard Home',derp:'DERP',mtu_state:t('MTU интерфейса','Interface MTU')});
  const ms=n=>Number.isFinite(n)?n.toLocaleString(panelLocale,{maximumFractionDigits:2})+t(' мс',' ms'):'—';
  function hint(k,r){
   const v=r[k];
   if(k.startsWith('control')){
+   if(v4Fallback(k,r))return t('По IPv6 нет ответа. Сервер доступен по IPv4.','No IPv6 reply. The server is reachable over IPv4.');
+   if(v==='unreachable'&&k==='control6'&&r.control4==='ok')return t('Нет пути к серверу по IPv6. Подключение по IPv4 работает.','No IPv6 path to the server. The IPv4 connection works.');
    if(v==='unreachable')return t('Роутер не смог выбрать доступный путь или исходный адрес для этого протокола.','The router could not use a route or source address for this protocol.');
+   if(v==='na'&&r['dns'+k.slice(-1)]==='absent')return k==='control6'?t('DNS не вернул запись AAAA для сервера.','DNS returned no AAAA record for the server.'):t('DNS не вернул запись A для сервера.','DNS returned no A record for the server.');
+   if(v==='na'&&r.dns==='na')return t('Для сервера указан IP другого семейства.','The server uses an IP of the other family.');
    if(v==='na')return t('Нет адреса этого семейства или используется Tailscale Cloud.','No address in this family or using Tailscale Cloud.');
    if(v==='ok')return t('Сервер подтвердил готовность по HTTPS.','Server reported healthy over HTTPS.');
    if(r['https'+k.slice(-1)])return t('HTTPS отвечает, но /health не подтвердил готовность.','HTTPS responded, but /health did not confirm readiness.');
    return v==='warn'?t('Нет ответа по HTTPS. Проверьте маршрут и сертификат.','HTTPS failed. Check routing and certificate.'):t('Нужны адрес сервера HTTPS и ответ DNS.','Requires an HTTPS control server and DNS resolution.');
   }
-  if(k==='dns')return v==='warn'?t('Имя сервера не разрешается. Проверьте DNS роутера.','Cannot resolve the control server. Check router DNS.'):t('Разрешение имени сервера управления.','Resolution of the control server name.');
+  if(k==='tunnel6')return v==='ok'?t('Адрес назначен внутри сети Tailscale. Внешний IPv6 для этого не требуется.','The client has a tailnet IPv6 address. This is possible on IPv4-only connections.'):
+   v==='absent'?t('В списке адресов клиента есть только IPv4.','The client only lists IPv4 addresses.'):t('Клиент не передал полный список адресов.','The client did not report a complete address list.');
+  if(k==='netcheck6'){
+   const route=r.default6==='present'?t('В основной таблице есть маршрут по умолчанию.','The main table contains a default route.'):
+    r.default6==='absent'?t('В основной таблице нет общего маршрута вне Tailscale и ZeroTier.','No general default route outside Tailscale and ZeroTier in the main table.'):t('Данных о маршруте по умолчанию нет.','Default route information is unavailable.');
+   const probe=v==='ok'?t('Клиент подтвердил связь по IPv6.','The client confirmed IPv6 connectivity.'):v==='unconfirmed'?t('Netcheck не подтвердил связь по IPv6.','Netcheck could not confirm IPv6 connectivity.'):t('Нет результата IPv6 от netcheck.','No IPv6 result from netcheck.');
+   return probe+' '+route;
+  }
+  if(k==='dns'){
+   if(v==='na')return t('Сервер указан по IP.','The server uses an IP address.');
+   if(v==='warn')return t('Нет записей A и AAAA. Проверьте DNS роутера.','A and AAAA records are missing. Check router DNS.');
+   const result=value=>value==='ok'?t('есть','found'):value==='absent'?t('нет','absent'):t('нет данных','unknown');
+   return 'A · '+result(r.dns4)+'   /   AAAA · '+result(r.dns6);
+  }
   if(k==='magic')return t('Запрос адреса этого устройства через Tailscale.','Lookup of this device through Tailscale.');
   if(k==='adguard')return (v==='ok'?t('Локальный процесс запущен. ','Local process is running. '):'')+
    (r.adguard_configured?t('В настройках есть публичный DNS AdGuard. ','Public AdGuard DNS is configured. '):'')+t('Фильтрация не проверялась.','Filtering was not tested.');
@@ -167,7 +190,10 @@ const panelMonitor=(()=>{
   if(!r)return `<p>${active?t('Проверяем доступность сервера и ретрансляторов…','Checking server and relay reachability…'):previouslyChecked&&!checkError?t('Проверка устарела. Нажмите «Проверить сеть».','Results expired. Run the checks again.'):t('Нажмите «Проверить сеть», чтобы получить результаты.','Select Run checks to see results.')}</p>
    <p class="mon-note">${t('Роутер проверит адрес сервера по IPv4 и IPv6, DNS, MagicDNS, AdGuard Home, регионы DERP и MTU интерфейса.','Checks the control server over IPv4 and IPv6, DNS, MagicDNS, AdGuard Home, DERP regions and interface MTU.')}</p>`;
   return `<p class="mon-note">${t('Последняя проверка','Last check')} · ${date(snapshot.checks.at)} · ${t('Результат действителен 5 минут.','Valid for 5 minutes.')}</p>`+
-   facts.map(k=>`<div class="mon-check"><strong>${checkNames()[k]}</strong><span>${E(hint(k,r))}</span>${tag(badges()[r[k]]||badges().unknown,r[k]==='ok'?'good':r[k]==='warn'?'warn':'')}</div>`).join('')+
+   facts.map(k=>{
+    const value=checkState(k,r);
+    return `<div class="mon-check" data-check="${k}"><strong>${checkNames()[k]}</strong><span>${E(hint(k,r))}</span>${tag(badges()[value]||badges().unknown,value==='ok'?'good':value==='warn'?'warn':'')}</div>`;
+   }).join('')+
    (r.regions?.length?`<h2>${t('Регионы DERP','DERP regions')}</h2><div class="mon-regions">${r.regions.map(x=>`<span>#${E(x.code)} <b>${ms(x.ms)}</b></span>`).join('')}</div>
     <p class="mon-note">${t('Показаны только регионы с замером. Это не проверка передачи данных через DERP.','Only measured regions are shown. Data forwarding through DERP was not tested.')}</p>`:'');
  }
@@ -234,7 +260,7 @@ const panelMonitor=(()=>{
    })):null,
    routes:routing()?{complete:routing().complete===true,entries:routes().length,
     flagged:routes().filter(hasIssue).length,installed_entries:routes().filter(x=>x.installed===true).length,...Object.fromEntries(conflicts.map(k=>[k,routes().filter(x=>x.issues?.includes(k)).length]))}:null,
-   checks:r?{...Object.fromEntries(facts.map(k=>[k,Object.hasOwn(badges(),r[k])?r[k]:'unknown'])),
+   checks:r?{...Object.fromEntries([...facts,'dns4','dns6','default6'].map(k=>[k,statusValue(r[k])])),
     mtu:safe(r.mtu)||null,derp_ms:(r.regions||[]).map(x=>safe(x.ms))}:null,
    icmp:samples.length?{samples:samples.length,unanswered:samples.length-measured.length,ms:measured.map(x=>x.ms)}:null
   };

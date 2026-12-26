@@ -325,11 +325,50 @@ func (m *monitorRouteMap) installed(read monitorRouteReader, tun string) map[net
 	return result
 }
 
+// Use the IPv6 main table already collected by the monitor. It describes
+// local configuration, not reachability or the outcome of policy routing.
+// No interface names or gateways leave this check.
+func monitorDefault6(text, tun string) string {
+	state := "absent"
+	for line := range strings.Lines(text) {
+		if !strings.Contains(line, "default") && !strings.Contains(line, "::/0") {
+			// A diagnostic from a missing/unsupported command is not an
+			// empty IPv6 table. Ordinary non-default IPv6 prefixes contain ':'.
+			if !strings.Contains(line, ":") && strings.TrimSpace(line) != "" {
+				state = "unknown"
+			}
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) > 0 && f[0] == "unicast" {
+			f = f[1:]
+		}
+		if len(f) == 0 || (f[0] != "default" && f[0] != "::/0") ||
+			slices.Contains(f, "linkdown") || slices.Contains(f, "dead") || slices.Contains(f, "from") {
+			continue
+		}
+		dev := nativeWord(f, "dev")
+		if !ifaceRE.MatchString(dev) || slices.Contains(f, "nexthop") {
+			state = "unknown"
+			continue
+		}
+		if dev == "lo" || dev == tun || dev == "tailscale0" || lanZT.MatchString(dev) {
+			continue
+		}
+		return "present"
+	}
+	return state
+}
+
 func (r *keenRouter) collectMonitorRoutes(snap M, read monitorRouteReader) M {
 	m := monitorRouteMap{rows: make(map[monitorRouteKey]*monitorRoute), complete: true}
+	default6 := "unknown"
 	for _, family := range []string{"-4", "-6"} {
 		if text, ok := m.table(read, family, "main"); ok {
 			m.local(text)
+			if family == "-6" {
+				default6 = monitorDefault6(text, r.s.tun)
+			}
 		}
 	}
 	m.snapshot(snap)
@@ -364,7 +403,7 @@ func (r *keenRouter) collectMonitorRoutes(snap M, read monitorRouteReader) M {
 		}
 		routes = append(routes, record)
 	}
-	return M{"routes": routes, "integrations": r.monitorIntegrations(zt, overlap), "complete": m.complete && !m.truncated, "truncated": m.truncated}
+	return M{"routes": routes, "integrations": r.monitorIntegrations(zt, overlap), "complete": m.complete && !m.truncated, "truncated": m.truncated, "default6": default6}
 }
 
 // File markers identify installations only. Never read or execute a hook,

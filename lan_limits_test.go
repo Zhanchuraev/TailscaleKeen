@@ -173,7 +173,8 @@ func TestLANTimeLoadOnDemand(t *testing.T) {
 		write("proc/net/ip_tables_matches", "time\n")
 		return &RunResult{}, nil
 	}
-	if n.ensureLANTime() != nil || n.ensureLANTime() != nil || calls != 1 {
+	first, second := n.ensureLANTime(), n.ensureLANTime()
+	if first != nil || second != nil || calls != 1 {
 		t.Fatal(calls)
 	}
 }

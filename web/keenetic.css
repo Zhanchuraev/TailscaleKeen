@@ -1187,3 +1187,31 @@ dialog .dialog-actions>button{max-width:100%;white-space:normal;height:auto;min-
  .page-overview .definition dt{padding:9px 0 0;border-bottom:0;font-size:12px;line-height:18px}
  .page-overview .definition dd{padding:2px 0 9px}
 }
+
+/* Keep the same visible selection and focus in the multi-row navigation. */
+#main :is(.mon-tabs,.serve-tabs,.pub-tabs)>button:focus-visible{
+ outline:2px solid var(--blue);outline-offset:-3px
+}
+#main .table{font-variant-numeric:tabular-nums}
+@media(max-width:650px){
+ #main:is(.page-files,.page-serve)>.serve-tabs,#main :is(.admin-tabs,.client-tabs){
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch
+ }
+ #main.page-serve>.serve-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}
+ #main :is(.serve-tabs,.pub-tabs)>button{
+  min-width:0;white-space:normal;overflow-wrap:anywhere;font-size:14px;line-height:19px;
+  padding:6px 4px;height:auto
+ }
+ #main :is(.serve-tabs,.pub-tabs,.mon-tabs)>button:is([aria-pressed=true],[aria-selected=true]){
+  background:color-mix(in srgb,var(--blue) 9%,transparent);color:var(--text)
+ }
+}
+@media(max-width:650px),(pointer:coarse){
+ #main :is(.actions,.section-heading,.form-actions,.serve-tabs,.mon-tabs,.pub-tabs)>button,
+ #main .peer-actions :is(button,.button),#main .table .icon-button,
+ #main .outlined-field :is(input:not([type=checkbox],[type=radio]),select),
+ #main input.search,#main .drop-choice>button{min-height:44px}
+ #main .peer-actions :is(button,.button),#main .table .icon-button{min-width:44px}
+ #main .section-guide summary{padding-block:12px}
+ #main .section-guide summary::marker{color:var(--link)}
+}
