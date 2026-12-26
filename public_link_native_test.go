@@ -80,7 +80,7 @@ func TestPublicLinkProxyScope(t *testing.T) {
 func TestPublicLinkProxyTransaction(t *testing.T) {
 	_, _, l := linkFixture(t)
 	l.Domain = "files.router.example.net:8443"
-	for _, mode := range []string{"ok", "dirty", "occupied", "rejected", "redirect rejected", "public rejected", "concurrent", "inactive", "reply lost"} {
+	for _, mode := range []string{"ok", "dirty", "occupied", "create rejected", "upstream rejected", "rejected", "redirect rejected", "public rejected", "missing domain", "concurrent", "inactive", "reply lost"} {
 		t.Run(mode, func(t *testing.T) {
 			d := testPanel(t).svc.devicesExit()
 			live, disk := linkBaseConfig, linkBaseConfig
@@ -104,30 +104,41 @@ func TestPublicLinkProxyTransaction(t *testing.T) {
 					r.Stdout = disk
 				case "show ndns":
 					r.Stdout = "name: router\ndomain: example.net\n"
-				case filesProxy + " upstream http 127.0.0.1 18100":
+				case filesProxy:
 					wrote++
-					live += "\n" + filesProxy + "\n    upstream http 127.0.0.1 18100"
+					if mode == "create rejected" {
+						r.Code = 123
+						break
+					}
+					live += "\n" + filesProxy + "\n    ssl redirect\n    security-level private"
+				case filesProxy + " upstream http 127.0.0.1 18100":
+					if mode == "upstream rejected" || !strings.Contains(live, "\n"+filesProxy+"\n") {
+						r.Code = 123
+						break
+					}
+					live = strings.Replace(live, filesProxy+"\n", filesProxy+"\n    upstream http 127.0.0.1 18100\n", 1)
 				case filesProxy + " domain ndns":
 					if mode == "rejected" {
 						r.Code = 1
 						break
 					}
-					live += "\n    domain ndns"
+					if mode != "missing domain" {
+						live = strings.Replace(live, "\n    ssl redirect", "\n    domain ndns\n    ssl redirect", 1)
+					}
 				case filesProxy + " ssl redirect":
 					if mode == "redirect rejected" {
 						r.Code = 1
 						break
 					}
-					live += "\n    ssl redirect"
 				case filesProxy + " security-level public":
-					if !strings.HasSuffix(live, "domain ndns\n    ssl redirect") {
+					if !strings.HasSuffix(live, "domain ndns\n    ssl redirect\n    security-level private") {
 						t.Fatal("public grant out of order")
 					}
 					if mode == "public rejected" {
 						r.Code = 1
 						break
 					}
-					live += "\n    security-level public"
+					live = strings.Replace(live, "security-level private", "security-level public", 1)
 					if mode == "concurrent" {
 						live += "\nnew separate edit"
 					}
@@ -156,7 +167,7 @@ func TestPublicLinkProxyTransaction(t *testing.T) {
 				if (mode == "dirty" || mode == "occupied") && wrote > 0 {
 					t.Fatal("mutated preexisting configuration")
 				}
-				if (strings.HasSuffix(mode, "rejected") || mode == "inactive") && live != linkBaseConfig {
+				if (strings.HasSuffix(mode, "rejected") || mode == "inactive" || mode == "missing domain") && live != linkBaseConfig {
 					t.Fatal("failed rollback")
 				}
 				if mode == "concurrent" && !strings.Contains(live, "new separate edit") {

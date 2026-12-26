@@ -1,5 +1,17 @@
 # Изменения
 
+## 1.46.1
+
+**Русский**
+
+- Исправлена настройка первой публичной ссылки через KeenDNS и CrazeDNS на прошивке 5.2.2. Панель сначала создаёт закрытое веб-приложение и проверяет адрес, домен и перенаправление на HTTPS до открытия доступа. При несохранённых изменениях роутера автоматическое сохранение по-прежнему заблокировано.
+- Через облако проверены полное скачивание, загрузка по частям и отказ по неверной ссылке. В выпуск включены файловый менеджер USB, ссылки на папки, QR-коды, лимиты и проверки из 1.46.0.
+
+**English**
+
+- Fixed initial KeenDNS and CrazeDNS setup on firmware 5.2.2. The panel creates a private web app first and verifies its target, domain and HTTPS redirect before granting public access. Pending router edits still prevent automatic setup.
+- Verified full and partial cloud downloads and rejection of an invalid link. Includes the USB manager, folder links, QR codes, quotas and scheduled checks from 1.46.0.
+
 ## 1.46.0
 
 **Русский**

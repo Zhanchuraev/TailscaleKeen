@@ -82,19 +82,28 @@ func (n linkNative) filesPort() int {
 // Never overwrite an existing rule. Reject additional options such as a
 // second upstream, authentication, or an unexpected host binding.
 func filesBlock(cfg string, port int) (rest string, present, valid, complete bool) {
+	rest, b, valid := inspectFilesBlock(cfg, port)
+	return rest, b.present, valid, valid && b.public && b.up && b.ndns && b.redirect
+}
+
+type filesProxyState struct {
+	present, up, ndns, public, private, redirect bool
+}
+
+func inspectFilesBlock(cfg string, port int) (rest string, b filesProxyState, valid bool) {
 	lines := strings.Split(cfg, "\n")
 	restLines := make([]string, 0, len(lines))
-	in, up, ndns, public, redirect := false, false, false, false, false
+	in := false
 	for _, line := range lines {
 		field := strings.TrimSpace(line)
 		if field == line {
 			in = false
 		}
 		if strings.EqualFold(field, filesProxy) {
-			if present || line != filesProxy {
-				return cfg, true, false, false
+			if b.present || line != filesProxy {
+				return cfg, filesProxyState{present: true}, false
 			}
-			present, in = true, true
+			b.present, in = true, true
 			continue
 		}
 		if !in {
@@ -102,19 +111,21 @@ func filesBlock(cfg string, port int) (rest string, present, valid, complete boo
 			continue
 		}
 		switch {
-		case field == filesUpstream(port) && !up:
-			up = true
-		case field == "domain ndns" && !ndns:
-			ndns = true
-		case field == "ssl redirect" && !redirect:
-			redirect = true
-		case field == "security-level public" && !public:
-			public = true
+		case field == filesUpstream(port) && !b.up:
+			b.up = true
+		case field == "domain ndns" && !b.ndns:
+			b.ndns = true
+		case field == "ssl redirect" && !b.redirect:
+			b.redirect = true
+		case field == "security-level public" && !b.public && !b.private:
+			b.public = true
+		case field == "security-level private" && !b.public && !b.private:
+			b.private = true
 		default:
-			return cfg, true, false, false
+			return cfg, b, false
 		}
 	}
-	return strings.Join(restLines, "\n"), present, true, up && ndns && public && redirect
+	return strings.Join(restLines, "\n"), b, true
 }
 
 func (n linkNative) status(l publicLink) string {
@@ -218,15 +229,36 @@ func (d deviceRuntime) createFilesProxy(l publicLink, active func() bool) error 
 		}
 		return failed
 	}
-	// Match the native web configurator. Keep the final grant last, after
-	// both the dedicated domain and HTTPS redirect have been installed.
-	for _, part := range []string{filesUpstream(l.Port), "domain ndns", "ssl redirect", "security-level public"} {
+	// On 5.2.2 the upstream command fails unless the proxy already exists.
+	// Check the private defaults and the actual target before granting access.
+	privateStage := func(ready bool) bool {
+		cfg, saved, err := d.configPair()
+		if err != nil || saved != before {
+			return false
+		}
+		rest, b, safe := inspectFilesBlock(cfg, l.Port)
+		return safe && rest == before && b.present && b.private && b.up == ready &&
+			b.ndns == ready && (!ready || b.redirect)
+	}
+	if !active() {
+		return failed
+	}
+	if _, err := d.cli(filesProxy); err != nil || !privateStage(false) {
+		return undo()
+	}
+	for _, part := range []string{filesUpstream(l.Port), "domain ndns", "ssl redirect"} {
 		if !active() {
 			return undo()
 		}
 		if _, err := d.cli(filesProxy + " " + part); err != nil {
 			return undo()
 		}
+	}
+	if !privateStage(true) || !active() {
+		return undo()
+	}
+	if _, err := d.cli(filesProxy + " security-level public"); err != nil {
+		return undo()
 	}
 	live, disk, e = d.configPair()
 	rest, _, _, ok := filesBlock(live, l.Port)
