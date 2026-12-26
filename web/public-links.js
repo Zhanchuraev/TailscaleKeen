@@ -6,8 +6,10 @@ const publicLinks=(()=>{
 
  const t=serveText, endpoint='/api/public-links';
  const errorText={
-  link_invalid:t('Проверьте домен, порт, пароль и срок действия.','Check the domain, port, password and expiry.'),
+  link_invalid:t('Проверьте адрес, пароль, срок действия и лимит скачиваний.','Check the address, password, expiry and download limit.'),
   link_changed:t('Список изменился. Обновите его перед повтором.','Links changed. Refresh before trying again.'),
+  link_overlap:t('Путь пересекается с публичной папкой. Выберите отдельную папку или отзовите прежнюю ссылку.','This path overlaps a public folder. Choose a separate folder or revoke the existing link.'),
+  link_probe:t('Для автопроверки нужен отдельный доступный VPS в Tailscale. Проверьте подключение или отключите автопроверку.','Automatic checks require a separate VPS reachable via Tailscale. Check the connection or turn off automatic checks.'),
   link_busy:t('Домен или порт уже занят. Выберите сохранённый адрес или укажите другой.','Domain or port in use. Select a saved address or try another one.'),
   link_source:t('Адрес роутера или VPS недоступен. Проверьте подключения.','The router address or VPS is unavailable. Check your connections.'),
   link_router_domain:t('Проверьте поддомен и внешний HTTPS-порт роутера. Обновите список, если параметры роутера изменились.','Check the subdomain and the router’s external HTTPS port. Refresh if the router’s settings have changed.'),
@@ -52,7 +54,7 @@ const publicLinks=(()=>{
   ok:t('Роутер достиг службы скачивания по HTTPS. Для проверки извне откройте ссылку через мобильный интернет без Wi-Fi и VPN.','The router reached the download service over HTTPS. For an external test, open the link on mobile data with Wi-Fi and VPN off.'),
   local:t('Служба отвечает по HTTPS внутри роутера. Доступ извне не проверен. Откройте ссылку через мобильный интернет без Wi-Fi и VPN.','The service responds locally over HTTPS. External access is unverified. Open the link on mobile data with Wi-Fi and VPN off.'),
   inactive:t('Служба остановлена или срок ссылки истёк. Обновите список.','The service is stopped or the link has expired. Refresh the list.'),
-  file:t('Файл недоступен. Проверьте USB-накопитель и путь к файлу.','File unavailable. Check the USB drive and file path.'),
+  file:t('Нет доступа к файлу или папке. Проверьте USB-накопитель и путь.','File unavailable. Check the USB drive and the file or folder path.'),
   dns:t('Имя не разрешается. Проверьте написание домена и настройки DNS.','Name not resolved. Check the domain spelling and DNS records.'),
   private:t('Домен указывает на непубличный адрес. Проверьте DNS роутера.','The domain resolves to a non-public address. Check the router’s DNS settings.'),
   tls:t('Не удалось установить защищённое соединение. Проверьте сертификат и порт HTTPS.','Secure connection failed. Check the certificate and HTTPS port.'),
@@ -88,13 +90,25 @@ const publicLinks=(()=>{
    <p>${t('Для каждого домена нужен отдельный порт. Через один домен можно раздать несколько файлов. Не открывайте порт управления панелью. Проверьте скачивание из внешней сети.','Use a separate port for each domain. One domain can serve multiple files. Keep the management port private. Test the download from an external network.')}</p>
    ${s.externalCheck===false?`<p>${t('Чтобы появилась кнопка «Проверить из интернета», настройте службу проверки на отдельном VPS в сети Tailscale и подключите её к панели.','To enable “Check from the internet”, set up the check service on a separate VPS in your Tailscale network and connect it to this panel.')}</p>`:''}</details>`;
  }
+ const limitReached=r=>r.exhausted||r.limit>0&&r.downloads>=r.limit;
+ const folderWarning=t('Ссылка откроет доступ ко всем файлам и вложенным папкам, включая те, которые вы добавите позже.','The link will give access to all files and subfolders, including those you add later.');
+ function autoStatus(s,r,ready){
+  if(!r.autoCheck)return '';
+  const label=t('Автопроверка','Auto-check');
+  if(!ready||!s.externalCheck)return `<div class="small muted">${label} · ${t('На паузе','Paused')}</div>`;
+  if(!r.lastCheck)return `<div class="small muted">${label} · ${t('Ожидается первая проверка','Waiting for first check')}</div>`;
+  const good=r.lastResult==='ok';
+  return `<details data-pl="auto" class="small ${good?'muted':'warn'}"><summary>${label} · ${good?t('Доступно','Available'):t('Ошибка','Failed')} · ${E(date(r.lastCheck))}</summary>
+    ${Object.hasOwn(externalText,r.lastResult)?externalText[r.lastResult]:externalText.unavailable}</details>`;
+ }
  function row(s,r,i){
   const expired=r.expires&&r.expires<=Date.now()/1000;
-  const state=expired?t('Срок истёк','Expired'):!r.available?t('Файл недоступен','File unavailable'):r.active?t('Локальная служба работает','Local service running'):t('Служба остановлена','Service stopped');
-  const ready=!expired&&r.available&&r.active;
+  const exhausted=limitReached(r);
+  const state=expired?t('Срок истёк','Expired'):exhausted?t('Лимит исчерпан','Limit reached'):!r.available?(r.folder?t('Папка недоступна','Folder unavailable'):t('Файл недоступен','File unavailable')):r.active?t('Локальная служба работает','Local service running'):t('Служба остановлена','Service stopped');
+  const ready=!expired&&!exhausted&&r.available&&r.active;
   const warning=domainError(s,r);
   return `<div class="pl-row" data-row="${i}">
-   <div><strong><bdi>${E(r.name)}</bdi></strong>${r.path===r.name?'':`<div class="muted small"><bdi>${E(r.path)}</bdi></div>`}
+   <div><strong><bdi>${E(r.name)}</bdi></strong>${r.folder?` <span class="pill">${t('Папка','Folder')}</span>`:''}${r.path===r.name?'':`<div class="muted small"><bdi>${E(r.path)}</bdi></div>`}
     <div>${E(r.domain)} · ${modeName(r.mode)}</div>
     <div class="small muted">${E(backend(s,r))}${r.mode==='vps'?` ← ${E(r.peer)}`:''}</div>
     ${expired?'':`<div class="pl-domain-actions">${button('domain',t('Изменить домен','Change domain'),'text-link')}
@@ -102,14 +116,17 @@ const publicLinks=(()=>{
    <div><span class="status-badge ${ready?'good':'warn'}">${state}</span>
     ${!expired&&r.mode==='keendns'&&r.setup==='configured'?`<div class="small muted">${t('Веб-приложение настроено','Web application configured')}</div>`:''}
     <div>${access(r.protected)}${r.protected?t(' (логин file)',' (username file)'):''} · ${date(r.expires)}</div>
-    <div class="muted small">${t('Полных скачиваний','Full downloads')} · ${E(r.downloads)}</div></div>
+    <div class="muted small" data-pl="stats">${t('Скачиваний','Downloads')} · ${E(r.downloads)}${r.limit?' / '+E(r.limit):''}
+     ${r.bytes!=null?` · ${t('Передано','Sent')} ${E(bytes(r.bytes))}`:''}</div>
+    ${autoStatus(s,r,ready)}</div>
    <div class="actions">
-    ${expired||warning?'':button('copy',t('Скопировать ссылку','Copy link'))}
+    ${expired||exhausted||warning?'':button('copy',t('Скопировать ссылку','Copy link'))+(ready?button('qr',t('QR-код','QR code')):'')}
     ${ready&&s.externalCheck===true?`<div class="pl-actions-secondary">
      ${button('check',t('Проверить с роутера','Check from router'),'text-link')}
      ${button('external-check',t('Проверить из интернета','Check from the internet'),'text-link')}</div>`:
      ready?button('check',t('Проверить ссылку','Check link')):''}
-    <div class="pl-actions-secondary">${expired?'':button('replace',t('Заменить файл','Replace file'),'text-link')}
+    <div class="pl-actions-secondary">${expired?'':button('options',t('Параметры','Settings'),'text-link')}
+     ${expired||r.folder?'':button('replace',t('Заменить файл','Replace file'),'text-link')}
      ${button('revoke',t('Отозвать','Revoke'),'text-link')}</div></div>
    ${!expired&&warning?`<div class="pl-result note warn">${E(warning)} ${t('Нажмите «Изменить домен».','Select “Change domain”.')}</div>`:''}
    ${!expired&&r.mode==='keendns'&&!warning&&r.setup==='conflict'?`<div class="pl-result note warn">${t('Имя или порт заняты. Проверьте веб-приложения в разделе','Name or port in use. Review web applications under')} ${nativeLink()}.</div>`:''}
@@ -130,6 +147,69 @@ const publicLinks=(()=>{
   };
   prepare?.(box);
   box.showModal();
+ }
+ function accessFields(s,r={}){
+  return `<div class="serve-fields">
+   <label>${t('Лимит скачиваний','Download limit')}<input type="number" name="limit" inputmode="numeric" min="0" max="1000000" step="1" value="${E(r.limit||'')}" placeholder="${t('Без ограничений','Unlimited')}" aria-describedby="pl-limit-hint"></label>
+  </div>
+  <p id="pl-limit-hint" class="muted small">${t('Оставьте поле пустым или укажите 0 для неограниченного доступа. При лимите учитывается каждое начатое скачивание, докачка отключена. Для папки лимит общий.','Leave blank or enter 0 for unlimited downloads. With a limit, each started download counts and resume is disabled. A folder shares one limit across all files.')}</p>
+  ${s.externalCheck||r.autoCheck?check('autoCheck',t('Проверять из интернета каждый час','Check from the internet every hour'),s.externalCheck?
+   t('VPS получит только домен и одноразовый код. Проверка не расходует лимит.','The VPS receives only the domain and a one-time code. Checks do not count as downloads.'):
+   t('Служба недоступна. Проверки возобновятся после подключения VPS.','Checks will resume when the VPS is available.'),r.autoCheck):''}`;
+ }
+ function settings(root,s,r,submit){
+  let options;
+  confirm(root,t('Сохранить параметры','Save settings'),
+   `<p><bdi>${E(r.path)}</bdi> · ${E(r.domain)}</p>
+    ${accessFields(s,r)}
+    <p>${t('Скачиваний','Downloads')} · ${E(r.downloads)}. ${t('Счётчик сохранится.','The counter will be preserved.')}</p>
+    <p role="status" hidden class="note warn" data-pl="impact"></p>`,
+   ()=>submit({action:'options',id:r.id,...options}),box=>{
+    decorateFields(box);
+    const field=$('[name=limit]',box),auto=$('[name=autoCheck]',box),note=control(box,'impact');
+    function update(){
+     const limit=Number(field.value),autoCheck=!!auto?.checked;
+     options={limit,autoCheck};
+     const reached=limit>0&&limit<=r.downloads;
+     const changed=limit!==(r.limit||0)||autoCheck!==!!r.autoCheck;
+     control(box,'apply').disabled=!changed||!field.validity.valid;
+     note.hidden=!changed||!field.validity.valid||reached===!!limitReached(r);
+     note.textContent=reached?t('Доступ закроется сразу, так как лимит уже исчерпан.','The limit has already been reached. Saving will close access immediately.'):
+      t('По этой ссылке снова можно будет скачивать файлы.','This link will allow downloads again.');
+    }
+    field.oninput=update;
+    if(auto)auto.onchange=update;
+    update();
+   });
+ }
+ async function qr(root,s,r){
+  const box=document.createElement('dialog');
+  box.setAttribute('aria-labelledby','pl-qr-title');
+  box.innerHTML=`<div class="dialog-head"><h2 id="pl-qr-title">${t('QR-код ссылки','Link QR code')}</h2></div>
+   <p><bdi>${E(r.name)}</bdi> · ${E(r.domain)}</p>
+   <p data-pl="qr-status" role="status">${t('Создаю QR-код на роутере…','Generating QR code on the router…')}</p>
+   <img class="pl-qr" width="216" alt="${t('QR-код публичной ссылки','Public link QR code')}" hidden>
+   <p class="muted small">${r.protected?t('Передайте пароль отдельно. Он не включён в QR-код.','Share the password separately. It is not included in the QR code.'):
+    t('Любой, кто отсканирует код, получит доступ по ссылке.','Anyone who scans the code can open this link.')}</p>
+   <div class="dialog-actions">${button('close',t('Закрыть','Close'))}</div>`;
+  root.append(box);
+  const image=$('img',box),status=control(box,'qr-status');
+  control(box,'close').onclick=()=>box.close();
+  box.onclose=()=>{image.removeAttribute('src');box.remove()};
+  box.showModal();
+  try{
+   const reply=await api('/api/public-link-qr',{id:r.id,revision:s.revision});
+   if(!box.open||!box.isConnected)return;
+   if(typeof reply?.svg!=='string'||!reply.svg)throw Error();
+   image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(reply.svg);
+   await image.decode();
+   if(!box.open||!box.isConnected)return;
+   status.hidden=true;image.hidden=false;
+  }catch(e){
+   if(!box.open||!box.isConnected)return;
+   status.className='note warn';
+   status.textContent=Object.hasOwn(errorText,e.message)?message(e):t('Не удалось создать QR-код. Обновите список ссылок и повторите попытку.','Unable to generate a QR code. Refresh the links and try again.');
+  }
  }
  function changeDomain(root,s,r,submit){
   const count=s.links.filter(link=>link.domain===r.domain).length;
@@ -185,7 +265,7 @@ const publicLinks=(()=>{
     ()=>submit({action:'setup',id:r.id}));
  }
 
- async function bind(parent){
+ async function bind(parent,selection){
   reset();
   const root=$('#public-links',parent);
   if(!root)return;
@@ -194,11 +274,11 @@ const publicLinks=(()=>{
   function list(){
    reset();
    root.innerHTML=`<div class="section-heading"><h2 id="public-title">${t('Публичные ссылки','Public links')} <span class="pill">${s.links.length}</span></h2>
-    <div class="actions">${button('new',t('Опубликовать файл','Publish file'),'primary')}${button('reload',t('Обновить','Refresh'))}</div></div>
-    <p>${t('Получатель скачивает выбранный файл с USB без VPN. Внешний доступ зависит от настройки HTTPS на роутере или VPS.','Recipients can download the selected USB file without a VPN. External access depends on HTTPS setup on the router or VPS.')}</p>
+    <div class="actions">${button('new',t('Создать ссылку','Create link'),'primary')}${button('reload',t('Обновить','Refresh'))}</div></div>
+    <p>${t('Откройте доступ к файлу или папке USB без VPN. Для скачивания нужен HTTPS на роутере или VPS.','Share a USB file or folder without a VPN. Downloads require HTTPS on the router or VPS.')}</p>
     ${s.externalCheck===true?`<p class="muted small">${t('Для проверки из интернета роутер отправляет на VPS только домен и одноразовый код. Ссылка, пароль и содержимое файла не передаются.','For an internet check, the router sends only the domain and a one-time code to the VPS. The link, password and file contents stay private.')}</p>`:''}
     ${dnsHint(s)}${help(s)}<p class="note warn" role="alert" hidden data-pl="error"></p>
-    ${s.links.length?s.links.map((r,i)=>row(s,r,i)).join(''):`<p class="empty">${t('Нет опубликованных файлов','No published files')}</p>`}`;
+    ${s.links.length?s.links.map((r,i)=>row(s,r,i)).join(''):`<p class="empty">${t('Нет публичных ссылок','No public links')}</p>`}`;
    const close=()=>{list();control(root,'new').focus()};
    control(root,'reload').onclick=reload;
    control(root,'new').onclick=()=>edit(root,s,null,close,submit);
@@ -208,6 +288,9 @@ const publicLinks=(()=>{
     if(check)check.onclick=()=>checkLink(node,s,r);
     const remote=control(node,'external-check');
     if(remote)remote.onclick=()=>checkLink(node,s,r,true);
+    const showQR=control(node,'qr'),options=control(node,'options');
+    if(showQR)showQR.onclick=()=>qr(root,s,r);
+    if(options)options.onclick=()=>settings(root,s,r,submit);
     if(domain)domain.onclick=()=>changeDomain(root,s,r,submit);
     const setup=control(node,'setup');
     if(setup)setup.onclick=()=>setupRouter(root,s,r,submit);
@@ -224,8 +307,13 @@ const publicLinks=(()=>{
     const replace=control(node,'replace');
     if(replace)replace.onclick=()=>edit(root,s,r,close,submit);
     control(node,'revoke').onclick=()=>confirm(root,t('Отозвать ссылку','Revoke link'),
-     `<p><bdi>${E(r.name)}</bdi> · ${E(r.domain)}</p><p>${t('Новые скачивания по этой ссылке станут недоступны. Файл останется на USB.','New downloads using this link will stop. The file stays on USB.')}</p>`,
+     `<p><bdi>${E(r.name)}</bdi> · ${E(r.domain)}</p><p>${t('Новые скачивания по этой ссылке станут недоступны. Данные останутся на USB.','New downloads using this link will stop. Data stays on USB.')}</p>`,
      ()=>submit({action:'revoke',id:r.id}));
+   }
+   if(selection?.volume&&selection.path){
+    const chosen=selection;
+    selection=null;
+    edit(root,s,null,close,submit,chosen);
    }
   }
   async function submit(data){
@@ -239,6 +327,7 @@ const publicLinks=(()=>{
     s={...next,keendns:next.keendns||s.keendns};list();
     toast({
      revoke:t('Ссылка отозвана','Link revoked'),
+     options:t('Параметры ссылки сохранены.','Link settings saved.'),
      replace:t('Файл заменён. Ссылка сохранена.','File replaced. Link unchanged.'),
      domain:t('Домен изменён. Проверьте новые ссылки.','Domain changed. Check the updated links.'),
      setup:s.externalCheck===true?t('Веб-приложение настроено. Нажмите «Проверить из интернета».','Web application configured. Select “Check from the internet”.'):t('Веб-приложение настроено. Нажмите «Проверить ссылку».','Web application configured. Select “Check link”.'),
@@ -260,13 +349,20 @@ const publicLinks=(()=>{
   }
  }
 
- function edit(root,s,current,close,submit){
-  const draft={kind:'file',volume:'',path:''};
+ function edit(root,s,current,close,submit,selection){
+  const draft={kind:selection?.folder?'folder':'file',volume:selection?.volume||'',path:selection?.path||'',purpose:'public'};
   const hosts=[...new Map(s.links.map(r=>[r.domain,r])).values()];
   root.innerHTML=`<h2 id="public-title" tabindex="-1">${current?t('Заменить файл','Replace file'):t('Новая публичная ссылка','New public link')}</h2>
    <form autocomplete="off">
    ${current?`<p><bdi>${E(current.name)}</bdi> · ${E(current.domain)} · ${access(current.protected)}</p>
     <p>${t('Выберите новый файл или повторно выберите обновлённый файл. Ссылка, пароль и срок действия сохранятся.','Select a new file or reselect the updated file. The link, password and expiry will stay the same.')}</p>`:`
+   <div class="serve-fields">
+    <label>${t('Что опубликовать','Share')}<select name="kind">
+     <option value="file">${t('Файл','File')}</option>
+     <option value="folder" ${selection?.folder?'selected':''}>${t('Папка и её содержимое','Folder and contents')}</option>
+    </select></label>
+   </div>
+   <p class="note warn" data-pl="folder-warning" hidden>${folderWarning} ${t('Выберите отдельную вложенную папку.','Choose a dedicated subfolder.')}</p>
    <div class="serve-fields" ${hosts.length?'':'hidden'}>
    <label>${t('Адрес публикации','Publication address')}<select name="host">
     ${hosts.map((r,i)=>`<option value="${i}">${E(r.domain)} · ${modeName(r.mode)}</option>`).join('')}
@@ -296,8 +392,9 @@ const publicLinks=(()=>{
     <label>${t('Пароль (необязательно)','Password (optional)')}<input type="password" autocomplete="new-password" name="password" maxlength="128" aria-describedby="pl-help"></label>
     <label>${t('Дата окончания (необязательно)','Expires (optional)')}<input type="datetime-local" name="expires" aria-describedby="pl-help"></label>
    </div>
-   <p class="muted small" id="pl-help">${t('Если задаёте пароль, используйте от 8 до 128 байт. Имя пользователя для скачивания — file. Время местное. Пустая дата означает бессрочный доступ.','If you set a password, use 8 to 128 bytes. The download username is file. Time is local. Leave the date empty for no expiry.')}</p>`}
-   <p class="muted small">${t('Если файл находится в папке с общим доступом, сначала сохраните его копию в отдельной папке на USB.','If the file is in a shared folder, first copy it to a separate folder on USB.')}</p>
+   <p class="muted small" id="pl-help">${t('Если задаёте пароль, используйте от 8 до 128 байт. Имя пользователя для скачивания — file. Время местное. Пустая дата означает бессрочный доступ.','If you set a password, use 8 to 128 bytes. The download username is file. Time is local. Leave the date empty for no expiry.')}</p>
+   ${accessFields(s)}`}
+   <p class="muted small" data-pl="file-hint">${t('Если файл находится в папке с общим доступом, сначала сохраните его копию в отдельной папке на USB.','If the file is in a shared folder, first copy it to a separate folder on USB.')}</p>
    <div data-pl="picker"></div>
    <p class="note warn" role="alert" hidden data-pl="error"></p>
    <div class="actions"><button type="submit" class="primary" disabled>${t('Проверить','Review')}</button>
@@ -305,6 +402,11 @@ const publicLinks=(()=>{
   const form=$('form',root),f=form.elements;
   decorateFields(form);
   if(!current){
+   f.kind.onchange=()=>{
+    draft.kind=f.kind.value;draft.path='';draft.volume='';
+    dispose=shareUSB.bind(control(root,'picker'),draft,change);
+    change();
+   };
    const drafts={keendns:unsupportedPort(s)?'':s.keendns||'',vps:''};
    f.domain.value=drafts.keendns;
    f.domain.setAttribute('aria-describedby','pl-validation');
@@ -315,7 +417,7 @@ const publicLinks=(()=>{
     f.domain.value=drafts.keendns=s.keendns;change();f.domain.focus();
    };
   }
-  let dirty=false;
+  let dirty=!!selection;
   settingsEditors.set('files',{changed:()=>form.isConnected&&dirty});
   const address=()=>{
    if(f.host.value!=='')return hosts[Number(f.host.value)];
@@ -325,6 +427,8 @@ const publicLinks=(()=>{
   function update(){
    let ok=!!draft.path;
    if(!current){
+    control(root,'folder-warning').hidden=draft.kind!=='folder';
+    control(root,'file-hint').hidden=draft.kind==='folder';
     const r=address(),vps=r.mode==='vps',saved=f.host.value!=='';
     const fields=control(root,'fields');
     fields.hidden=fields.disabled=saved;
@@ -345,7 +449,7 @@ const publicLinks=(()=>{
     const invalid=domainError(s,r);
     f.domain.setCustomValidity(saved?'':invalid);
     $('#pl-validation',form).textContent=r.domain&&invalid?saved?invalid+' '+t('Измените домен в списке ссылок или выберите новый адрес.','Change the domain in the links list or choose a new address.'):invalid:'';
-    ok=ok&&!missing&&!used&&!invalid;
+    ok=ok&&!missing&&!used&&!invalid&&f.limit.validity.valid;
    }
    $('[type=submit]',form).disabled=!ok;
   }
@@ -372,11 +476,13 @@ const publicLinks=(()=>{
     f.expires.setCustomValidity(t('Укажите время в будущем.','Choose a future time.'));
     f.expires.reportValidity();f.expires.setCustomValidity('');return;
    }
-   const payload={action:'create',...file,mode,domain,port,bind:mode==='vps'?'':bind,peer:mode==='vps'?peer:'',password:f.password.value,expires};
+   const folder=draft.kind==='folder',limit=Number(f.limit.value),autoCheck=!!f.autoCheck?.checked;
+   const payload={action:'create',...file,mode,domain,port,bind:mode==='vps'?'':bind,peer:mode==='vps'?peer:'',password:f.password.value,expires,folder,limit,autoCheck};
    confirm(root,t('Опубликовать','Publish'),`<p><bdi>${E(file.path)}</bdi></p>
     <p>${modeName(mode)} · ${E(domain)} → http://${E(backend(s,payload))}${mode==='vps'?` · VPS ${E(peer)}`:''}</p>
     <p>${access(payload.password)} · ${date(expires)}</p>
-    <p class="note warn">${t('Если прокси уже настроен, файл сразу станет доступен по ссылке без VPN. Проверьте адрес и условия доступа.','If the proxy is configured, the file will be available immediately without a VPN. Check the address and access settings.')}</p>`,
+    <p>${limit?t('Лимит скачиваний','Download limit')+' · '+limit:t('Без лимита скачиваний','Unlimited downloads')}${autoCheck?' · '+t('Автопроверка каждый час','Hourly checks'):''}</p>
+    <p class="note warn">${folder?`<strong>${folderWarning}</strong><br>`:''}${t('При настроенном прокси доступ по ссылке откроется сразу, без VPN. Проверьте адрес и условия доступа.','If the proxy is configured, the link will work immediately without a VPN. Check the address and access settings.')}</p>`,
     ()=>submit(payload));
   };
  }

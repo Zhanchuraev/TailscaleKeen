@@ -40,6 +40,9 @@
 #public-links dialog .dialog-error {margin-bottom:8px}
 #public-links .dialog-actions button {max-width:100%;height:auto;white-space:normal}
 #public-links .pl-url {grid-column:1/-1;user-select:all;direction:ltr}
+#public-links .pl-qr {display:block;width:min(100%,320px);height:auto;margin:18px auto;background:#fff}
+#public-links .check-row,#public-links #pl-limit-hint {max-width:760px}
+#public-links details[data-pl=auto] summary {cursor:pointer}
 #public-links .pl-help {margin:16px 0 24px;max-width:760px}
 #public-links .pl-help summary {cursor:pointer;color:var(--link)}
 #public-links fieldset {border:0;padding:0;margin:0;min-width:0}
@@ -57,5 +60,5 @@
 @container publiclinks (max-width:570px) {
  #public-links .serve-fields {grid-template-columns:minmax(0,1fr)}
  #public-links .actions button {height:auto;white-space:normal}
- #public-links .pl-row .actions>button {flex:1}
+ #public-links .pl-row .actions>button {flex:1 1 auto;max-width:100%;overflow-wrap:normal}
 }

@@ -10,7 +10,7 @@ One ARM64 Go executable serves the panel and handles the CLI, accounts, routing,
 
 For KeenDNS or CrazeDNS use the suggested `files` subdomain and HTTPS port. Use **Change domain** to repair links pointing at the router login. **Check link** tests the HTTPS path from the router. Test from another network to confirm external access.
 
-Use **Files → Public links** to share a single USB file over HTTPS via KeenDNS, CrazeDNS or a VPS. Recipients can download it without joining a VPN. Configure a dedicated HTTPS endpoint once. [Set up a download domain, replace a file or revoke a link](docs/public-links.md).
+Use **Files → Public links** to share a USB file or folder over HTTPS via KeenDNS, CrazeDNS or a VPS. Recipients can download files without joining a VPN. Configure a dedicated HTTPS endpoint once. [Set up a download domain, replace a file or revoke a link](docs/public-links.md).
 
 ## My routers
 
@@ -326,9 +326,20 @@ For root automation, `tailscalekeen lan-access-plan` and `tailscalekeen lan-acce
 
 In `selected` mode send `bridges`, and use each exact `"IPv4 MAC"` row from `devices` as a key in `device_modes`, `grants` and `peer_grants`. Values for `device_modes` are `all`, `peers`, `manual`, `deny` or `mixed` (manual and selected sources). Both grant arrays must be empty for `all` and `deny`. Use stable peer IDs for `peer_grants` and prefixes from `subnets` for `grants`. The router calculates `peer_routes`, including the shared `*` entry for automatic access. Do not send this derived field.
 
+## USB file manager
+
+Open **Files → File manager** and select a USB drive. On the Entware drive you can browse only `/opt/share/tsk-public`. If it is missing, choose **Create folder**. Creating the folder leaves sharing off.
+
+- Use **New folder** or **Upload file** in the destination folder. Uploads never overwrite existing files. **Download** saves a copy on your device.
+- Choose **Actions → Rename** or **Move**. To move an item, browse to another folder on the same drive and click **Move here**. The panel blocks changes to shared paths and skips hidden and system files. Folders containing these files cannot be moved or renamed.
+- **Actions → Send via Taildrop** sends a file directly from the router to an eligible device on your account.
+- **Create link** opens a [public link](docs/public-links.md) draft. Check the settings before confirming. A folder link includes its subfolders and files added later.
+
+Uploads and Taildrop transfers are limited to 2 GiB and 30 minutes per file. Leave at least 8 MiB free after an upload, or 240 MiB on the Entware drive. If a transfer stops without confirmation, check the destination before retrying.
+
 ## Files with Taildrop
 
-Starting with 1.34.0, **Files** has two tabs. Use **Taildrop** for a one-time transfer or to save an incoming file to USB. Use **[Network drive](docs/client-coverage.md#network-drive)** to share a router folder.
+Use **Files → Taildrop** for a one-time transfer or to save an incoming file to USB. Use **[Network drive](docs/client-coverage.md#network-drive)** to share a router folder.
 
 - Select **Inbox → Refresh** to read the list from Tailscale. When the directory exists, use the copy button beside its path. The usual location is `/opt/var/lib/tailscale/files/<profile>-uid-<number>/`. Over SSH, run `tailscalekeen files-status` for a summary.
 - **Download** saves a copy on your device. **Forward** sends a file directly from the router. To save an incoming file to a drive, choose **Save to USB**, select a separate folder with no shares and click **Save a copy**. All three actions keep the original in the inbox. If the name is taken, choose a different folder.

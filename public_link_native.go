@@ -167,8 +167,9 @@ func (s *Service) setupPublicLink(data M) error {
 		if idx < 0 || cfg.revision() != gs(data, "revision") || a.stopped || s.updateActive() || s.fleetTrialActive() {
 			return E("link_changed", 409)
 		}
+		a.public.merge(&cfg)
 		l := cfg.Links[idx]
-		if !a.public.active(l) || l.expired() {
+		if !a.public.active(l) || l.expired() || l.spent(l.Downloads) {
 			return E("link_changed", 409)
 		}
 		disks, _ := usbDisks()

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -32,6 +33,11 @@ type publicLink struct {
 	ID, Token, Password                string
 	Volume, Path                       string
 	Size, Modified, Expires, Downloads int64
+	Folder                             bool   `json:",omitempty"`
+	DirectoryID                        uint64 `json:",omitempty"`
+	Limit                              int64  `json:",omitempty"`
+	Bytes                              int64  `json:"-"`
+	AutoCheck                          bool   `json:",omitempty"`
 }
 type linkConfig struct {
 	Links []publicLink
@@ -75,8 +81,20 @@ func (o linkOrigin) valid() bool {
 	}
 	return false
 }
-func (l publicLink) expired() bool   { return l.Expires != 0 && time.Now().Unix() >= l.Expires }
-func (l publicLink) file() shareRule { return shareRule{Kind: "file", Volume: l.Volume, Path: l.Path} }
+func (l publicLink) expired() bool { return l.Expires != 0 && time.Now().Unix() >= l.Expires }
+func (l publicLink) file() shareRule {
+	kind := "file"
+	if l.Folder {
+		kind = "folder"
+	}
+	return shareRule{Kind: kind, Volume: l.Volume, Path: l.Path}
+}
+func (l publicLink) url() string            { return "https://" + l.Domain + "/d/" + l.Token }
+func (l publicLink) spent(count int64) bool { return l.Limit > 0 && count >= l.Limit }
+func (l publicLink) withoutStats() publicLink {
+	l.Downloads, l.Bytes = 0, 0
+	return l
+}
 func (l publicLink) open(disks []usbVolume) (*os.File, error) {
 	v, e := usbFind(disks, l.Volume)
 	if e != nil {
@@ -87,6 +105,14 @@ func (l publicLink) open(disks []usbVolume) (*os.File, error) {
 		return nil, e
 	}
 	info, e := f.Stat()
+	if e == nil && l.Folder {
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if ok && info.IsDir() && l.Path != "" && l.Path != v.Base && (l.Size < 0 || l.DirectoryID == st.Ino) {
+			return f, nil
+		}
+		f.Close()
+		return nil, E(usbMissing, 409)
+	}
 	if e != nil || !info.Mode().IsRegular() || (l.Size >= 0 && (info.Size() != l.Size || info.ModTime().UnixNano() != l.Modified)) {
 		f.Close()
 		return nil, E(usbMissing, 409)
@@ -108,6 +134,10 @@ func (l *publicLink) selectFile(volume, p string, disks []usbVolume) error {
 		return E(usbMissing, 409)
 	}
 	l.Size, l.Modified = st.Size(), st.ModTime().UnixNano()
+	if l.Folder {
+		l.DirectoryID = st.Sys().(*syscall.Stat_t).Ino
+		l.Size, l.Modified = 0, 0
+	}
 	return nil
 }
 func (c linkConfig) validate() error {
@@ -119,8 +149,15 @@ func (c linkConfig) validate() error {
 	seen := map[string]bool{}
 	for _, l := range c.Links {
 		if !l.valid() || !linkIDPattern.MatchString(l.ID) || !linkTokenPattern.MatchString(l.Token) || seen[l.ID] || seen[l.Token] ||
-			!validUSBShare(l.file()) || l.Expires < 0 || l.Downloads < 0 || l.Size < 0 || l.Password != "" && !linkHashPattern.MatchString(l.Password) {
+			!validUSBShare(l.file()) || l.Expires < 0 || l.Downloads < 0 || l.Size < 0 || l.Bytes < 0 || l.Limit < 0 || l.Limit > 1000000 || l.Folder != (l.DirectoryID != 0) || l.Password != "" && !linkHashPattern.MatchString(l.Password) {
 			return E("link_invalid")
+		}
+		if l.Folder {
+			for _, other := range c.Links {
+				if other.ID != l.ID && usbOverlap(l.file(), other.file()) {
+					return E("link_overlap", 409)
+				}
+			}
 		}
 		if p, ok := ports[l.Port]; ok && p != l.linkOrigin {
 			return E("link_busy", 409)
@@ -139,7 +176,7 @@ func (c linkConfig) validate() error {
 func (c linkConfig) revision() string {
 	links := slices.Clone(c.Links)
 	for i := range links {
-		links[i].Downloads = 0
+		links[i] = links[i].withoutStats()
 	}
 	return policyRevision(M{"links": links})
 }
@@ -228,7 +265,7 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 	action := gs(data, "action")
 	index := slices.IndexFunc(next.Links, func(x publicLink) bool { return x.ID == gs(data, "id") })
 	if action == "create" {
-		if len(data) != 12 {
+		if len(data) != 12 && len(data) != 15 {
 			return c, nil, E("link_invalid")
 		}
 		for _, k := range []string{"mode", "domain", "peer", "bind", "password", "volume", "path"} {
@@ -246,6 +283,13 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 			return c, nil, E("link_invalid")
 		}
 		l := publicLink{linkOrigin: origin, ID: randHex(16), Token: b64Token(), Expires: int64(exp)}
+		if len(data) == 15 {
+			folder, ok := data["folder"].(bool)
+			if !ok || !l.options(data) {
+				return c, nil, E("link_invalid")
+			}
+			l.Folder = folder
+		}
 		if pwd != "" {
 			l.Password = passwordHash(pwd)
 		}
@@ -270,7 +314,13 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 			return c, nil, e
 		}
 		return next, &next.Links[index], nil
-	} else if action != "replace" || len(data) != 6 || next.Links[index].expired() {
+	} else if action == "options" && len(data) == 6 {
+		l := &next.Links[index]
+		if l.expired() || !l.options(data) {
+			return c, nil, E("link_invalid")
+		}
+		return next, l, next.validate()
+	} else if action != "replace" || len(data) != 6 || next.Links[index].expired() || next.Links[index].Folder {
 		return c, nil, E("link_invalid")
 	}
 	selected := &next.Links[index]
@@ -281,6 +331,16 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 		return c, nil, e
 	}
 	return next, selected, nil
+}
+
+func (l *publicLink) options(data M) bool {
+	limit, ok := nativeInteger(data["limit"], 0, 1000000)
+	auto, valid := data["autoCheck"].(bool)
+	if !ok || !valid {
+		return false
+	}
+	l.Limit, l.AutoCheck = int64(limit), auto
+	return true
 }
 
 // The base name belongs to the router's own configurator. Native web
@@ -357,7 +417,16 @@ func (s *Service) publicLinks(data M) (M, error) {
 		if e != nil {
 			return nil, e
 		}
+		if link != nil && gs(data, "action") == "options" && !link.AutoCheck {
+			// Disabling checks must be possible even with the proxy offline.
+			link = nil
+		}
 		if link != nil {
+			if link.AutoCheck {
+				if b, ok := s.probePeer(snap); !ok || (link.Mode == "vps" && (link.PeerID == b.Peer || link.Peer == b.IP)) {
+					return nil, E("link_probe", 409)
+				}
+			}
 			if gs(data, "action") != "replace" && !validRouterLinkHost(link.Domain, hint) {
 				return nil, E("link_router_domain", 409)
 			}
@@ -400,9 +469,12 @@ func (s *Service) publicLinks(data M) (M, error) {
 		if f != nil {
 			f.Close()
 		}
+		status := a.public.lastProbe(l)
+		exhausted := l.spent(l.Downloads)
 		rows = append(rows, M{"id": l.ID, "mode": l.Mode, "domain": l.Domain, "port": l.Port, "bind": l.Bind, "peer": l.Peer, "volume": l.Volume, "path": l.Path,
-			"name": path.Base(l.Path), "expires": l.Expires, "protected": l.Password != "", "downloads": l.Downloads, "url": "https://" + l.Domain + "/d/" + l.Token,
-			"active": !l.expired() && a.public.active(l) && l.ready(snap, lan), "available": e == nil, "setup": native.status(l)})
+			"folder": l.Folder, "limit": l.Limit, "bytes": l.Bytes, "autoCheck": l.AutoCheck, "exhausted": exhausted, "lastCheck": status.when, "lastResult": status.code,
+			"name": path.Base(l.Path), "expires": l.Expires, "protected": l.Password != "", "downloads": l.Downloads, "url": l.url(),
+			"active": !l.expired() && !exhausted && a.public.active(l) && l.ready(snap, lan), "available": e == nil, "setup": native.status(l)})
 	}
 	_, enabled := s.probePeer(snap)
 	return M{"links": rows, "ip": ip, "lan": lan, "peers": peers, "suggest": p, "keendns": hint, "externalCheck": enabled,

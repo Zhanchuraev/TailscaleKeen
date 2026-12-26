@@ -53,6 +53,7 @@ function initSettingsSearch(){
   ['fleet','[data-fleet-tab="routers"]','Мои роутеры','другие роутеры все панели сравнение маршрутов конфликты нагрузка температура temperature routers fleet'],
   ['fleet','[data-fleet-tab="access"]','Доступ к роутеру','разрешения роутеры управление пробуждение wake router access'],
   ['fleet','[data-fleet-tab="updates"]','Обновление роутеров','расписание очередь автоматическое обновление откат история обновлений fleet updates schedule history'],
+  ['files','[data-file-tab="usb"]','Файловый менеджер','usb накопитель создать папку загрузить скачать переместить переименовать file manager upload download move rename folder'],
   ['files','[data-file-tab="taildrive"]','Сетевой диск','taildrive webdav общие папки usb network drive'],
   ['files','[data-file-tab="public"]','Публичные ссылки','keendns crazedns vps usb скачивание файла по ссылке download link'],
   ['files','#drop-title','Входящие','taildrop папка файлы получить download inbox'],

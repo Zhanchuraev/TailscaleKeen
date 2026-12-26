@@ -1,0 +1,222 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {fixture,capture}=require('./serve-browser.cjs');
+const volume='a'.repeat(64), revision='b'.repeat(64);
+const drive={id:volume,name:'Archive & Co.',base:''};
+const folder={name:'Документы',dir:true,size:0,stamp:'c'.repeat(64)};
+const file={name:'Notes #1 <em>&.txt',dir:false,size:12,modified:1777777777,stamp:'d'.repeat(64)};
+const fm=key=>'#usb-manager [data-fm='+key+']';
+const submit='#usb-manager dialog button[type=submit]';
+async function open(t,lang='en',options={}){
+ const {page}=await fixture(t,lang);
+ const s={volumes:[drive],files:[folder,file],reads:[],writes:[],targets:[{name:'Phone',ip:'100.64.1.5',id:'p1'}],...options};
+ await page.route('**/api/taildrop',route=>route.fulfill({json:{revision,targets:s.targets,files:[]}}));
+ await page.route('**/api/usb-manager',async route=>{
+  const req=route.request(),q=req.postDataJSON();
+  assert.equal(req.method(),'POST');
+  assert.equal(req.headers()['x-csrf-token'],'test');
+  if(q.action==='list'){
+   s.reads.push(q);
+   if(s.hold){const wait=s.hold;s.hold=null;await wait}
+   if(s.fail)return route.fulfill({status:409,json:{error:'usb_changed'}});
+   const path=q.path||s.volumes.find(v=>v.id===q.volume)?.base||'';
+   return route.fulfill({json:{volumes:s.volumes,path,entries:!q.volume?[]:q.offset?[file]:path?[]:s.files,
+    offset:q.offset||0,setup:!!s.setup,truncated:!!s.more&&!q.offset,free:2**30,next:128}});
+  }
+  s.writes.push(q);
+  if(s.unknown)return route.abort();
+  if(s.error)return route.fulfill({status:409,json:{error:s.error}});
+  if(q.action==='mkdir')s.files.push({name:q.name,dir:true,stamp:'z'.repeat(64)});
+  if(q.action==='move')s.files=s.files.flatMap(r=>r.name!==q.path?[r]:q.destination.includes('/')?[]:[{...r,name:q.destination}]);
+  return route.fulfill({json:{ok:true}});
+ });
+ await page.evaluate(()=>location.hash='files');
+ await page.click('[data-file-tab=usb]');
+ if(!options.hold)await page.waitForSelector(fm('volume'));
+ return {page,s};
+}
+for(const lang of ['ru','en'])test('USB manager · '+lang+' · drive, safe names, navigation and narrow widths',async t=>{
+ const {page,s}=await open(t,lang);
+ assert.equal(await page.textContent('#fm-title'),lang==='ru'?'Файловый менеджер':'File manager');
+ assert.equal(await page.locator('#usb-manager em').count(),0);
+ assert.match(await page.textContent('#usb-manager'),/Notes #1 <em>&.txt/);
+ const url=new URL(await page.getAttribute(fm('download'),'href'),page.url());
+ assert.equal(url.pathname,'/api/usb-download');
+ assert.deepEqual(Object.fromEntries(url.searchParams),{volume,path:file.name,stamp:file.stamp});
+ const fits=async()=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&!Array.from(document.querySelectorAll('#usb-manager dialog[open]')).some(e=>e.scrollWidth>e.clientWidth)),true);
+ for(const width of [320,390,1024,1440]){
+  await page.setViewportSize({width,height:820});
+  await page.evaluate(w=>document.documentElement.dataset.theme=w<420?'dark':'light',width);
+  await fits();
+  if(width===390||width===1440)await capture(page,'usb-'+lang+'-'+width);
+  await page.locator(fm('more')).last().click();
+  await fits();
+  await page.click(fm('rename'));
+  await fits();
+  await page.keyboard.press('Escape');
+ }
+ await page.click(fm('open'));
+ await page.waitForSelector(fm('up'));
+ assert.equal(s.reads.at(-1).path,folder.name);
+ await page.click(fm('up'));
+ await page.waitForSelector(fm('download'));
+ assert.equal(s.reads.at(-1).path,'');
+ assert.deepEqual(s.writes,[]);
+});
+
+test('USB manager creates a folder, moves a stamped item and never writes when cancelled',async t=>{
+ const {page,s}=await open(t);
+ await page.click(fm('mkdir'));
+ await page.fill(fm('name'),'../bad');
+ await page.click(submit);
+ assert.match(await page.textContent('#usb-manager [role=alert]'),/Check the name/);
+ await page.click(fm('cancel'));
+ assert.equal(s.writes.length,0);
+ await page.click(fm('mkdir'));
+ await page.fill(fm('name'),'Work');
+ await page.locator(submit).evaluate(b=>{b.click();b.click()});
+ await page.getByRole('button',{name:'Work',exact:true}).waitFor();
+ assert.deepEqual(s.writes,[{action:'mkdir',volume,path:'',name:'Work'}]);
+ await page.locator(fm('more')).nth(1).click();
+ await page.click(fm('move'));
+ await page.locator(fm('folder')).first().waitFor();
+ assert.ok(await page.isDisabled(submit));
+ await page.locator(fm('folder')).first().click();
+ await page.click(submit);
+ await page.waitForSelector(fm('download'),{state:'detached'});
+ assert.deepEqual(s.writes[1],{action:'move',volume,path:file.name,stamp:file.stamp,destination:folder.name+'/'+file.name});
+ assert.equal(s.writes.length,2);
+});
+test('USB manager prevents overwrite, preserves the rename and requires a fresh listing after stale metadata',async t=>{
+ const {page,s}=await open(t,'en',{error:'usb_exists'});
+ await page.locator(fm('more')).last().click();
+ await page.click(fm('rename'));
+ await page.fill(fm('name'),'draft.txt');
+ await page.click(submit);
+ await page.waitForSelector('#usb-manager [role=alert]:not(:empty)');
+ assert.match(await page.textContent('#usb-manager [role=alert]'),/name is in use/);
+ assert.equal(await page.inputValue(fm('name')),'draft.txt');
+ s.error='usb_changed';
+ await page.click(submit);
+ await page.waitForSelector(fm('status'));
+ assert.match(await page.textContent(fm('status')),/folder changed/);
+ assert.equal(s.writes.length,2);
+ await page.waitForSelector(fm('download'));
+ assert.deepEqual(s.writes[0],{action:'move',volume,path:file.name,stamp:file.stamp,destination:'draft.txt'});
+});
+test('USB manager sends the selected USB file directly to the chosen Taildrop peer',async t=>{
+ const {page,s}=await open(t);
+ await page.locator(fm('more')).last().click();
+ await page.click(fm('send'));
+ assert.ok(await page.isDisabled(submit));
+ await page.selectOption(fm('target'),'p1');
+ await page.click(submit);
+ await page.waitForSelector(fm('status'));
+ assert.match(await page.textContent(fm('status')),/File sent via Taildrop/);
+ assert.deepEqual(s.writes,[{action:'send',volume,path:file.name,stamp:file.stamp,target:'p1',revision}]);
+});
+test('USB manager streams raw upload with CSRF only after confirmation',async t=>{
+ const {page}=await open(t);
+ const sent=[];
+ let release;
+ const uploading=new Promise(resolve=>{release=resolve});
+ await page.route('**/api/usb-upload?*',async route=>{
+  const req=route.request();
+  sent.push({fields:Object.fromEntries(new URL(req.url()).searchParams),csrf:req.headers()['x-csrf-token'],type:req.headers()['content-type'],bytes:req.postDataBuffer()?.toString()});
+  await uploading;
+  return route.fulfill({json:{ok:true}});
+ });
+ const upload={name:'test # 1.txt',mimeType:'text/plain',buffer:Buffer.from('abc')};
+ await page.setInputFiles(fm('file'),upload);
+ await page.click(fm('cancel'));
+ assert.deepEqual(sent,[]);
+ await page.setInputFiles(fm('file'),upload);
+ const req=page.waitForRequest(r=>r.url().includes('/api/usb-upload?'));
+ await page.click(submit);
+ await req;
+ await page.waitForSelector(fm('pending'));
+ assert.ok(await page.isDisabled(submit));
+ release();
+ await page.waitForSelector(fm('status'));
+ assert.deepEqual(sent,[{fields:{volume,path:'',name:upload.name,size:'3'},csrf:'test',type:'application/octet-stream',bytes:'abc'}]);
+});
+for(const isFolder of [false,true])test('USB manager opens a public '+(isFolder?'folder':'file')+' draft without posting it',async t=>{
+ const {page,s}=await open(t);
+ const methods=[];
+ await page.route('**/api/public-links',route=>{
+  methods.push(route.request().method());
+  return route.fulfill({json:{links:[],peers:[],lan:[],revision:'r',suggest:18100}});
+ });
+ await page.route('**/api/share-usb-list',route=>{
+  const data=route.request().postDataJSON();
+  return route.fulfill({json:{volumes:[drive],path:data.path,entries:data.path?[]:[file,folder]}});
+ });
+ await page.locator(fm('publish')).nth(isFolder?0:1).click();
+ await page.waitForSelector('#public-links [data-usb=selected]');
+ assert.equal(await page.inputValue('#public-links [name=kind]'),isFolder?'folder':'file');
+ assert.ok((await page.textContent('#public-links [data-usb=selected]')).endsWith(isFolder?folder.name:file.name));
+ assert.deepEqual(methods,['GET']);
+ assert.deepEqual(s.writes,[]);
+});
+test('USB manager empty list, paginated results, disconnected drive and lost acknowledgement',async t=>{
+ const {page,s}=await open(t,'en',{volumes:[]});
+ assert.ok(await page.isDisabled(fm('volume')));
+ assert.equal(await page.locator(fm('upload')).count(),0);
+ s.volumes=[drive];s.more=true;
+ await page.click(fm('reload'));
+ await page.click(fm('next'));
+ await page.waitForSelector(fm('previous'));
+ assert.equal(s.reads.at(-1).offset,128);
+ s.fail=true;
+ await page.click(fm('reload'));
+ await page.waitForSelector(fm('drives'));
+ assert.equal(await page.locator(fm('download')).count(),0);
+ s.fail=false;s.unknown=true;
+ await page.click(fm('drives'));
+ await page.click(fm('mkdir'));
+ await page.fill(fm('name'),'Folder');
+ await page.click(submit);
+ await page.waitForSelector(fm('status'));
+ assert.match(await page.textContent(fm('status')),/Result unknown/);
+ await page.waitForSelector(fm('volume'));
+ assert.equal(s.writes.length,1);
+});
+test('USB manager discards late results after changing file tabs',async t=>{
+ let release;
+ const hold=new Promise(resolve=>{release=resolve});
+ const {page,s}=await open(t,'en',{hold});
+ await page.click('[data-file-tab=taildrop]');
+ release();
+ await page.waitForSelector('#drop-refresh');
+ assert.equal(await page.locator('#usb-manager').count(),0);
+ assert.deepEqual(s.writes,[]);
+});
+
+test('USB manager prepares a restricted Entware folder only after confirmation',async t=>{
+ const {page,s}=await open(t,'en',{volumes:[{...drive,base:'share/tsk-public'}],setup:true});
+ const calls=[];
+ await page.route('**/api/share-usb-prepare',route=>{
+  s.setup=false;
+  calls.push(route.request().postDataJSON());
+  return route.fulfill({json:{ok:true}});
+ });
+ await page.click(fm('prepare'));
+ await page.click(fm('cancel'));
+ assert.deepEqual(calls,[]);
+ await page.click(fm('prepare'));
+ await page.click(submit);
+ await page.waitForSelector(fm('upload'));
+ assert.deepEqual(calls,[{volume,confirm:true}]);
+ assert.equal(await page.locator(fm('up')).count(),0);
+ assert.equal(s.writes.length,0);
+});
+test('USB manager no eligible recipient means no Taildrop request can be submitted',async t=>{
+ const {page,s}=await open(t,'en',{targets:[]});
+ await page.locator(fm('more')).last().click();
+ await page.click(fm('send'));
+ await page.waitForSelector('#usb-manager [role=alert]:not(:empty)');
+ assert.ok(await page.isDisabled(fm('target')));
+ assert.ok(await page.isDisabled(submit));
+ assert.equal(s.writes.length,0);
+});

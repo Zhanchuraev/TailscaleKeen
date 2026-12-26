@@ -33,7 +33,12 @@ async function panel(t,lang,links=[],dnsAccess,externalCheck){
     const old=s.links.find(v=>v.id===b.id).domain;
     s.links=s.links.map(v=>v.domain===old?{...v,domain:b.domain,url:v.url.replace('https://'+old+'/','https://'+b.domain+'/')}:v);
    }
-   if(b.action==='create')s.links.push({...sample,id:'i'+writes.length,name:b.path,path:b.path,mode:b.mode,domain:b.domain,port:b.port,peer:b.peer,bind:b.bind||s.ip,protected:!!b.password,expires:b.expires});
+   if(b.action==='create')s.links.push({...sample,id:'i'+writes.length,name:b.path,path:b.path,mode:b.mode,domain:b.domain,port:b.port,peer:b.peer,bind:b.bind||s.ip,protected:!!b.password,expires:b.expires,downloads:0,folder:b.folder,autoCheck:b.autoCheck,limit:b.limit,bytes:0});
+   if(b.action==='options')s.links=s.links.map(v=>{
+    if(v.id!==b.id)return v;
+    const exhausted=b.limit>0&&b.limit<=v.downloads;
+    return {...v,limit:b.limit,autoCheck:b.autoCheck,exhausted,active:!exhausted};
+   });
    if(b.action==='replace')s.links=s.links.map(v=>v.id===b.id?{...v,path:b.path,name:b.path}:v);
    if(b.action==='revoke')s.links=s.links.filter(v=>v.id!==b.id);
   }
@@ -41,7 +46,7 @@ async function panel(t,lang,links=[],dnsAccess,externalCheck){
  });
  await page.route('**/api/share-usb-list',route=>{
   const q=route.request().postDataJSON();
-  return route.fulfill({json:{volumes:[{id:volume,name:'USB',base:''}],entries:q.volume?[{name:'a<em>1.pdf',size:23000},{name:'edit.zip',size:47}]:[],path:q.path}});
+  return route.fulfill({json:{volumes:[{id:volume,name:'USB',base:''}],entries:q.volume&&!q.path?[{name:'a<em>1.pdf',size:23000},{name:'edit.zip',size:47},{name:'Docs<em>',dir:true}]:[],path:q.path}});
  });
  await page.evaluate(()=>location.hash='files');
  await page.click('[data-file-tab=public]');
@@ -85,7 +90,7 @@ test('KeenDNS uses a dedicated port, requires explicit consent and keeps links p
  await page.click(submit);
  await page.click(cmd('apply'));
  await page.waitForSelector(cmd('copy'));
- assert.deepEqual(writes,[{action:'create',mode:'keendns',domain:sample.domain,bind:'192.168.1.1',port:18100,peer:'',password:'',expires:0,confirm:true,revision:'first',volume,path:'a<em>1.pdf'}]);
+ assert.deepEqual(writes,[{action:'create',mode:'keendns',domain:sample.domain,bind:'192.168.1.1',port:18100,peer:'',password:'',expires:0,confirm:true,revision:'first',volume,path:'a<em>1.pdf',folder:false,limit:0,autoCheck:false}]);
  assert.equal(await page.locator('#public-links em').count(),0);
  assert.ok(!(await page.innerHTML('#public-links')).includes(token));
  await page.evaluate(()=>{document.execCommand=()=>{window.copied=window.getSelection().toString();return true}});
@@ -189,7 +194,7 @@ test('VPS requires a source and accepts a password and future local date; errors
  await page.click(cmd('apply'));
  await page.waitForSelector(cmd('copy'));
  assert.equal(writes.length,2);
- assert.deepEqual(writes[1],{action:'create',mode:'vps',domain:'edge.example',port:18101,bind:'',peer:'100.64.1.5',password:'sample-test-only',expires:await page.evaluate(()=>Date.parse('2035-01-01T12:00')/1000),path:'edit.zip',volume,confirm:true,revision:'first'});
+ assert.deepEqual(writes[1],{action:'create',mode:'vps',domain:'edge.example',port:18101,bind:'',peer:'100.64.1.5',password:'sample-test-only',expires:await page.evaluate(()=>Date.parse('2035-01-01T12:00')/1000),path:'edit.zip',volume,confirm:true,revision:'first',folder:false,limit:0,autoCheck:false});
  assert.ok(!(await page.innerHTML('#public-links')).includes('sample-test-only'));
 });
 test('Saved domains share a port; replacing and revoking a file require a separate confirmation',async t=>{
@@ -302,7 +307,7 @@ test('Internet check requires a configured verifier and an active file and only 
  assert.ok(requests.every(url=>url.startsWith('http://router.test/')&&!url.includes(token)));
  assert.ok(!(await page.innerHTML('#public-links')).includes(token));
  assert.equal(await page.locator(cmd('result')+':visible').count(),1);
- assert.match(await page.textContent('#public-links'),/Полных скачиваний · 3/);
+ assert.match(await page.textContent(cmd('stats')),/Скачиваний · 3/);
  await responsive(page);
  s.result='local';
  await page.click(cmd('check'));
@@ -403,5 +408,133 @@ test('Native setup remains hidden for VPS, unsupported and conflicting domains',
  assert.equal(await page.locator(cmd('setup')).count(),0);
  assert.match(await page.textContent('#public-links'),/Name or port in use/);
  await responsive(page);
+ assert.deepEqual(writes,[]);
+});
+test('Switching from file to folder clears the old selection, requires explicit review and includes future files',async t=>{
+ const {page,writes}=await panel(t,'ru',[],'direct',true);
+ await page.click(cmd('new'));
+ await page.click('[data-usb-item="1"]');
+ assert.ok(await page.isEnabled(submit));
+ assert.equal(await page.isChecked(field('autoCheck')),false);
+ await page.selectOption(field('kind'),'folder');
+ assert.ok(await page.isDisabled(submit));
+ assert.match(await page.textContent(cmd('folder-warning')),/вложенным папкам.*позже/);
+ await page.getByRole('button',{name:'Docs<em>/'}).click();
+ assert.ok(await page.isDisabled(submit));
+ await page.click('[data-usb=choose]');
+ await page.fill(field('limit'),'1000001');
+ assert.ok(await page.isDisabled(submit));
+ await page.fill(field('limit'),'5');
+ await page.check(field('autoCheck'));
+ await responsive(page);
+ await page.click(submit);
+ assert.match(await page.textContent('#public-links dialog'),/вложенным папкам.*позже.*Лимит|Лимит.*вложенным папкам.*позже/s);
+ await page.click(cmd('back'));
+ assert.deepEqual(writes,[]);
+ await page.click(submit);
+ await page.click(cmd('apply'));
+ await page.waitForSelector(cmd('copy'));
+ assert.deepEqual(writes,[{action:'create',mode:'keendns',domain:sample.domain,bind:'127.0.0.1',port:18101,peer:'',password:'',expires:0,volume,path:'Docs<em>',folder:true,limit:5,autoCheck:true,revision:'first',confirm:true}]);
+ assert.equal(await page.locator('#public-links em').count(),0);
+ assert.equal(await page.locator(cmd('replace')).count(),0);
+ assert.match(await page.textContent('#public-links'),/Ожидается первая проверка/);
+ assert.match(await page.textContent(cmd('stats')),/0 \/ 5.*Передано/s);
+});
+test('Link options report downloaded bytes, warn before closure, and allow access to be restored after exhaustion',async t=>{
+ const {page,writes,s}=await panel(t,'en',[{...sample,bytes:4800,limit:4,autoCheck:true,lastCheck:1700000000,lastResult:'tls'}],'direct',true);
+ assert.match(await page.textContent(cmd('stats')),/3 \/ 4.*Sent 4.8/s);
+ await page.click(cmd('auto')+' summary');
+ assert.match(await page.textContent(cmd('auto')),/Failed.*certificate/s);
+ await page.click(cmd('options'));
+ assert.ok(await page.isDisabled(cmd('apply')));
+ for(const v of ['-1','1.5','1000001']){
+  await page.fill(field('limit'),v);
+  assert.ok(await page.isDisabled(cmd('apply')));
+ }
+ await page.fill(field('limit'),'3');
+ assert.match(await page.textContent(cmd('impact')),/close access/);
+ await page.click(cmd('back'));
+ assert.deepEqual(writes,[]);
+ await page.click(cmd('options'));
+ await page.fill(field('limit'),'3');
+ await page.click(cmd('apply'));
+ await page.waitForSelector(cmd('copy'),{state:'detached'});
+ assert.equal(await page.locator(cmd('qr')).count(),0);
+ assert.match(await page.textContent('#public-links'),/Limit reached/);
+ assert.deepEqual(writes,[{action:'options',id:'a',confirm:true,revision:'first',limit:3,autoCheck:true}]);
+ s.externalCheck=false;
+ await page.click(cmd('reload'));
+ await page.click(cmd('options'));
+ await page.fill(field('limit'),'');
+ assert.match(await page.textContent(cmd('impact')),/downloads again/);
+ await page.uncheck(field('autoCheck'));
+ await responsive(page);
+ await page.click(cmd('apply'));
+ await page.waitForSelector(cmd('copy'));
+ assert.deepEqual(writes[1],{action:'options',id:'a',confirm:true,revision:'first-2',limit:0,autoCheck:false});
+ assert.match(await page.textContent(cmd('stats')),/Downloads.*3.*Sent 4.8/s);
+ await page.click(cmd('options'));
+ assert.equal(await page.locator(field('autoCheck')).count(),0);
+});
+test('QR uses a local authenticated request and an isolated SVG image, never an external URL',async t=>{
+ const {page,writes}=await panel(t,'ru',[{...sample,protected:true}]);
+ const calls=[],urls=[];
+ page.on('request',req=>urls.push(req.url()));
+ await page.route('**/api/public-link-qr',r=>{
+  const q=r.request();
+  assert.equal(q.method(),'POST');
+  assert.equal(q.headers()['x-csrf-token'],'test');
+  calls.push(q.postDataJSON());
+  return r.fulfill({json:{svg:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 23 23"><rect x="1" width="21" height="21"/><script>window.injected=true</script></svg>'}});
+ });
+ await page.click(cmd('qr'));
+ await page.waitForSelector('dialog .pl-qr:visible');
+ assert.match(await page.textContent('#public-links dialog'),/Передайте пароль отдельно/);
+ assert.ok((await page.getAttribute('.pl-qr','src')).startsWith('data:image/svg+xml'));
+ assert.equal(await page.locator('#public-links dialog svg, #public-links dialog script').count(),0);
+ assert.deepEqual(calls,[{id:'a',revision:'first'}]);
+ assert.ok(urls.every(u=>u.startsWith('http://router.test/')&&!u.includes(token)));
+ await responsive(page);
+ await page.click(cmd('close'));
+ await page.waitForSelector('.pl-qr',{state:'detached'});
+ assert.deepEqual(writes,[]);
+});
+test('Closing a QR dialog prevents late results from reopening it, errors do not show broken codes',async t=>{
+ const {page}=await panel(t,'en',[{...sample}]);
+ let release;
+ const received=new Promise(resolve=>{
+  void page.route('**/api/public-link-qr',route=>{
+   release=()=>route.fulfill({json:{svg:'<svg xmlns="http://www.w3.org/2000/svg"/>'}});
+   resolve();
+  });
+ });
+ await page.click(cmd('qr'));
+ await received;
+ await page.keyboard.press('Escape');
+ await release();
+ await page.waitForSelector('#public-links dialog',{state:'detached'});
+ await page.route('**/api/public-link-qr',route=>route.fulfill({status:409,json:{error:'link_changed'}}));
+ await page.click(cmd('qr'));
+ await page.waitForSelector(cmd('qr-status')+'.warn');
+ assert.match(await page.textContent(cmd('qr-status')),/Links changed/);
+ assert.ok(await page.isHidden('.pl-qr'));
+});
+test('USB manager selection prefills the draft exactly once and never publishes on navigation',async t=>{
+ const {page,writes}=await panel(t,'en');
+ await page.evaluate(async volume=>{
+  const root=document.querySelector('#file-content');
+  root.innerHTML=publicLinks.render();
+  await publicLinks.bind(root,{volume,path:'Reports/Annual',folder:true});
+ },volume);
+ assert.equal(await page.inputValue(field('kind')),'folder');
+ await page.waitForSelector('[data-usb=selected]');
+ assert.match(await page.textContent('[data-usb=selected]'),/Reports\/Annual/);
+ await page.click(submit);
+ assert.match(await page.textContent('dialog[open]'),/including those you add later/);
+ await page.click(cmd('back'));
+ await page.click(cmd('cancel'));
+ await page.click(cmd('new'));
+ assert.equal(await page.inputValue(field('kind')),'file');
+ assert.ok(await page.isDisabled(submit));
  assert.deepEqual(writes,[]);
 });

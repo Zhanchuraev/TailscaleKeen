@@ -61,7 +61,8 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		}
 		return
 	}
-	if !ok || !linkTokenPattern.MatchString(token) {
+	token, child, sub := strings.Cut(token, "/")
+	if !ok || !linkTokenPattern.MatchString(token) || sub && child == "" {
 		reject()
 		return
 	}
@@ -69,11 +70,11 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		reject()
 		return
 	}
-	if s.replyLinkCheck(h, w, r, token) {
+	if !sub && s.replyLinkCheck(h, w, r, token) {
 		return
 	}
 	grant := h.grant(token)
-	if grant == nil || grant.ctx.Err() != nil || grant.link.expired() || h.dead.Load() {
+	if grant == nil || grant.ctx.Err() != nil || grant.link.expired() || h.dead.Load() || grant.link.spent(grant.count.Load()) || sub && !grant.link.Folder {
 		reject()
 		return
 	}
@@ -128,12 +129,21 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		reject()
 		return
 	}
-	servePublicFile(grant, w, r, f)
+	if l.Folder {
+		v, err := usbFind(volumes, l.Volume)
+		if err != nil || !s.servePublicChild(v, f, grant, w, r, child) {
+			reject()
+		}
+		return
+	}
+	s.servePublicFile(grant, w, r, f, l)
 }
 
-// Count complete transfers only. HEAD, partial transfers, failed writes
-// and conditional requests never increment the download counter.
+// Unlimited links count completed 200 responses. Limited links charge
+// at the start of a GET, including an interrupted download.
 type linkWriter struct {
+	reserve func() bool
+	denied  bool
 	http.ResponseWriter
 	grant   *linkGrant
 	status  int
@@ -142,6 +152,18 @@ type linkWriter struct {
 
 func (w *linkWriter) WriteHeader(n int) {
 	if w.status == 0 {
+		if w.grant.link.Limit > 0 {
+			w.Header().Set("Accept-Ranges", "none")
+			if n == http.StatusOK && w.reserve != nil && !w.reserve() {
+				w.status = http.StatusNotFound
+				w.denied = true
+				for _, k := range []string{"Content-Type", "Content-Length", "Content-Disposition", "ETag", "Last-Modified"} {
+					w.Header().Del(k)
+				}
+				http.Error(w.ResponseWriter, "Not found", http.StatusNotFound)
+				return
+			}
+		}
 		w.status = n
 		w.ResponseWriter.WriteHeader(n)
 	}
@@ -153,13 +175,15 @@ func (w *linkWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
+	if w.denied {
+		return 0, io.ErrClosedPipe
+	}
 	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(45 * time.Second))
 	n, e := w.ResponseWriter.Write(b)
 	w.written += int64(n)
 	return n, e
 }
-func servePublicFile(g *linkGrant, w http.ResponseWriter, r *http.Request, f *os.File) {
-	l := g.link
+func (s *Service) servePublicFile(g *linkGrant, w http.ResponseWriter, r *http.Request, f *os.File, l publicLink) {
 	name := path.Base(l.Path)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
@@ -183,8 +207,55 @@ func servePublicFile(g *linkGrant, w http.ResponseWriter, r *http.Request, f *os
 		}
 	}()
 	out := &linkWriter{ResponseWriter: w, grant: g}
+	if l.Limit > 0 {
+		r = r.Clone(r.Context())
+		r.Header.Del("Range")
+		r.Header.Del("If-Range")
+		if r.Method == http.MethodGet {
+			out.reserve = func() bool { return s.reserveLinkDownload(g) }
+		}
+	}
 	http.ServeContent(out, r, name, time.Unix(0, l.Modified), f)
-	if r.Method == http.MethodGet && out.status == http.StatusOK && out.written == l.Size && ctx.Err() == nil && r.Context().Err() == nil {
+	if g.traffic != nil && r.Method == http.MethodGet && (out.status == 200 || out.status == 206) {
+		g.traffic.Add(out.written)
+	}
+	if l.Limit == 0 && r.Method == http.MethodGet && out.status == http.StatusOK && out.written == l.Size && ctx.Err() == nil && r.Context().Err() == nil {
 		g.count.Add(1)
 	}
+}
+
+// Persist a limited download before sending its first byte. Serialize against
+// concurrent requests and changes to the grant, never during the transfer.
+func (s *Service) reserveLinkDownload(g *linkGrant) bool {
+	a := &s.shares
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	l := g.link
+	if a.stopped || s.updateActive() || g.ctx.Err() != nil || l.expired() || l.Limit <= 0 {
+		return false
+	}
+	h := a.public.servers[l.Port]
+	if h == nil || h.dead.Load() || h.grant(l.Token) != g {
+		return false
+	}
+	cfg, err := s.readLinks()
+	if err != nil {
+		return false
+	}
+	a.public.merge(&cfg)
+	for i, item := range cfg.Links {
+		if item.withoutStats() != l {
+			continue
+		}
+		if l.spent(item.Downloads) {
+			return false
+		}
+		cfg.Links[i].Downloads++
+		if writeJSON(s.linkPath(), cfg) != nil {
+			return false
+		}
+		g.count.Store(cfg.Links[i].Downloads)
+		return true
+	}
+	return false
 }

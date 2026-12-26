@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path"
 	"syscall"
 )
 
@@ -135,7 +136,9 @@ func (s *Service) copyUSBNew(ctx context.Context, v usbVolume, dir, name string,
 	if size > dropMax {
 		return E(dropUSBLimit, 413)
 	}
-	if !usbIdentity.MatchString(v.ID) || size < 0 || dir == "" || !dropName(name) || !usbComponent(name) || !v.allows(dir) || !v.allows(dir+"/"+name) || open == nil || permitted == nil {
+	// Only the manager may explicitly select a data disk root (dir == "").
+	// v.allows rejects it for Entware. Validate both components before joining.
+	if !usbIdentity.MatchString(v.ID) || size < 0 || !dropName(name) || !usbComponent(name) || !v.allows(dir) || !v.allows(path.Join(dir, name)) || open == nil || permitted == nil {
 		return E(dropUSBBad)
 	}
 	if !s.dropSaving.CompareAndSwap(false, true) {

@@ -87,23 +87,42 @@ func (t *dropUSBStaged) commit(name string, size int64) error {
 		if st.Nlink != 1 || !t.namedInode(st) {
 			return syscall.EIO
 		}
-		from, _ := syscall.BytePtrFromString(t.temp)
-		// The frozen Go syscall package lacks SYS_RENAMEAT2 on linux/amd64.
-		var renameat2 uintptr
-		switch runtime.GOARCH {
-		case "arm64":
-			renameat2 = 276
-		case "amd64":
-			renameat2 = 316
-		default:
-			return syscall.ENOSYS
+		if err := usbRenameNew(t.parent, t.temp, t.parent, name); err != nil {
+			return err
 		}
-		const renameNoReplace = 1
-		_, _, errno = syscall.Syscall6(renameat2, uintptr(t.parent), uintptr(unsafe.Pointer(from)), uintptr(t.parent), uintptr(unsafe.Pointer(to)), renameNoReplace, 0)
 	}
 	if errno != 0 {
 		return errno
 	}
 	t.temp = ""
+	return nil
+}
+
+// Both directories must be pinned descriptors on the selected USB volume.
+// Never emulate RENAME_NOREPLACE with a check followed by plain rename.
+func usbRenameNew(oldDir int, oldName string, newDir int, newName string) error {
+	from, err := syscall.BytePtrFromString(oldName)
+	if err != nil {
+		return err
+	}
+	to, err := syscall.BytePtrFromString(newName)
+	if err != nil {
+		return err
+	}
+	// The frozen Go syscall package lacks SYS_RENAMEAT2 on linux/amd64.
+	var renameat2 uintptr
+	switch runtime.GOARCH {
+	case "arm64":
+		renameat2 = 276
+	case "amd64":
+		renameat2 = 316
+	default:
+		return syscall.ENOSYS
+	}
+	const renameNoReplace = 1
+	_, _, errno := syscall.Syscall6(renameat2, uintptr(oldDir), uintptr(unsafe.Pointer(from)), uintptr(newDir), uintptr(unsafe.Pointer(to)), renameNoReplace, 0)
+	if errno != 0 {
+		return errno
+	}
 	return nil
 }

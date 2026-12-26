@@ -70,7 +70,7 @@ const shareUSB=(()=>{
     <div class="actions">
      ${path&&path!==disk.base?`<button type="button" data-usb="up">↑ ${t('Выше','Up')}</button>`:''}
      <span class="recovery-hint">${E('/'+path)}</span>
-     ${!asFile&&path?`<button type="button" data-usb="choose">${t('Выбрать эту папку','Use this folder')}</button>`:''}
+     ${!asFile&&path&&(draft.purpose!=='public'||path!==disk.base)?`<button type="button" data-usb="choose">${t('Выбрать эту папку','Use this folder')}</button>`:''}
     </div>
     ${controls?`<div class="table-wrap"><table class="table serve-table"><thead><tr><th>${t('Имя','Name')}</th><th>${t('Размер','Size')}</th></tr></thead><tbody>${controls}</tbody></table></div>`:`<p class="small muted">${empty}</p>`}
     <div class="actions">

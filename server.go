@@ -39,6 +39,7 @@ var staticFiles = map[string]string{
 	"fleet.js":           "text/javascript; charset=utf-8",
 	"admin.js":           "text/javascript; charset=utf-8",
 	"file-queue.css":     "text/css; charset=utf-8",
+	"usb-manager.css":    "text/css; charset=utf-8",
 	"admin.css":          "text/css; charset=utf-8",
 	"search.js":          "text/javascript; charset=utf-8",
 	"wake.js":            "text/javascript; charset=utf-8",
@@ -51,6 +52,7 @@ var staticFiles = map[string]string{
 	"share-usb.js":       "text/javascript; charset=utf-8",
 	"service-shares.js":  "text/javascript; charset=utf-8",
 	"public-links.js":    "text/javascript; charset=utf-8",
+	"usb-manager.js":     "text/javascript; charset=utf-8",
 	"service-backups.js": "text/javascript; charset=utf-8",
 	"client_extra.js":    "text/javascript; charset=utf-8",
 	"i18n.js":            "text/javascript; charset=utf-8",
@@ -432,6 +434,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.write(w, r, jsonReply(500, M{"error": "Внутренняя ошибка панели. Подробности доступны администратору."}))
 		}
 	}()
+	if r.URL.Path == "/api/usb-manager" || r.URL.Path == "/api/usb-upload" || r.URL.Path == "/api/usb-download" {
+		a.serveUSBManager(w, r, usbDisks)
+		return
+	}
 	if r.URL.Path == "/api/taildrop" || strings.HasPrefix(r.URL.Path, "/api/taildrop/") {
 		a.serveTaildrop(w, r)
 		return
@@ -727,6 +733,8 @@ func (a *App) doPost(r *http.Request) reply {
 		result, err = svc.readServiceCatalog(r.Context(), data)
 	case path == "/api/public-links":
 		result, err = svc.publicLinks(data)
+	case path == "/api/public-link-qr":
+		result, err = svc.publicLinkQR(data)
 	case path == "/api/share-usb-list":
 		result, err = svc.shareUSBList(data)
 	case path == "/api/share-usb-prepare":

@@ -1,5 +1,21 @@
 # Изменения
 
+## 1.46.0
+
+**Русский**
+
+- **Файлы → Файловый менеджер**. Просматривайте накопители USB, загружайте и скачивайте файлы, создавайте папки, переименовывайте и переносите объекты в пределах одного диска. Отправляйте файлы через Taildrop или открывайте черновик публичной ссылки.
+- **Публичные ссылки**. Публикуйте файлы и отдельные папки с вложенными каталогами. В ссылку на папку попадут и новые файлы. Подтверждение обязательно. QR-код создаётся локально.
+- Задайте предел скачиваний и следите за переданным объёмом. При лимите учитывается начало скачивания, докачка отключена. Без лимита счётчик учитывает завершённые полные ответы.
+- Для каждой ссылки можно включить ежечасную проверку через отдельный VPS. По умолчанию она выключена. Обновление не включает публикации. [Настройка и ограничения](https://github.com/Zhanchuraev/TailscaleKeen/blob/v1.46.0/docs/public-links.ru.md).
+
+**English**
+
+- **Files → File manager**. Browse USB drives, upload and download, create folders, rename and move items on the same drive, send files via Taildrop or prepare a public link.
+- Public links now support folders, including future files and subfolders, with explicit confirmation. Generate a QR code locally.
+- Track traffic and set a download limit. Limited links count downloads when they start and disable resume. Unlimited links count complete full responses.
+- Optionally check a link hourly through a separate VPS. No links or scheduled checks are enabled by upgrading. [Setup and limits](https://github.com/Zhanchuraev/TailscaleKeen/blob/v1.46.0/docs/public-links.md).
+
 ## 1.44.0
 
 **Русский**

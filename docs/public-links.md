@@ -1,19 +1,21 @@
-# Public links to USB files
+# Public links to USB files and folders
 
-Use **Files → Public links** to share a single file with people outside the VPN. The file stays on the attached drive. The router and drive must be online. Configure HTTPS once per dedicated download domain. Never point a public application at the management port.
+Use **Files → Public links** to share a file or folder with people outside the VPN. The data stays on the attached drive. The router and drive must be online. Configure HTTPS once per dedicated download domain. Never point a public application at the management port.
 
 ### If you see the router login
 
 1. Select **Change domain** and check the suggested `files` subdomain and HTTPS port, for example `files.router.example:8443`. This updates the address of every link on that endpoint and preserves the tokens, counters, passwords and expiration times. The old address does not redirect. Revoke a link if its token has leaked.
 2. For the registered router name, a loopback listener on `127.0.0.1` and a port from 18100 to 18399, **Set up on router** can add a persistent web application. Review every file at this address before confirming public access without router login. Resolve any pending changes in the native configurator first. If unavailable, use manual setup below.
-3. Use **Check link**. This sends a one-time HTTPS challenge without the file token or password and leaves the download count unchanged. When the router resolves its own domain to a non-public address or cannot connect, the panel can check its configured `files` application locally with TLS certificate verification. A local result confirms only the router-side configuration. Copy the new link and test it from a phone without Wi-Fi or VPN.
+3. Use **Check from router**. This sends a one-time HTTPS challenge without the file token or password and leaves the download count unchanged. When the router resolves its own domain to a non-public address or cannot connect, the panel can check its configured `files` application locally with TLS certificate verification. A local result confirms only the router-side configuration. Copy the new link and test it from a phone without Wi-Fi or VPN.
 4. After revoking all links, remove the unused application under **Domain name** before reusing its port for another service.
 
 ## Check from the internet
 
 **Check from router** tests the router's own path. **Check from the internet** requires an independent Linux VPS on your tailnet, with direct WAN egress. Choose a different VPS if this one already proxies the download.
 
-After confirming that the USB file is present, the router sends only the domain with its port and a one-time challenge over Tailscale. The VPS checks public IPv4 DNS and HTTPS, verifies the certificate and reads a byte range of a synthetic response at `/d/check/<challenge>`. The panel verifies the 43 returned bytes. No file token, password or file contents are sent, and the download counter stays unchanged. Test large transfers and the recipient's password separately.
+After confirming that the USB file or folder is present, the router sends only the domain with its port and a one-time challenge over Tailscale. The VPS checks public IPv4 DNS and HTTPS, verifies the certificate and reads a byte range of a synthetic response at `/d/check/<challenge>`. The panel verifies the 43 returned bytes. No file token, password or file contents are sent, and the download counter stays unchanged. Test large transfers and the recipient's password separately.
+
+For automatic monitoring, open the link's **Settings** and enable **Check from the internet every hour**. This optional switch is off by default and requires the independent probe service. The router checks active links in turn even when the browser is closed. Checks stop when the link expires or reaches its limit. Select **Refresh** to see the last external check and its time. Results are held in memory and reset on panel restart.
 
 ### Operator setup
 
@@ -67,10 +69,27 @@ location / { return 404; }
 
 Use `nginx -t` before applying. Keep URLs out of error logs and intermediaries, and disable caching. See [nginx proxy documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html).
 
-## Share, replace or revoke
+## Create a link
 
-- Multiple links can share one endpoint. Select its existing address for additional files. Use a separate directory outside private shares. On the Entware drive use `/opt/share/tsk-public`.
-- Each URL has the form `https://files.example.org/d/<random-token>`. Anyone with the URL can download an unprotected file. For optional HTTP Basic authentication use the username `file` and send the password separately. Expiration uses local browser time.
-- Confirm, copy the link and verify a download from a cellular network with VPN disabled. The status shows local readiness only. The counter tracks complete GET 200 responses sent by the router, excluding HEAD and partial responses. The latest counts may be lost on power failure.
-- Replacing the file preserves the URL, password, expiry and count. Re-select a file after its size or modification time changes. Revocation does not erase previously downloaded copies. Remove unused upstream mappings before reusing a backend port.
-- The router supports 64 links on up to 8 endpoints and 8 concurrent downloads. VPS links pause outside their original profile or when the peer goes offline. To change the password or expiration, revoke and recreate the link.
+1. Open **Files → Public links → Create link**. Choose **File** or **Folder and contents**. From the USB file manager, **Create link** opens the same form with the item selected. Nothing is published until you review and confirm.
+2. Select a saved address or set up a dedicated domain as described above. Keep public data separate from private shares. On the Entware drive put files in `/opt/share/tsk-public`. To publish a folder there, choose a subfolder. You cannot publish a drive root or the entire Entware public directory.
+3. Choose an optional password, expiry in the browser's local time and a download limit. Select the item, click **Review**, verify the address and access, then confirm **Publish**. A configured proxy can make the link public immediately.
+4. Choose **Copy link** or **QR code**. The router generates the QR code locally from the URL. Anyone with the link or a picture of the code can open it. For password-protected links, use the username `file` and send the password separately. The password is never part of the code. Verify a download over a cellular connection with Wi-Fi and VPN off.
+
+**Folder access includes future files.** Recipients can browse subfolders and download individual files. New files and subfolders become available through the same link. Keep only material intended for these recipients in the selected tree. Hidden files, symbolic links and restricted names are filtered. A public folder cannot overlap another public link. Folder access is read-only.
+
+## Limits and traffic
+
+Choose **Settings** on a link to change its limit or hourly check. Changes keep the existing counter and URL.
+
+- **Unlimited** (blank or `0`). Each completed full file response (HTTP 200) adds one download. Range requests support resume and add traffic only.
+- **Limited** (`1` to `1,000,000`). A download counts when it starts, even if interrupted. The router records it before sending file data and ignores range requests, so a retry starts from the beginning and consumes another download. All files in a folder share one limit. Browsing, HEAD requests and panel checks do not use the allowance.
+- **Limit reached** closes access, including folder browsing. Setting the limit at or below the current count closes access immediately. Raise the limit above that count or clear it to restore access while the link is valid.
+- **Sent** totals file bytes delivered by the router, including partial responses and data sent before an interruption. The latest traffic and unlimited-download counts may be lost on power failure. The **Downloads** total retains earlier counts if you change the mode.
+
+## Replace, revoke or downgrade
+
+- **Replace file** preserves the URL, password, expiry, limit and counters. Reselect a file if its size or modification time changes. To change the published folder, password or expiry, revoke the old link and create another.
+- **Revoke** closes the link. USB data and previously downloaded copies remain. Remove unused upstream mappings before reusing a backend port.
+- The router supports 64 links on up to 8 endpoints and 8 concurrent transfers. VPS links pause outside their original profile or when the peer is unavailable.
+- **Before downgrading**, keep a private backup of the current data. Restore a backup of the panel and its link configuration made before the upgrade. Version 1.44.0 and older cannot read new fields in `public-links.private.json`, including traffic counters. Restoring an older backup can bring back revoked links and earlier counters. Review all links before restoring public access.

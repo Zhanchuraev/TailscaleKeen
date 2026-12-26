@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -14,20 +16,25 @@ import (
 // All listener changes run under shares.mu, including profile changes.
 // Readers get an immutable set of grants and never take this mutex.
 type publicLinkRuntime struct {
-	check       linkCheckState
-	external    linkCheckState
-	reserved    atomic.Pointer[linkConfig]
-	servers     map[int]*linkServer
-	counts      map[string]*atomic.Int64
-	slots       chan struct{}
-	auth        chan struct{}
-	connections chan struct{}
+	check        linkCheckState
+	external     linkCheckState
+	reserved     atomic.Pointer[linkConfig]
+	servers      map[int]*linkServer
+	counts       map[string]*atomic.Int64
+	traffic      map[string]*atomic.Int64
+	savedTraffic map[string]int64
+	autoRunning  atomic.Bool
+	slots        chan struct{}
+	auth         chan struct{}
+	connections  chan struct{}
 }
 type linkGrant struct {
-	link   publicLink
-	count  *atomic.Int64
-	ctx    context.Context
-	cancel context.CancelFunc
+	link    publicLink
+	count   *atomic.Int64
+	traffic *atomic.Int64
+	probe   atomic.Pointer[linkProbeStatus]
+	ctx     context.Context
+	cancel  context.CancelFunc
 }
 type linkServer struct {
 	origin linkOrigin
@@ -81,6 +88,11 @@ func (h *linkServer) close() {
 func (a *publicLinkRuntime) merge(cfg *linkConfig) bool {
 	dirty := false
 	for i, l := range cfg.Links {
+		if n := a.traffic[l.ID]; n != nil {
+			if total := n.Load(); total > l.Bytes {
+				cfg.Links[i].Bytes = total
+			}
+		}
 		if n := a.counts[l.ID]; n != nil {
 			if total := n.Load(); total > l.Downloads {
 				cfg.Links[i].Downloads = total
@@ -91,12 +103,31 @@ func (a *publicLinkRuntime) merge(cfg *linkConfig) bool {
 	return dirty
 }
 func (s *Service) flushPublicLinks() {
+	s.flushLinkTraffic()
 	if len(s.shares.public.counts) == 0 {
 		return
 	}
 	cfg, e := s.readLinks()
 	if e == nil && s.shares.public.merge(&cfg) {
 		_ = writeJSON(s.linkPath(), cfg)
+	}
+}
+
+// Keep counters outside the grants so an ordinary download does not
+// upgrade the configuration format on an existing 1.44 installation.
+func (s *Service) flushLinkTraffic() {
+	a := &s.shares.public
+	if a.traffic == nil {
+		return
+	}
+	next := make(map[string]int64, len(a.traffic))
+	for id, n := range a.traffic {
+		if total := n.Load(); total > 0 {
+			next[id] = total
+		}
+	}
+	if !maps.Equal(next, a.savedTraffic) && writeJSON(s.linkPath()+".traffic", next) == nil {
+		a.savedTraffic = next
 	}
 }
 func (s *Service) openOrigin(o linkOrigin, snap M) (*linkServer, error) {
@@ -152,6 +183,7 @@ func (s *Service) installLinks(c linkConfig, selected *publicLink, snap M, lan [
 		return E("link_store", 500)
 	}
 	s.syncPublicLinks(c, snap, lan, prepared)
+	s.flushLinkTraffic()
 	return nil
 }
 func (s *Service) refreshPublicLinks() {
@@ -174,9 +206,11 @@ func (s *Service) refreshPublicLinks() {
 		a.closeAll()
 		a.reserved.Store(nil)
 		a.counts = nil
+		a.traffic = nil
 		return
 	}
 	// Coalesce writes to flash instead of writing on every GET.
+	s.flushLinkTraffic()
 	if a.merge(&cfg) {
 		_ = writeJSON(s.linkPath(), cfg)
 	}
@@ -185,11 +219,18 @@ func (s *Service) refreshPublicLinks() {
 		snap, _ = s.ts.snapshot(false)
 	}
 	s.syncPublicLinks(cfg, snap, linkLAN(), nil)
+	s.scheduleLinkProbe(cfg)
 }
 func (s *Service) syncPublicLinks(c linkConfig, snap M, lan []string, prepared *linkServer) {
 	a := &s.shares.public
 	a.reserved.Store(&c)
 	if a.servers == nil {
+		if b, err := os.ReadFile(s.linkPath() + ".traffic"); err == nil && len(b) <= 8192 {
+			var counters map[string]int64
+			if json.Unmarshal(b, &counters) == nil {
+				a.savedTraffic = counters
+			}
+		}
 		a.servers = map[int]*linkServer{}
 		a.slots = make(chan struct{}, 8)
 		a.connections = make(chan struct{}, 16)
@@ -197,6 +238,7 @@ func (s *Service) syncPublicLinks(c linkConfig, snap M, lan []string, prepared *
 	}
 	wanted := map[int][]publicLink{}
 	counts := map[string]*atomic.Int64{}
+	traffic := map[string]*atomic.Int64{}
 	for _, l := range c.Links {
 		count := a.counts[l.ID]
 		if count == nil {
@@ -204,11 +246,18 @@ func (s *Service) syncPublicLinks(c linkConfig, snap M, lan []string, prepared *
 			count.Store(l.Downloads)
 		}
 		counts[l.ID] = count
+		n := a.traffic[l.ID]
+		if n == nil {
+			n = new(atomic.Int64)
+			n.Store(max(l.Bytes, a.savedTraffic[l.ID]))
+		}
+		traffic[l.ID] = n
 		if !l.expired() && l.ready(snap, lan) {
 			wanted[l.Port] = append(wanted[l.Port], l)
 		}
 	}
 	a.counts = counts
+	a.traffic = traffic
 	for p, h := range a.servers {
 		if set := wanted[p]; len(set) == 0 || !set[0].linkOrigin.sameSocket(h.origin) || h.dead.Load() {
 			h.close()
@@ -232,14 +281,14 @@ func (s *Service) syncPublicLinks(c linkConfig, snap M, lan []string, prepared *
 		}
 		next := map[string]*linkGrant{}
 		for _, l := range set {
-			l.Downloads = 0
+			l = l.withoutStats()
 			prev := h.grant(l.Token)
 			if prev != nil && prev.link == l {
 				next[l.Token] = prev
 				continue
 			}
 			ctx, cancel := context.WithCancel(context.Background())
-			next[l.Token] = &linkGrant{link: l, count: counts[l.ID], ctx: ctx, cancel: cancel}
+			next[l.Token] = &linkGrant{link: l, count: counts[l.ID], traffic: traffic[l.ID], ctx: ctx, cancel: cancel}
 		}
 		if prior := h.grants.Swap(&next); prior != nil {
 			for k, v := range *prior {

@@ -16,25 +16,28 @@ const fileQueue=(()=>{
   return intro(uiText("Файлы"),t('Передавайте файлы между устройствами, открывайте доступ к папкам или делитесь ссылками на скачивание.','Send files between devices, share folders or create download links.'))+
   `<div class="serve-tabs" role="group" aria-label="${uiText("Файлы")}">
    <button type="button" data-file-tab="taildrop">Taildrop</button>
+   <button type="button" data-file-tab="usb">${t('Файловый менеджер','File manager')}</button>
    <button type="button" data-file-tab="taildrive">${t('Сетевой диск','Network drive')}</button>
    <button type="button" data-file-tab="public">${t('Публичные ссылки','Public links')}</button>
   </div><div id="file-content"></div>`;
  }
  function bind(){
   const root=$('#file-content'),buttons=$$('[data-file-tab]');
-  function open(next){
+  const sectionFor=name=>name==='public'?publicLinks:name==='usb'?usbManager:name==='taildrive'?taildrive:null;
+  function open(next,draft){
    if(tab!=='taildrop'&&next!==tab){
-    if(settingsEditors.get('files')?.changed()&&!window.confirm(t('Сбросить изменения в правиле?','Discard changes to this rule?')))return;
-    (tab==='public'?publicLinks:taildrive).reset();
+    if(settingsEditors.get('files')?.changed()&&!window.confirm(tab==='usb'?t('Прервать операцию с USB? Перед повтором проверьте результат.','Stop the USB operation? Check its result before retrying.'):t('Сбросить изменения в правиле?','Discard changes to this rule?')))return;
+    sectionFor(tab).reset();
    }
    closePicker();
    refreshForm=null;
    tab=next;
    for(const b of buttons)b.setAttribute('aria-pressed',String(b.dataset.fileTab===tab));
-   const section=tab==='public'?publicLinks:tab==='taildrive'?taildrive:null;
+   const section=sectionFor(tab);
    root.innerHTML=section?section.render():dropView();
    decorateFields(root);
-   if(section)void section.bind(root);
+   if(tab==='usb')void section.bind(root,selection=>open('public',selection));
+   else if(section)void section.bind(root,draft);
    else bindDrop(root);
   }
   for(const b of buttons)b.onclick=()=>{if(b.dataset.fileTab!==tab)open(b.dataset.fileTab)};
@@ -67,6 +70,7 @@ const fileQueue=(()=>{
   tab='taildrop';
   if(typeof taildrive!=='undefined')taildrive.reset?.();
   if(typeof publicLinks!=='undefined')publicLinks.reset();
+  if(typeof usbManager!=='undefined')usbManager.reset();
  }
  function leave(e){
   e.preventDefault();

@@ -184,13 +184,19 @@ func (s *Service) checkPublicLink(data M) (M, error) {
 		return M{"result": "busy"}, nil
 	}
 	defer state.finish()
+	finish := func(code string) (M, error) {
+		if external && code != "busy" {
+			g.probe.Store(&linkProbeStatus{time.Now().Unix(), code})
+		}
+		return M{"result": code}, nil
+	}
 	disks, err := usbDisks()
 	if err != nil {
-		return M{"result": "file"}, nil
+		return finish("file")
 	}
 	f, err := g.link.open(disks)
 	if err != nil {
-		return M{"result": "file"}, nil
+		return finish("file")
 	}
 	f.Close()
 	var result string
@@ -202,7 +208,7 @@ func (s *Service) checkPublicLink(data M) (M, error) {
 	if g.ctx.Err() != nil || g.link.expired() || h.dead.Load() || h.grant(g.link.Token) != g || s.updateActive() {
 		result = "inactive"
 	}
-	return M{"result": result}, nil
+	return finish(result)
 }
 
 func (s *Service) checkFromRouter(probe *linkChallenge, g *linkGrant) string {
@@ -240,8 +246,8 @@ func (s *Service) publicLinkForCheck(data M) (*linkServer, *linkGrant, error) {
 	}
 	h := a.public.servers[l.Port]
 	g := h.grant(l.Token)
-	l.Downloads = 0 // counts live outside the immutable grant
-	if g == nil || g.ctx.Err() != nil || g.link != l {
+	l = l.withoutStats()
+	if g == nil || g.ctx.Err() != nil || g.link != l || l.spent(g.count.Load()) {
 		return nil, nil, nil
 	}
 	return h, g, nil
