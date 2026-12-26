@@ -616,6 +616,8 @@ function actionEditor(action){
 
 // The dashboard owns the active exit. Never infer a working path from Online.
 const exitFailover=(()=>{
+ const t=serveText;
+ const priorities=f=>f.enabled?(f.backups?.length?f.backups:[f.backup]):[''];
  const title=n=>n.HostName||n.DNSName||address(n);
  const name=id=>id?title(data.tailscale.peers.find(n=>n.ID===id)||{HostName:id}):'—';
  const choices=s=>s.peers.filter(n=>n.ID&&n.ID!==s.self?.ID&&!n.is_self&&n.ExitNodeOption&&!n.Expired);
@@ -630,24 +632,25 @@ const exitFailover=(()=>{
   const ready=fixed&&s.online&&s.backend_state==='Running'&&online.some(n=>n.ID===id);
   const candidates=online.filter(n=>n.ID!==id);
   const edit=ready&&(!f.enabled||id===f.primary)&&candidates.length>0;
-  const missing=f.enabled&&!candidates.some(n=>n.ID===f.backup);
+  const list=priorities(f);
   const hint=s.exit_advertised?uiText("При выборе внешнего узла роутер перестанет раздавать интернет через Tailscale."):
    !fixed?uiText("Выберите внешний узел ниже, чтобы проверить интернет и настроить резерв."):
-   f.enabled&&id===f.backup?uiText("Чтобы вернуться, выберите основной узел вручную. Резервирование отключится."):
+   f.enabled&&list.includes(id)?(f.auto_return?t("Роутер проверит основной выход после пяти успешных проверок на резерве при доступном основном узле.","The router will try the primary after five successful checks on this backup while the primary is online."):uiText("Чтобы вернуться, выберите основной узел вручную. Резервирование отключится.")):
    !ready?uiText("Основной узел должен быть доступен."):
    !candidates.length?uiText("Для резерва нужен ещё один выходной узел в сети."):
-   uiText("Проверка раз в минуту. После трёх сбоев подряд роутер перейдёт на резерв. Возврат вручную.");
+   t("Можно выбрать до четырёх резервов. Роутер проверяет интернет раз в минуту и после трёх сбоев подряд выбирает первый доступный резерв по порядку.","Choose up to four backups. The router checks internet access once a minute and picks the first available backup in order after three consecutive failures.");
   return `<section id="exit-failover" aria-labelledby="exit-failover-heading">
    <div class="section-heading"><h3 id="exit-failover-heading">${uiText("Резервный выход")}</h3>
     <span id="exit-mode" class="status-badge" role="status"></span></div>
    ${id||f.enabled?`<p class="exit-pair">${uiText("Основной узел")} · <strong>${E(name(f.enabled?f.primary:id))}</strong></p>`:''}
-   ${f.enabled&&!edit?`<p class="exit-pair">${uiText("Резервный узел")} · <strong>${E(name(f.backup))}</strong></p>`:''}
+   ${f.enabled&&!edit?list.map((b,i)=>`<p class="exit-pair">${uiText("Резервный узел")} ${i+1} · <strong>${E(name(b))}</strong>${id===b?' · '+t('Выбран','Selected'):''}</p>`).join(''):''}
+   <p class="muted small" id="exit-return-status" hidden></p>
    <p class="muted small" id="exit-hint">${hint}</p>
    ${edit?`<form id="exit-backup-form">
-    <label>${uiText("Резервный узел")}<select name="backup" required aria-describedby="exit-hint">
-     ${!f.enabled?`<option value="">${uiText("Выберите устройство")}</option>`:missing?`<option disabled selected value="">${E(name(f.backup))} · ${uiText("Недоступен")}</option>`:''}
-     ${candidates.map(n=>`<option value="${E(n.ID)}" ${f.enabled&&n.ID===f.backup?'selected':''}>${E(title(n))} · ${E(address(n))}</option>`).join('')}
-    </select></label>
+    <div data-exit-priorities></div>
+    <button type="button" class="text-link" data-exit-more>${t('Добавить резерв','Add backup')}</button>
+    ${check('auto_return',uiText('Автовозврат на основной узел'),t('После пяти успешных проверок на резерве при доступном основном узле роутер попробует вернуться. Если интернет не заработает, роутер попытается восстановить резерв.','After five successful checks on the backup while the primary is online, the router tries the primary. If internet access fails it tries to restore the previous backup.'),f.auto_return)}
+    <div class="draft-actions" hidden><span>${uiText('Изменения не сохранены')}</span><button type="button" class="text-link">${uiText('Отменить изменения')}</button></div>
     <button type="submit" class="primary" disabled>${f.enabled?uiText("Сменить резерв"):uiText("Включить резервирование")}</button>
    </form>`:''}
    ${f.enabled?`<button id="exit-backup-off" type="button" class="text-link">${uiText("Отключить резервирование")}</button>`:''}
@@ -660,15 +663,74 @@ const exitFailover=(()=>{
     <button type="button" class="text-link">${uiText("Обновить данные")}</button></div>
   </section>`;
  }
+ function priorityForm(form,s,f,id,revision){
+  const holder=$('[data-exit-priorities]',form),more=$('[data-exit-more]',form),auto=form.elements.auto_return,notice=$('.draft-actions',form);
+  const candidates=choices(s).filter(n=>n.Online===true&&n.ID!==id);
+  const available=v=>candidates.some(n=>n.ID===v);
+  let list=priorities(f).slice();
+  const params=()=>list.length===1&&!auto.checked?{enabled:true,primary:id,backup:list[0],revision}:
+   {enabled:true,primary:id,backups:[...list],auto_return:auto.checked,revision};
+  const changed=()=>settingsEditors.get(form.id)?.changed();
+  const ready=()=>form.isConnected&&$('#exit-stale')?.hidden&&list.every(available)&&new Set(list).size===list.length&&changed();
+  const refresh=serveDraft(form,params,'exit_failover',ready,form.id);
+  function update(){
+   notice.hidden=!changed();
+   more.hidden=list.length>=Math.min(4,candidates.length);
+   more.disabled=!list.every(available);
+   for(const select of $$('select',holder)){
+    for(const option of select.options)option.disabled=!!option.value&&(!available(option.value)||option.value!==select.value&&list.includes(option.value));
+   }
+   refresh(params());
+  }
+  function render(focus){
+   holder.innerHTML=list.map((v,i)=>{
+    const label=uiText("Резервный узел")+(list.length===1?'':' '+(i+1));
+    const up=t('Поднять выше','Move up')+' · '+label,remove=uiText('Удалить')+' · '+label;
+    return `<div class="exit-priority-row">
+     <label>${label}<select name="backup" required>
+      <option value="">${t('Выберите узел','Select an exit node')}</option>
+      ${v&&!available(v)?`<option selected disabled value="${E(v)}">${E(name(v))} · ${t('Недоступен','Unavailable')}</option>`:''}
+      ${candidates.map(n=>`<option value="${E(n.ID)}" ${v===n.ID?'selected':''}>${E(title(n))} · ${E(address(n))}</option>`).join('')}
+     </select></label>
+     ${i?`<button type="button" class="icon-button" data-exit-up="${i}" aria-label="${up}" title="${up}">↑</button>`:''}
+     ${list.length>1?`<button type="button" class="icon-button" data-exit-remove="${i}" aria-label="${remove}" title="${remove}">${icon('close')}</button>`:''}
+    </div>`;
+   }).join('');
+   decorateFields(holder);
+   const selects=$$('select',holder);
+   selects.forEach((select,i)=>select.onchange=()=>{list[i]=select.value;update()});
+   for(const btn of $$('[data-exit-up]',holder))btn.onclick=()=>{
+    const i=+btn.dataset.exitUp;
+    [list[i-1],list[i]]=[list[i],list[i-1]];render(i-1);
+   };
+   for(const btn of $$('[data-exit-remove]',holder))btn.onclick=()=>{
+    const i=+btn.dataset.exitRemove;
+    list.splice(i,1);render(Math.min(i,list.length-1));
+   };
+   update();
+   if(focus!=null)selects[focus]?.focus();
+  }
+  more.onclick=()=>{list.push('');render(list.length-1)};
+  auto.onchange=update;
+  $('.draft-actions button',form).onclick=()=>{list=priorities(f).slice();auto.checked=!!f.auto_return;render(0)};
+  render();
+ }
  function status(f){
   const mode=$('#exit-mode');
   const label={
    off:uiText("Выключено"),primary:uiText("Выбран основной"),backup:uiText("На резерве"),
    paused:uiText("Резервирование приостановлено"),unavailable:uiText("Резерв недоступен"),
+   returning:t('Проверка основного выхода','Testing primary exit'),return_failed:t('На резерве','On backup'),limited:t('Пауза переключений','Switching paused'),
    switch_error:uiText("Ошибка переключения"),checking:uiText("Проверяю…"),switching:uiText("Переключение…")
   }[f.state]||uiText("Нет данных");
   if(mode.textContent!==label)mode.textContent=label;
-  mode.className='status-badge '+({primary:'good',switch_error:'bad',paused:'warn',unavailable:'warn',backup:'warn'}[f.state]||'');
+  mode.className='status-badge '+({primary:'good',switch_error:'bad',paused:'warn',unavailable:'warn',backup:'warn',return_failed:'warn',limited:'warn'}[f.state]||'');
+  const progress=$('#exit-return-status');
+  const next=Date.parse(f.retry_after||'')/1000;
+  progress.textContent=f.state==='limited'?t('Достигнут лимит в шесть переключений за час. Проверки продолжаются.','Six switches in an hour. Health checks continue.'):
+   f.state==='return_failed'&&Number.isFinite(next)?t('Основной выход не прошёл проверку. Следующая попытка не раньше ','Primary check failed. Next attempt no earlier than ')+date(next):
+   f.state==='backup'&&f.auto_return?t('До пробного возврата · успешных проверок ','Checks toward a trial return · ')+(f.return_successes||0)+' / 5':'';
+  progress.hidden=!progress.textContent;
   const button=$('#exit-check'),out=$('#exit-result');
   if(!button||button.dataset.busy)return;
   button.disabled=['checking','switching'].includes(f.state)||data.tailscale.backend_state!=='Running'||!data.tailscale.online;
@@ -691,10 +753,7 @@ const exitFailover=(()=>{
   $('#exit-stale button').onclick=()=>refresh(true);
   const form=$('#exit-backup-form'),off=$('#exit-backup-off'),check=$('#exit-check');
   if(form){
-   const select=form.elements.backup,submit=$('[type=submit]',form);
-   bindSettingsForm(form,['backup'],'exit_failover',({backup})=>({enabled:true,primary:id,backup,revision}));
-   form.addEventListener('change',()=>{submit.disabled=!select.value||select.value===f.backup});
-   $('.draft-actions button',form).addEventListener('click',()=>{submit.disabled=true});
+   priorityForm(form,s,f,id,revision);
   }
   if(off)off.onclick=()=>plan('exit_failover',{enabled:false,revision},undefined,form&&settingsEditors.get(form.id));
   if(check)check.onclick=async()=>{
@@ -730,7 +789,7 @@ const exitFailover=(()=>{
   $('#exit-mode').textContent=uiText("Нет данных");
   $('#exit-mode').className='status-badge warn';
   const out=$('#exit-result');if(out)out.textContent='';
-  for(const el of $$('#exit-backup-form select,#exit-backup-form [type=submit],#exit-backup-off,#exit-check,[data-exit],#exit-options [type=submit]'))el.disabled=true;
+  for(const el of $$('#exit-backup-form select,#exit-backup-form input,#exit-backup-form button,#exit-backup-off,#exit-check,[data-exit],#exit-options [type=submit]'))el.disabled=true;
  }
  return {choices,view,bind,tick};
 })();

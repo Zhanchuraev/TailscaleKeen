@@ -30,14 +30,14 @@ const panelMonitor=(()=>{
  const fresh=()=>snapshot?.checks?.at&&performance.now()<snapshot.expires;
  const results=()=>fresh()?snapshot.checks.data:null;
  const stamp=at=>at?new Date(at*1000).toLocaleTimeString(panelLocale):'—';
- const sections=()=>({map:t('Карта сети','Network map'),routes:t('Маршруты','Routes'),checks:t('Проверки','Checks'),history:t('История','History'),events:t('События','Events')});
+ const sections=()=>({map:t('Карта сети','Network map'),routes:t('Маршруты','Routes'),checks:t('Проверки','Checks'),history:t('История','History'),events:t('События','Events'),recovery:t('Восстановление','Recovery')});
  const tag=(str,kind='')=>`<span class="status-badge ${kind}">${E(str)}</span>`;
  const badges=()=>({ok:t('В порядке','OK'),warn:t('Проверить','Check'),unknown:t('Нет данных','Unknown'),unreachable:t('Нет пути','No path'),off:t('Выключено','Off'),na:t('Неприменимо','N/A')});
  const facts=['control4','control6','dns','magic','adguard','derp','mtu_state'];
  const conflicts=['local-overlap','overlay-overlap','duplicate','nested'];
  const hasIssue=r=>r.issues?.some(v=>conflicts.includes(v));
  function notices(){
-  const warnings=[],self=ts().self||{};
+  const warnings=panelRecovery.alerts(data.recovery),self=ts().self||{};
   if(failed)warnings.push(t('Снимок сети недоступен. Обновите страницу.','Network snapshot unavailable. Refresh the page.'));
   if(ts().backend_state!=='Running'||!ts().online)warnings.push(t('Роутер не подтверждает подключение к сети Tailscale.','The router has not confirmed a Tailscale connection.'));
   const expiry=Date.parse(self.KeyExpiry);
@@ -478,6 +478,7 @@ const panelMonitor=(()=>{
   if(!root)return;
   for(const b of $$('[data-mon]'))b.setAttribute('aria-pressed',String(tab===b.dataset.mon));
   root.dataset.section=tab;
+  if(tab==='recovery'){panelRecovery.mount(root,epoch);return}
   if(tab==='routes'){
    root.innerHTML=`<div class="mon-controls"><input type="search" id="mon-filter" aria-label="${t('Поиск маршрута','Find route')}" placeholder="${t('Подсеть или устройство','Subnet or device')}" value="${E(filter)}">
      <label><input type="checkbox" id="mon-overlap" ${issuesOnly?'checked':''}> ${t('Только пересечения','Overlaps only')}</label></div><div id="mon-body"></div>`;
@@ -525,6 +526,7 @@ const panelMonitor=(()=>{
   const w=notices();
   replace($('#mon-notice'),w.length?`<ul>${w.map(x=>`<li>${E(x)}</li>`).join('')}</ul>`:'');
   replace($('#mon-alert-count'),String(historyAlerts().length||''));
+  if(tab==='recovery'){panelRecovery.tick();return}
   if(historical()){
    paintHistory();
    void loadHistory();
@@ -534,13 +536,16 @@ const panelMonitor=(()=>{
   replace($('#mon-body'),({map:networkMap,routes:routeList,history:latency,checks})[tab]());
  }
  function switchTab(next){
-  if(next!==tab){stop();tab=next;frame()}
-  paint();
+  if(next!==tab){
+   if(tab==='recovery'&&!panelRecovery.leave())return false;
+   panelRecovery.reset();stop();tab=next;frame();
+  }
+  paint();return true;
  }
  async function collect(manual){
   if(active||!session.authenticated||!data||(!manual&&(passive||performance.now()-lastRequest<20000)))return;
   const gen=generation;
-  if(manual){active=true;checkError=false;switchTab('checks')}
+  if(manual){if(!switchTab('checks'))return;active=true;checkError=false;paint()}
   else passive=true;
   lastRequest=performance.now();
   try{
@@ -576,7 +581,7 @@ const panelMonitor=(()=>{
   if(epoch&&!document.hidden)void collect(false);
  }
  function mount(){
-  if(page!=='monitor')stop();
+  if(page!=='monitor'){panelRecovery.reset();stop()}
   else{
    $('#mon-run').onclick=()=>void collect(true);
    $('#mon-save').onclick=download;
@@ -586,7 +591,7 @@ const panelMonitor=(()=>{
   tick();
  }
  function reset(){
-  generation++;epoch='';snapshot=null;active=passive=failed=checkError=false;
+  panelRecovery.reset();generation++;epoch='';snapshot=null;active=passive=failed=checkError=false;
   historySeq++;historyData=null;historyBusy=historyFailed=targetBusy=false;
   historyAt=-Infinity;targetDraft=null;period='hour';
   if(typeof panelMonitorExport!=='undefined')panelMonitorExport.reset();

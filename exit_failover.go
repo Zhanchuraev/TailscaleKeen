@@ -5,11 +5,12 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
 
-// A fixed pair belongs to one login and one control server. Never resolve a
+// The exit list belongs to one login and one control server. Never resolve a
 // saved choice by hostname or by its last IP. A spent attempt survives restart.
 const (
 	exitChanged    = "Выход или настройки резерва изменились. Обновите страницу."
@@ -30,6 +31,8 @@ type exitSample struct {
 	id, realm, rev, result, state string
 	at                            int64
 	failures                      int
+	recovered                     int
+	recoveryAt                    int64
 }
 
 func (s *Service) exitPath() string { return filepath.Join(s.state, "exit-failover.json") }
@@ -88,10 +91,7 @@ func exitMatches(c, snap M) bool {
 	if !gb(c, "enabled") || gs(c, "realm") != lanPeerRealm(snap) || !exitReady(snap) {
 		return false
 	}
-	id := gs(c, "primary")
-	if gb(c, "attempted") {
-		id = gs(c, "backup")
-	}
+	id := exitExpected(c)
 	return id != "" && id == exitSelected(snap)
 }
 
@@ -107,19 +107,30 @@ func (s *Service) exitInfo(snap M) M {
 	current := last.rev == rev && last.realm == lanPeerRealm(snap) && last.id == id
 	if current {
 		v["checked_id"], v["checked_at"], v["result"], v["failures"] = id, last.at, last.result, last.failures
+		v["return_successes"] = last.recovered
 	}
 	if gb(c, "enabled") {
 		v["state"] = "paused"
 		if gs(c, "realm") == lanPeerRealm(snap) {
 			v["primary"], v["backup"] = c["primary"], c["backup"]
+			v["backups"], v["auto_return"] = exitBackups(c), gb(c, "auto_return")
+			v["active"] = exitExpected(c)
+			v["retry_after"] = gs(c, "retry_after")
 			if exitMatches(c, snap) {
 				v["state"] = "primary"
-				if gb(c, "attempted") {
+				if gs(c, "trial_from") != "" {
+					v["state"] = "returning"
+				} else if len(exitRecent(c, time.Now())) >= exitHourlyLimit {
+					v["state"] = "limited"
+				} else if gb(c, "attempted") {
 					v["state"] = "backup"
-				} else if !gb(exitPeer(snap, gs(c, "backup")), "Online") {
+					if gb(c, "auto_return") && !exitReturnAllowed(c, time.Now()) {
+						v["state"] = "return_failed"
+					}
+				} else if exitNext(c, snap) == "" {
 					v["state"] = "unavailable"
 				}
-			} else if gb(c, "attempted") && id == gs(c, "primary") {
+			} else if (gb(c, "attempted") || gs(c, "trial_from") != "") && id != exitExpected(c) {
 				v["state"] = "switch_error"
 			}
 		}
@@ -163,22 +174,31 @@ func (s *Service) exitChoice(params, snap M) (M, error) {
 	if !enabled && len(params) == 2 {
 		return M{"enabled": false}, nil
 	}
-	id, backup := gs(params, "primary"), gs(params, "backup")
-	if !enabled || len(params) != 4 || id != exitSelected(snap) || !exitReady(snap) || !gb(exitPeer(snap, id), "Online") {
+	id := gs(params, "primary")
+	if !enabled || id != exitSelected(snap) || !exitReady(snap) || !gb(exitPeer(snap, id), "Online") {
 		return nil, E(exitFirst, 409)
 	}
-	b := exitPeer(snap, backup)
-	if id == backup || !gb(b, "Online") || gb(b, "ExitNode") || exitAddress(b, snap) == "" {
+	backups, auto, valid := exitRequestList(params)
+	if !valid {
 		return nil, E(exitOther, 409)
 	}
-	if err := s.checkLANSettings(M{"exit_node": backup, "allow_lan": gb(gm(snap, "prefs"), "ExitNodeAllowLANAccess")}, snap); err != nil {
-		return nil, err
+	for _, backup := range backups {
+		if !exitCandidate(snap, backup) {
+			return nil, E(exitOther, 409)
+		}
+		if err := s.checkLANSettings(M{"exit_node": backup, "allow_lan": gb(gm(snap, "prefs"), "ExitNodeAllowLANAccess")}, snap); err != nil {
+			return nil, err
+		}
 	}
 	profile := s.exitProfile()
 	if profile == "" {
 		return nil, E(profileUnreadable, 409)
 	}
-	return M{"enabled": true, "realm": lanPeerRealm(snap), "profile": profile, "primary": id, "backup": backup}, nil
+	next := M{"enabled": true, "realm": lanPeerRealm(snap), "profile": profile, "primary": id, "backup": backups[0]}
+	if len(backups) > 1 || auto {
+		next["backups"], next["auto_return"] = backups, auto
+	}
+	return next, nil
 }
 
 func exitAddress(peer, snap M) string {
@@ -213,15 +233,33 @@ func (s *Service) planExit(params, snap, record, preview M) error {
 		}
 		return id
 	}
-	if old := readJSON(s.exitPath()); gb(old, "enabled") {
-		before = name(gs(old, "backup"))
+	label := func(config M) string {
+		var nodes []string
+		for _, id := range exitBackups(config) {
+			n := name(id)
+			if ip := exitAddress(exitPeer(snap, id), snap); ip != "" {
+				n += " · " + ip
+			}
+			nodes = append(nodes, n)
+		}
+		return strings.Join(nodes, " → ")
+	}
+	old := readJSON(s.exitPath())
+	if gb(old, "enabled") {
+		before = label(old)
 	}
 	preview["message"] = "Текущий выход останется выбранным."
 	if gb(c, "enabled") {
-		after = name(gs(c, "backup"))
+		after = label(c)
 		preview["message"] = "После трёх неудачных проверок роутер перейдёт на резервный узел. Вернуться на основной можно вручную."
+		if gb(c, "auto_return") {
+			preview["message"] = "После трёх сбоев роутер выберет доступный резерв по порядку. После пяти успешных проверок на резерве при доступном основном узле роутер попробует вернуться и проверит интернет. При неудаче он попытается восстановить прежний выход."
+		}
 	}
 	preview["changes"] = []M{{"name": "Резервный выход", "before": before, "after": after}}
+	if gb(c, "auto_return") || gb(old, "auto_return") {
+		preview["changes"] = append(preview["changes"].([]M), M{"name": "Автовозврат на основной узел", "before": gb(old, "auto_return"), "after": gb(c, "auto_return")})
+	}
 	return nil
 }
 
@@ -367,7 +405,7 @@ func (s *Service) sampleExit(ctx context.Context, id, realm string, auto bool, p
 		result = "offline"
 	}
 	obs.at, obs.result, obs.state = time.Now().Unix(), result, ""
-	if exitMatches(c, after) && !gb(c, "attempted") && (result == "failed" || result == "offline") {
+	if exitMatches(c, after) && (result == "failed" || result == "offline") {
 		if last.id == id && last.realm == realm && last.rev == rev && obs.at-last.at < 150 && obs.at >= last.at {
 			obs.failures = last.failures
 		}
@@ -375,21 +413,47 @@ func (s *Service) sampleExit(ctx context.Context, id, realm string, auto bool, p
 			obs.failures = min(exitFailures, obs.failures+1)
 		}
 	}
+	if auto && exitCandidate(snap, gs(c, "primary")) {
+		obs.recovered = exitRecoveryCount(c, after, last, obs)
+		if obs.recovered > 0 {
+			obs.recoveryAt = obs.at
+		}
+	}
 	m.mu.Lock()
 	m.last = obs
 	m.mu.Unlock()
-	if auto && gb(c, "attempted") && last.at == 0 {
-		s.event("exit_failover_checked", M{"result": result})
-	}
-	if auto && obs.failures >= exitFailures && gb(exitPeer(after, gs(c, "backup")), "Online") {
-		s.tryBackup(ctx, c, after)
+	if auto && gb(c, "enabled") {
+		if gb(c, "attempted") && last.at == 0 {
+			checkEvent := "exit_backup_unconfirmed"
+			if result == "ok" {
+				checkEvent = "exit_backup_ok"
+			}
+			s.event(checkEvent, M{"realm": monitorRealm(after)})
+		}
+		switch {
+		case gs(c, "trial_from") != "":
+			if result == "ok" && gb(exitPeer(after, id), "Online") {
+				s.changeExit(ctx, c, after, "confirm", "")
+			} else {
+				s.changeExit(ctx, c, after, "rollback", gs(c, "trial_from"))
+			}
+		case obs.failures >= exitFailures:
+			if target := exitNext(c, after); target != "" {
+				s.changeExit(ctx, c, after, "reserve", target)
+			}
+		case obs.recovered >= exitRecoverySamples:
+			s.changeExit(ctx, c, after, "return", gs(c, "primary"))
+		}
 	}
 	return s.exitInfo(after), nil
 }
 
 func (s *Service) backupArgs(c, snap M) ([]string, error) {
-	b := gs(c, "backup")
-	if !exitMatches(c, snap) || gb(c, "attempted") || gs(c, "primary") == b || gs(c, "profile") == "" || gs(c, "profile") != s.exitProfile() {
+	return s.exitSwitchArgs(c, snap, exitNext(c, snap))
+}
+
+func (s *Service) exitSwitchArgs(c, snap M, b string) ([]string, error) {
+	if !exitMatches(c, snap) || b == "" || b == exitSelected(snap) || gs(c, "profile") == "" || gs(c, "profile") != s.exitProfile() {
 		return nil, E(exitChanged, 409)
 	}
 	peer := exitPeer(snap, b)
@@ -409,9 +473,9 @@ func (s *Service) backupArgs(c, snap M) ([]string, error) {
 	return []string{"set", args[0], "--exit-node-allow-lan-access=" + boolStr(lan)}, nil
 }
 
-// Never hold the global job lock during an internet check. The only write
-// is a direct A -> B. Recheck ownership under the same locks as manual jobs.
-func (s *Service) tryBackup(ctx context.Context, c, before M) {
+// Never hold the global job lock during an internet check. Each transition
+// is a direct A -> B. Never clear the selected exit or touch WAN settings.
+func (s *Service) changeExit(ctx context.Context, c, before M, mode, target string) {
 	if !s.jobs.lock.TryLock() {
 		return
 	}
@@ -421,7 +485,7 @@ func (s *Service) tryBackup(ctx context.Context, c, before M) {
 	}
 	defer s.profileGate.Unlock()
 	err := withOpLock(s.state, func() error {
-		if ctx.Err() != nil || s.fleetTrialActive() || s.updateActive() || s.awgPending() || s.checkReboot("exit_failover", false) != nil {
+		if ctx.Err() != nil || s.recoveryChanging() || s.fleetTrialActive() || s.updateActive() || s.awgPending() || s.checkReboot("exit_failover", false) != nil {
 			return E(exitChanged, 409)
 		}
 		_, pending := os.Lstat(filepath.Join(s.state, "lan-access-pending.json"))
@@ -432,17 +496,53 @@ func (s *Service) tryBackup(ctx context.Context, c, before M) {
 		if gs(c, "profile") == "" || gs(c, "profile") != s.exitProfile() {
 			return E(exitChanged, 409)
 		}
-		if lan != nil && gs(lan, "mode") != "off" {
+		now := time.Now()
+		if mode != "rollback" && mode != "confirm" && len(exitRecent(c, now)) >= exitHourlyLimit {
+			return nil
+		}
+		if mode != "confirm" && lan != nil && gs(lan, "mode") != "off" {
 			if _, e = networkOp(s, "lan-recover", M{}); e != nil {
 				return e
 			}
 		}
 		cur, e := s.ts.snapshot(true)
-		if e != nil || policyRevision(gm(before, "prefs")) != policyRevision(gm(cur, "prefs")) ||
+		if e != nil || !exitMatches(c, cur) || policyRevision(gm(before, "prefs")) != policyRevision(gm(cur, "prefs")) ||
 			!gb(exitPeer(before, exitSelected(before)), "Online") && gb(exitPeer(cur, exitSelected(cur)), "Online") {
 			return E(exitChanged, 409)
 		}
-		args, e := s.backupArgs(c, cur)
+		realm := monitorRealm(cur)
+		switch mode {
+		case "confirm":
+			if gs(c, "trial_from") == "" || exitSelected(cur) != gs(c, "primary") || !gb(exitPeer(cur, exitSelected(cur)), "Online") {
+				return E(exitChanged, 409)
+			}
+			delete(c, "trial_from")
+			delete(c, "visited")
+			delete(c, "retry_after")
+			if e = s.saveExit(c); e != nil {
+				return e
+			}
+			s.event("exit_return_selected", M{"realm": realm})
+			s.exit.mu.Lock()
+			s.exit.last = exitSample{id: exitSelected(cur), realm: lanPeerRealm(cur), rev: policyRevision(c), at: now.Unix(), result: "ok"}
+			s.exit.mu.Unlock()
+			return nil
+		case "rollback":
+			if target != gs(c, "trial_from") || !contains(exitBackups(c), target) {
+				return E(exitChanged, 409)
+			}
+		case "return":
+			if !exitReturnAllowed(c, now) || !gb(exitPeer(cur, exitSelected(cur)), "Online") || target != gs(c, "primary") {
+				return E(exitChanged, 409)
+			}
+		case "reserve":
+			if gs(c, "trial_from") != "" || target != exitNext(c, cur) {
+				return E(exitChanged, 409)
+			}
+		default:
+			return E(exitChanged, 409)
+		}
+		args, e := s.exitSwitchArgs(c, cur, target)
 		if e != nil {
 			return e
 		}
@@ -451,11 +551,21 @@ func (s *Service) tryBackup(ctx context.Context, c, before M) {
 		}
 		// Write the attempt marker first. A timeout, lost response or restart
 		// must never replay a command that might have succeeded.
-		c["attempted"] = true
+		exitRecordSwitch(c, target, mode, now)
 		if e = s.saveExit(c); e != nil {
 			return e
 		}
-		s.event("exit_failover_attempt", M{})
+		attempt := "exit_failover_attempt"
+		switch mode {
+		case "return":
+			attempt = "exit_return_trial"
+		case "rollback":
+			attempt = "exit_return_failed"
+		}
+		s.event(attempt, M{"realm": realm})
+		if len(exitRecent(c, now)) == exitHourlyLimit {
+			s.event("exit_failover_limited", M{"realm": realm})
+		}
 		s.exit.mu.Lock()
 		s.exit.last = exitSample{id: exitSelected(cur), realm: lanPeerRealm(cur), rev: policyRevision(c), state: "switching"}
 		s.exit.mu.Unlock()
@@ -465,11 +575,16 @@ func (s *Service) tryBackup(ctx context.Context, c, before M) {
 		s.exit.mu.Lock()
 		s.exit.last = exitSample{}
 		s.exit.mu.Unlock()
-		if e != nil || lanPeerRealm(after) != gs(c, "realm") || exitSelected(after) != gs(c, "backup") || s.exitProfile() != gs(c, "profile") ||
+		if e != nil || lanPeerRealm(after) != gs(c, "realm") || exitSelected(after) != target || s.exitProfile() != gs(c, "profile") ||
 			gm(after, "prefs")["ExitNodeAllowLANAccess"] != gm(cur, "prefs")["ExitNodeAllowLANAccess"] {
 			return E(exitChanged, 409)
 		}
-		s.event("exit_failover_selected", M{"reconciled": cmdErr != nil})
+		if mode == "reserve" {
+			s.event("exit_failover_selected", M{"realm": realm, "reconciled": cmdErr != nil})
+		}
+		if mode == "rollback" {
+			s.event("exit_return_rollback", M{"realm": realm})
+		}
 		s.requestExitCheck(after)
 		return nil
 	})
@@ -477,6 +592,6 @@ func (s *Service) tryBackup(ctx context.Context, c, before M) {
 		s.exit.mu.Lock()
 		s.exit.last.state = "switch_error"
 		s.exit.mu.Unlock()
-		s.event("exit_failover_blocked", M{})
+		s.event("exit_failover_blocked", M{"realm": monitorRealm(before)})
 	}
 }

@@ -96,13 +96,14 @@ func (s *Service) monitorAlerts(snap M) []M {
 }
 
 func (s *Service) monitorAlertCount(snap M) int {
+	extra := s.recoverySummary(snap).alerts()
 	m := &s.monitor
 	m.historyMu.Lock()
 	defer m.historyMu.Unlock()
 	if realm := monitorRealm(snap); realm == "" || realm != m.history.realm {
-		return 0
+		return extra
 	}
-	return m.history.events.count()
+	return m.history.events.count() + extra
 }
 
 func (s *Service) monitorHistoryView(period string) (M, error) {
@@ -147,6 +148,7 @@ func (s *Service) watchMonitor(ctx context.Context) {
 		case <-timer.C:
 			timer.Reset(time.Minute)
 			s.sampleMonitor(ctx)
+			s.sampleRecovery(ctx)
 		}
 	}
 }

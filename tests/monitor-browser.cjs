@@ -29,6 +29,13 @@ async function fixture(t,width,lang){
   ],integrations:['zerotier','hydraroute','neofit'].map((id,i)=>({id,state:i<1?'detected':'unknown',evidence:i===0?['interface','route']:[]}))}
  }};
  fixture.snap=snap;
+ fixture.recovery={
+  reads:0,writes:[],revision:'initial',config:{client:false,routes:true,dns:true,thermal:false,threshold:85},
+  status:{enabled:true,at:now,action:'limited',next:now+900,routes:{state:'missing',alert:true,consecutive:2},dns:{state:'ok'}},
+  thermal:{sensor:'SoC',milli_c:69500},
+  events:[{event:'recovery_routes_alert',at:now},{event:'exit_return_selected',at:now-120},
+   {event:'<img src=broken>',at:now},{event:'recovery_client_done',at:'invalid'}]
+ };
  await page.route('**/*',async route=>{
   const request=route.request(),u=new URL(request.url()),send=(data,status=200)=>route.fulfill({json:data,status});
   if(u.origin!==origin){errors.push(u.origin);return route.abort()}
@@ -42,6 +49,19 @@ async function fixture(t,width,lang){
     tailscale:{monitor_epoch:epoch,backend_state:'Running',online:true,version:'1.106.6',health:[],prefs:{RouteAll:true,ControlURL:'https://private.invalid'},self:{ID:'self',HostName:'Keenetic Ultra',TailscaleIPs:['100.64.10.1'],KeyExpiry:new Date(Date.now()+86400000).toISOString()},peers},
     devices:{},jobs:[]});
    case '/api/monitor':calls.push('passive');return send({epoch,sample:snap,checks:null,history:{enabled:true,alerts:fixture.alerts||[]}});
+   case '/api/monitor/recovery':{
+    const r=fixture.recovery;
+    if(request.method()==='POST'){
+     const body=request.postDataJSON();
+     r.writes.push(body);
+     if(r.error===409)return send({error:'Conflict'},409);
+     r.config=body.config;r.revision='updated';
+     if(r.error==='lost')return route.abort('connectionreset');
+    }else r.reads++;
+    const {revision,config,status,events,thermal}=r;
+    await r.hold;
+    return send({epoch,revision,config,status,events,thermal});
+   }
    case '/api/monitor/history':{
     const period=u.searchParams.get('period');
     assert.ok(['hour','day','week'].includes(period));
@@ -100,13 +120,131 @@ async function fixture(t,width,lang){
 
 async function visual(page,width,name){
  const overflow=await page.evaluate(()=>[document.documentElement.scrollWidth-innerWidth,
-   ...[...document.querySelectorAll('#mon-content,.mon-tabs,.mon-row,.mon-check,.mon-controls,.mon-peer')].map(e=>e.scrollWidth-e.clientWidth)]);
+   ...[...document.querySelectorAll('#mon-content,.mon-tabs,.mon-row,.mon-check,.mon-controls,.mon-peer,.rec-pane,.rec-row,.rec-log,#recovery-form,[data-rec-plan]')].map(e=>e.scrollWidth-e.clientWidth)]);
  assert.ok(overflow.every(n=>n<2),JSON.stringify(overflow));
  if(process.env.TSK_PREVIEWS){
   await page.evaluate(()=>document.fonts.ready);
   await page.screenshot({path:path.join(process.env.TSK_PREVIEWS,name+'-'+width+'.png'),fullPage:true});
  }
 }
+
+for(const [width,lang] of [[320,'ru'],[390,'en'],[1490,'ru']]){
+ test('recovery settings, confirmation and event history at '+width,async t=>{
+  const {page,fixture:state}=await fixture(t,width,lang),r=state.recovery;
+  assert.equal(r.reads,0);
+  const tab=page.locator('[data-mon="recovery"]');
+  assert.equal(await tab.innerText(),lang==='ru'?'Восстановление':'Recovery');
+  await tab.click();
+  const form=page.locator('#recovery-form'),review=form.locator('[data-rec-review]'),limit=form.locator('[name=threshold]');
+  await form.waitFor();
+  assert.equal(await review.isDisabled(),true);
+  assert.equal(await limit.isDisabled(),true);
+  assert.match(await form.innerText(),lang==='ru'?/Не хватает маршрутов · 2\/3/:/Missing routes · 2\/3/);
+  assert.match(await form.innerText(),lang==='ru'?/Следующая попытка возможна после/:/Next attempt after/);
+  assert.match(await form.innerText(),/69[.,]5\s*°C · SoC/);
+  const history=page.locator('.rec-log');
+  assert.equal(await history.count(),2);
+  assert.match(await history.first().innerText(),lang==='ru'?/Нарушена публикация маршрутов/:/Route publication issue/);
+  assert.match(await history.last().innerText(),lang==='ru'?/Возврат на основной Exit Node/:/Primary exit node restored/);
+  assert.equal(await page.locator('#mon-content img').count(),0);
+  await visual(page,width,'recovery');
+  await form.locator('[name=thermal]').check();
+  await limit.fill('111');
+  await review.click();
+  assert.equal(await page.locator('[data-rec-save]').count(),0);
+  await limit.fill('92');
+  await form.locator('[name=client]').check();
+  await review.click();
+  assert.equal(await form.locator('[data-rec-plan] li').count(),3);
+  assert.match(await form.locator('[data-rec-plan]').innerText(),/92 °C/);
+  await visual(page,width,'recovery-review');
+  await form.locator('[data-rec-cancel]').click();
+  await review.click();
+  await limit.fill('91');
+  assert.equal(await form.locator('[data-rec-save]').count(),0);
+  await page.evaluate(()=>panelMonitor.tick());
+  assert.equal(await limit.inputValue(),'91');
+  assert.equal(r.writes.length,0);
+  await review.click();
+  await form.locator('[data-rec-save]').click();
+  await page.locator('.toast').filter({hasText:lang==='ru'?'Настройки восстановления сохранены':'Recovery settings saved'}).waitFor();
+  assert.deepEqual(r.writes,[{epoch:'first',revision:'initial',confirm:true,config:{client:true,routes:true,dns:true,thermal:true,threshold:91}}]);
+  assert.equal(await review.isDisabled(),true);
+  assert.equal(await limit.inputValue(),'91');
+ });
+}
+
+for(const error of [409,'lost']){
+ test('recovery never replays a save after '+error,async t=>{
+  const {page,fixture:state}=await fixture(t,390,'en'),r=state.recovery;
+  r.error=error;
+  await page.click('[data-mon=recovery]');
+  await page.check('#recovery-form [name=client]');
+  await page.click('[data-rec-review]');
+  await page.click('[data-rec-save]');
+  const alert=page.locator('#mon-content [role=alert]');
+  await alert.waitFor();
+  assert.match(await alert.innerText(),/Save unconfirmed/);
+  assert.equal(await page.locator('[data-rec-save]').count(),0);
+  await page.evaluate(()=>panelMonitor.tick());
+  assert.equal(r.reads,1);
+  await page.click('[data-rec-refresh]');
+  await page.waitForSelector('#recovery-form');
+  assert.equal(r.reads,2);
+  assert.equal(r.writes.length,1);
+  assert.equal(await page.isChecked('#recovery-form [name=client]'),error==='lost');
+ });
+}
+
+test('recovery drops unsaved edits across network changes',async t=>{
+ const {page,fixture:state}=await fixture(t,1024,'en'),r=state.recovery;
+ await page.click('[data-mon=recovery]');
+ await page.check('#recovery-form [name=client]');
+ await page.click('[data-rec-review]');
+ page.once('dialog',d=>d.dismiss());
+ await page.click('[data-mon=routes]');
+ assert.equal(await page.locator('[data-rec-save]').isVisible(),true);
+ r.config={...r.config,threshold:75};r.events=[];r.revision='second-revision';
+ state.epoch='second';
+ await page.evaluate(()=>refresh());
+ assert.equal(await page.locator('[data-rec-save]').count(),0);
+ await page.click('[data-mon=recovery]');
+ await page.waitForSelector('#recovery-form');
+ assert.equal(await page.isChecked('#recovery-form [name=client]'),false);
+ assert.equal(await page.locator('#recovery-form [name=threshold]').inputValue(),'75');
+ assert.equal(await page.locator('.rec-log').count(),0);
+ assert.match(await page.locator('#mon-content').innerText(),/No events yet/);
+ assert.deepEqual(r.writes,[]);
+});
+
+test('recovery cancels a pending save on profile switch and never replays it',async t=>{
+ const {page,fixture:state}=await fixture(t,390,'ru'),r=state.recovery;
+ await page.click('[data-mon=recovery]');
+ await page.check('#recovery-form [name=client]');
+ await page.click('[data-rec-review]');
+ let release;
+ r.hold=new Promise(resolve=>release=resolve);
+ try{
+  const pending=page.waitForRequest(req=>req.url().endsWith('/monitor/recovery')&&req.method()==='POST');
+  await page.click('[data-rec-save]');
+  const req=await pending;
+  assert.equal(await page.locator('[data-rec-save]').isDisabled(),true);
+  assert.equal(await page.locator('#recovery-form input:enabled').count(),0);
+  const cancelled=page.waitForEvent('requestfailed',{predicate:item=>item===req});
+  state.epoch='second';
+  await page.evaluate(()=>refresh());
+  await cancelled;
+  assert.equal(await page.locator('[data-rec-save]').count(),0);
+ }finally{release();r.hold=null}
+ r.revision='other';r.config={client:false,routes:false,dns:false,thermal:true,threshold:71};
+ await page.click('[data-mon=recovery]');
+ await page.waitForSelector('#recovery-form');
+ assert.equal(await page.isChecked('#recovery-form [name=client]'),false);
+ assert.equal(await page.locator('#recovery-form [name=threshold]').inputValue(),'71');
+ assert.equal(await page.locator('.toast').count(),0);
+ assert.equal(r.writes.length,1);
+ assert.equal(r.writes[0].epoch,'first');
+});
 
 for(const [width,lang] of [[320,'ru'],[390,'en'],[1024,'en'],[1440,'ru'],[1490,'ru']]){
  test('network map, routes, checks and export at '+width,async t=>{

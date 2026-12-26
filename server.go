@@ -66,6 +66,7 @@ var staticFiles = map[string]string{
 	"routing.css":        "text/css; charset=utf-8",
 	"profiles.js":        "text/javascript; charset=utf-8",
 	"monitor.js":         "text/javascript; charset=utf-8",
+	"recovery.js":        "text/javascript; charset=utf-8",
 	"monitor-export.js":  "text/javascript; charset=utf-8",
 	"monitor.css":        "text/css; charset=utf-8",
 	"traffic.css":        "text/css; charset=utf-8",
@@ -579,6 +580,8 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.networkSnapshot(false)
 	case path == "/api/monitor/history":
 		data, err = svc.monitorHistoryView(query.Get("period"))
+	case path == "/api/monitor/recovery":
+		data, err = svc.recoveryView(nil)
 	case path == "/api/health":
 		data = svc.healthReport()
 	case path == "/api/support-report":
@@ -799,6 +802,11 @@ func (a *App) doPost(r *http.Request) reply {
 			return errReply(E("Это действие не принимает параметров"), generic)
 		}
 		result, err = svc.networkSnapshot(true)
+	case path == "/api/monitor/recovery":
+		if data == nil {
+			return errReply(E("Нет параметров", 400), generic)
+		}
+		result, err = svc.recoveryView(data)
 	case path == "/api/monitor/target":
 		result, err = svc.setMonitorTarget(data)
 	case path == "/api/monitor/token":

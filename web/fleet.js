@@ -56,7 +56,7 @@ const fleetPanel=(()=>{
    return `<tr><td>${dot(r.online&&r.status!=='unavailable')}<div>${name}<small>${E(r.ip)}</small></div></td>
     ${cell(headers[1],local?t('Этот роутер','This router'):live&&r.role==='admin'?`<button type="button" class="text-link" data-fleet-admin="${E(r.id)}">${adminTitle}</button>`:E(statusText(r)))}
     ${cell(headers[2],`${E(r.version||'—')}${v?`<small>Tailscale ${E(v.client_version||'—')}</small>`:''}`)}
-    ${cell(headers[3],load(v)+(v?.alerts>0?`<small class="fleet-warning">${t('Предупреждения','Alerts')} · ${E(v.alerts)}</small>`:''))}${cell(headers[4],memory(v))}${cell(headers[5],E(temperature(r,local)))}${cell(headers[6],E(v?.route_count??'—'))}
+    ${cell(headers[3],load(v)+panelRecovery.summary(v?.recovery)+(v?.alerts>0?`<small class="fleet-warning">${t('Предупреждения','Alerts')} · ${E(v.alerts)}</small>`:''))}${cell(headers[4],memory(v))}${cell(headers[5],E(temperature(r,local)))}${cell(headers[6],E(v?.route_count??'—'))}
     <td>${local?'':panelLink(r)}</td></tr>`;
   });
   const available=peerList(s).filter(r=>!unavailable(r));
@@ -197,6 +197,7 @@ const fleetPanel=(()=>{
    <div class="fleet-select"><label>${t('Роутер','Router')}<select data-fleet-select>${other.map(p=>`<option value="${E(p.id)}" ${p.id===r.id?'selected':''}>${E(label(p))} · ${E(p.ip)}</option>`).join('')}</select></label>
    ${local?'':panelLink(r)}</div>
    <p class="muted">${local?t('Этот роутер','This router'):E(statusText(r))} · TailscaleKeen ${E(r.version)} · Tailscale ${E(v.client_version)}</p>
+   ${panelRecovery.summary(v.recovery,true)}
    <dl class="fleet-stats">${[[t('Время работы','Uptime'),durationText(v.uptime)],[t('Нагрузка за 1 мин','1 min load'),load(v)],[t('Занято памяти','Memory used'),memory(v)],[thermalLabel,temperature(r,local)],[t('Маршруты','Routes'),v.route_count]].map(([k,value])=>`<div><dt>${k}</dt><dd>${E(value)}</dd></div>`).join('')}</dl>
    ${tabs([['clients',t('Клиенты','Clients')],['routes',t('Маршруты','Routes')+(warnings?' · '+warnings:''),warnings?t('Пересечений маршрутов','Route overlaps')+' · '+warnings:''],['settings',local?t('Настройки','Settings'):t('Сравнение','Compare')],...(admin?[['control',adminTitle]]:[]),...(r.extras?.files?[['files',t('Файлы','Files')]]:[]),...(r.extras?.services?[['services',t('Порты и сервисы','Ports and services')]]:[])],'view',state.view)}
    ${!admin&&!local?`<p class="muted">${t('Чтобы менять настройки, на удалённом роутере в разделе «Доступ к роутеру» дайте право «Администратор роутера» этому устройству','To change settings, open Router access on the other router and grant Router administrator to this device')} · ${E(label(s.self))}.</p>`:''}
@@ -473,6 +474,7 @@ const fleetPanel=(()=>{
   show('',null);
  }
  const eventNames={
+   ...panelRecovery.events,
    fleet_usb_mkdir:t('Создана папка','Folder created'),fleet_usb_move:t('Файл или папка перемещены','File or folder moved'),fleet_usb_prepare:t('Подготовлена папка USB','USB folder prepared'),
    fleet_usb_send:t('Отправка Taildrop запущена','Taildrop transfer started'),fleet_link_create:t('Создана публичная ссылка','Public link created'),fleet_link_revoke:t('Ссылка отозвана','Link revoked'),
    fleet_service_apply:t('Изменены порты и сервисы','Ports and services changed'),fleet_change_failed:t('Изменение не подтверждено','Change not confirmed'),

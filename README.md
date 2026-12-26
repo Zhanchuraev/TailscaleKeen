@@ -12,6 +12,17 @@ For KeenDNS or CrazeDNS use the suggested `files` subdomain and HTTPS port. Use 
 
 Use **Files → Public links** to share a USB file or folder over HTTPS via KeenDNS, CrazeDNS or a VPS. Recipients can download files without joining a VPN. Configure a dedicated HTTPS endpoint once. [Set up a download domain, replace a file or revoke a link](docs/public-links.md).
 
+## Recovery and alerts
+
+Open **Network health → Recovery**. Choose the local checks, select **Review changes**, review the list and click **Apply**. All four switches default to off. Settings belong to this node and network. **My routers** shows the status of panels running 1.48.0 or later. Change settings on each router individually.
+
+- **Restart Tailscale** requires a previously healthy client. When both the CLI and the local API stop responding, the panel verifies the process, service files and HTTPS access to the controller. After a crash it can start the daemon if the original socket remains. A stopped or logged-out client or an unreachable controller prevents intervention. Turn this option off before stopping the service over SSH. A restart can briefly interrupt connectivity.
+- **Restore routes** covers only missing public IPv4 prefixes from active publications owned by this panel. The panel rechecks the profile, current advertisements, DNS and egress policy. A conflict blocks changes. Disable the publication here to withdraw it permanently. Removing it in the CLI alone may trigger recovery. LAN, third-party routes, firewall rules and controller approvals are preserved.
+- **Control server DNS** checks the server name through the system resolver. Literal IP addresses skip the lookup.
+- **Router temperature** uses a SoC or CPU sensor when available. Choose 50–110 °C, initially 85 °C. The alert clears more than 3 °C below the threshold. Both DNS and temperature are notification-only.
+
+Checks run about once a minute. Two consecutive failures trigger an alert and three allow action. The two actions share a rolling budget of two attempts per hour, at least 15 minutes apart, across panel restarts. The log shows up to 20 recent recovery events for this network. Configure backups separately under **Internet access**.
+
 ## My routers
 
 ### Manage routers from one panel in 1.47.0
@@ -406,9 +417,10 @@ Confirmation saves the assignment in Keenetic without adding firewall rules. Upg
 **Exit node failover** (since 1.15.0)
 
 1. In **Internet access → Internet through another device**, choose a primary exit node. The panel checks connectivity after the change. Use **Check internet access** to repeat the test.
-2. Choose a different online **Backup exit node**, enable failover and confirm the preview. Both nodes must be approved for exit use. The pair is bound to the current profile and stable node IDs. This feature is off by default.
-3. Checks run about once a minute. After three consecutive failures the panel verifies the profile, current settings and standby availability, then tries a direct switch to the backup with the same LAN preference. It does not select direct internet access if both exits are down.
-4. Check the result on the standby. To switch back, select the primary manually and enable failover again if needed. Manual selection disarms the old pair. **Disable failover** leaves the current selection unchanged. If a switch is unconfirmed, check the selected node and configure the pair again. The panel will not replay an uncertain command on restart.
+2. Rank one to four available backup nodes and confirm failover. Each must be approved as an exit node.
+3. After three consecutive failed checks the panel verifies the profile and selects the first available backup. Further failures can move traffic to the next backup. LAN preferences are preserved and direct internet access is never selected automatically.
+4. With automatic return enabled, five successful checks on the backup while the primary is online allow a trial return. A separate HTTPS check through the primary confirms it. If that fails, the panel attempts to restore the previous backup and delays another return for at least 30 minutes. Six switches per hour are allowed, with an exception for rollback. Existing pairs retain manual return.
+5. If a command is unconfirmed, check the selected node and configure failover again. Restarting the panel never replays an uncertain command. Manually changing the exit disables the old rule. Disabling failover leaves the current exit in place.
 
 HTTPS checks originate on the router, bound to its Tailscale interface, and target `www.gstatic.com/generate_204` and `cp.cloudflare.com/`. One HTTP 204 is sufficient. A failure requires two independent network failures or a confirmed offline node with no successful probe. A DNS or certificate error, an unverified route or missing external IPv6 alone will not trigger a switch. Manual checks cannot trigger failover. This verifies IPv4 via the selected exit. Test clients using a separate Keenetic LAN policy from those devices as well.
 

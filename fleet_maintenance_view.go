@@ -33,6 +33,10 @@ func (s *Service) fleetAuditRows(realm string) []M {
 
 // Keep the legacy control reply within its original event vocabulary.
 func (s *Service) fleetJournalRows(realm string, expanded bool) []M {
+	return s.journalRowsMatching(realm, func(event string) bool { return fleetLogName(event) || expanded && fleetExtraLogName(event) })
+}
+
+func (s *Service) journalRowsMatching(realm string, allowed func(string) bool) []M {
 	rows := []M{}
 	if !serviceScopeRE.MatchString(realm) {
 		return rows
@@ -53,7 +57,7 @@ func (s *Service) fleetJournalRows(realm string, expanded bool) []M {
 			Details struct{ Realm string }
 		}
 		if len(line) > 0 && len(line) <= 4096 && json.Unmarshal(line, &row) == nil &&
-			row.Details.Realm == realm && (fleetLogName(row.Event) || expanded && fleetExtraLogName(row.Event)) && row.At > 0 && row.At <= 253402300799 {
+			row.Details.Realm == realm && allowed(row.Event) && row.At > 0 && row.At <= 253402300799 {
 			rows = append(rows, M{"at": row.At, "event": row.Event})
 		}
 	}

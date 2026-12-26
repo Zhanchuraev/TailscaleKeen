@@ -1,5 +1,21 @@
 # Изменения
 
+## 1.48.0
+
+**Русский**
+
+- В разделе «Состояние сети → Восстановление» можно отдельно разрешить перезапуск зависшего клиента Tailscale и возврат пропавших маршрутов активных публикаций. Панель проверяет каждый сбой три раза и записывает результат в журнал. Оба действия вместе ограничены двумя попытками за час с перерывом не менее 15 минут.
+- Добавлены предупреждения о сбое DNS сервера управления и перегреве роутера. Порог задаётся в градусах. В «Моих роутерах» видно состояние проверок на панелях версии 1.48.0 и новее.
+- В разделе «Выход в интернет» можно назначить до четырёх резервных Exit Node по приоритету. При включённом автовозврате панель проверит интернет через основной узел и при неудаче попробует вернуть прежний резерв.
+- Все новые проверки и автоматические действия по умолчанию выключены. Существующие пары Exit Node сохраняют ручной возврат. Перед намеренной остановкой службы по SSH отключите её автоматический перезапуск.
+
+**English**
+
+- Network health → Recovery adds independent switches for recovering an unresponsive Tailscale client and restoring missing routes from active publications. Each action requires three consecutive failures. The two actions share a persistent limit of two attempts per hour, at least 15 minutes apart.
+- Monitor control server DNS and router temperature with a configurable threshold. My routers shows recovery status for panels running 1.48.0 or later.
+- Rank up to four backup exit nodes. Optional automatic return tests the primary connection and attempts to restore the previous backup if verification fails.
+- New checks and actions default to off. Existing exit node pairs retain manual return. Turn off client recovery before intentionally stopping the service over SSH.
+
 ## 1.47.0
 
 **Русский**

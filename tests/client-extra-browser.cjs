@@ -198,6 +198,52 @@ for(const [width,lang] of [[320,'ru'],[390,'en'],[1024,'en'],[1440,'ru']]){
  });
 }
 
+test('ordered exit backups are distinct, reversible and require explicit confirmation',async t=>{
+ const {page,plans,writes}=await exitFixture(t,320,'en');
+ const selects=page.locator('#exit-backup-form select');
+ await selects.first().selectOption('spare');
+ await page.locator('[data-exit-more]').click();
+ assert.equal(await selects.count(),2);
+ assert.ok(await selects.nth(1).locator('option[value=spare]').isDisabled());
+ await selects.nth(1).selectOption('other');
+ await page.locator('[data-exit-up]').click();
+ const automatic=page.locator('#exit-backup-form [name=auto_return]');
+ assert.equal(await automatic.isChecked(),false);
+ await automatic.check();
+ await checkWidth(page);
+ await page.locator('#exit-backup-form [type=submit]').click();
+ await page.locator('#confirm[open]').waitFor();
+ assert.deepEqual(plans,[{action:'exit_failover',params:{enabled:true,primary:'peer',revision:'a',backups:['other','spare'],auto_return:true}}]);
+ await page.keyboard.press('Escape');
+ await page.locator('[data-exit-remove="1"]').click();
+ assert.equal(await selects.first().inputValue(),'other');
+ await page.locator('#exit-backup-form .draft-actions button').click();
+ assert.equal(await selects.first().inputValue(),'');
+ assert.equal(await automatic.isChecked(),false);
+ assert.equal(writes.length,0);
+});
+
+test('active backup reports failback progress, rollback and rate limit without an implicit action',async t=>{
+ const {page,ts,state,plans,writes}=await exitFixture(t,320,'ru');
+ ts.prefs.ExitNodeID='other';
+ Object.assign(state,{enabled:true,revision:'b',primary:'peer',backup:'spare',backups:['spare','other'],state:'backup',auto_return:true,return_successes:4});
+ await page.evaluate(()=>refresh());
+ const progress=page.locator('#exit-return-status');
+ await progress.waitFor();
+ assert.match(await progress.innerText(),/4 \/ 5/);
+ assert.equal(await page.locator('#exit-backup-form').count(),0);
+ assert.equal(await page.locator('#exit-failover .exit-pair').count(),3);
+ assert.equal(await page.locator('#exit-failover img').count(),0);
+ await checkWidth(page);
+ Object.assign(state,{state:'return_failed',retry_after:'2030-01-02T03:04:05Z'});
+ await page.evaluate(()=>refresh());
+ assert.match(await progress.innerText(),/не раньше/);
+ state.state='limited';
+ await page.evaluate(()=>refresh());
+ assert.match(await progress.innerText(),/шесть переключений/);
+ assert.deepEqual(plans,[]);assert.deepEqual(writes,[]);
+});
+
 test('exit failover saves and changes a backup and can be disabled on the backup without changing exit',async t=>{
  const {page,ts,state,plans,writes}=await exitFixture(t,390,'ru');
  for(const id of ['spare','other']){

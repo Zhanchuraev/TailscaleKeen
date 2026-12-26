@@ -295,6 +295,10 @@ func (s *Service) publicChange(snap M, entries []string, prefixes []netip.Prefix
 // Store a recovery receipt before the one client write. A timeout is
 // reconciled from live prefs, never by blindly issuing a second change.
 func (s *Service) applyPublic(record M) (M, error) {
+	return s.applyPublicMode(record, false)
+}
+
+func (s *Service) applyPublicMode(record M, restoreOnly bool) (M, error) {
 	snap, err := s.ts.snapshot(true)
 	if err != nil {
 		return nil, err
@@ -336,6 +340,14 @@ func (s *Service) applyPublic(record M) (M, error) {
 	policyChange, err := s.prepareListPolicies(record)
 	if err != nil {
 		return nil, err
+	}
+	if restoreOnly {
+		// Check the live chain and its jump again. A firewall reload during
+		// DNS or CLI checks must never turn recovery into a policy write.
+		if !recoveryPolicyReady(policyChange, gs(record, "policy_digest")) {
+			return nil, E(listFirewall, 409)
+		}
+		policyChange = nil // Neither apply nor rollback may touch the firewall.
 	}
 	if len(args) != 0 {
 		cfg = maps.Clone(cfg)

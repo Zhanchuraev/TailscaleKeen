@@ -165,12 +165,15 @@ const checkButton='[data-fleet-check]';
 const reviewUpdates='#fleet-updates [type=submit]';
 const pick=id=>'[data-fleet-target][value="'+id+'"]';
 for(const lang of ['ru','en'])test('Fleet temperatures change per router without leaking offline readings '+lang,async t=>{
- const self={...selfUpdate,report:{...report,thermal:{sensor:'SoC',milli_c:73201}}};
- const remote={...allowed,report:{...report,thermal:{sensor:'CPU',milli_c:57999}}};
- const restricted={...locked,report:{...report,thermal:{sensor:'CPU',milli_c:99200}}};
+ const self={...selfUpdate,report:{...report,recovery:{enabled:false},thermal:{sensor:'SoC',milli_c:73201}}};
+ const remote={...allowed,report:{...report,recovery:{enabled:true,thermal:{state:'hot',alert:true,consecutive:3}},thermal:{sensor:'CPU',milli_c:57999}}};
+ const restricted={...locked,report:{...report,recovery:{enabled:true,routes:{state:'missing',alert:true}},thermal:{sensor:'CPU',milli_c:99200}}};
  const down={...restricted,id:'off',online:false,status:'offline'};
  const {page}=await start(t,lang,{self,peers:[remote,restricted,down,allowed2]});
  const ru=lang==='ru',label=ru?'Температура':'Temperature';
+ const hot=ru?'Высокая температура':'High temperature';
+ const summaries=await page.locator('.fleet-routers [data-recovery-summary]').allTextContents();
+ assert.deepEqual(summaries,ru?['Восстановление · Выкл.','Восстановление · '+hot]:['Recovery · Off','Recovery · '+hot]);
  const expectedSelf=ru?'73,2 °C · SoC':'73.2 °C · SoC',expectedPeer=ru?'58,0 °C · CPU':'58.0 °C · CPU';
  const text=async selector=>(await page.locator(selector).first().textContent()).replace(/\s+/g,' ');
  const cells=await page.locator(`.fleet-routers td[data-label="${label}"]`).allTextContents();
@@ -182,6 +185,7 @@ for(const lang of ['ru','en'])test('Fleet temperatures change per router without
  await page.click('[data-fleet-view=settings]');
  assert.ok((await text('.fleet-settings')).includes(expectedPeer));
  assert.ok((await text('.fleet-settings')).includes(expectedSelf));
+ assert.ok((await text('[data-recovery-summary]')).includes(hot));
  await fits(page);
  remote.report.thermal=null;
  await page.click('[data-fleet-refresh]');

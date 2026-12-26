@@ -18,6 +18,9 @@ type fleetExtrasKey struct{}
 type fleetFilesSource struct{}
 
 func fleetExtraLogName(name string) bool {
+	if recoveryLogName(name) {
+		return true
+	}
 	switch name {
 	case "fleet_usb_mkdir", "fleet_usb_move", "fleet_usb_prepare", "fleet_usb_send",
 		"fleet_link_create", "fleet_link_revoke", "fleet_service_apply", "fleet_change_failed":

@@ -24,8 +24,12 @@ const (
 // Older peers decode replies strictly and expect X-Fleet-Features to
 // equal "control" exactly. Negotiate temperature independently.
 type fleetThermalKey struct{}
+type fleetRecoveryKey struct{}
 
 func (v *fleetReport) limitFeatures(ctx context.Context) {
+	if ctx.Value(fleetRecoveryKey{}) != true {
+		v.Recovery = nil
+	}
 	if ctx.Value(fleetFeaturesKey{}) != true {
 		v.Alerts = 0
 	}
@@ -174,6 +178,9 @@ func (a *App) serveFleetPeer(r *http.Request) reply {
 		return no
 	}
 	ctx := r.Context()
+	if r.Header.Get("X-Fleet-Recovery") == "1" {
+		ctx = context.WithValue(ctx, fleetRecoveryKey{}, true)
+	}
 	if r.Header.Get("X-Fleet-Extras") == "1" {
 		ctx = context.WithValue(ctx, fleetExtrasKey{}, true)
 	}
@@ -334,6 +341,7 @@ func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port in
 	req.Header.Set("X-TailscaleKeen", fleetProtocol)
 	req.Header.Set("X-Fleet-Features", "control")
 	req.Header.Set("X-Fleet-Thermal", "1")
+	req.Header.Set("X-Fleet-Recovery", "1")
 	req.Header.Set("X-Fleet-Extras", "1")
 	req.Header.Set("Content-Type", "application/json")
 	// RoundTrip never follows redirects and never retries this POST.

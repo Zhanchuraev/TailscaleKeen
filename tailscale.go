@@ -82,6 +82,12 @@ func (t *Tailscale) snapshot(fresh bool) (M, error) {
 		return fail(E("пустой ответ"))
 	}
 	prefs := pick(p, prefKeys)
+	// A missing field in an incomplete CLI reply is not an explicit null
+	// (an empty route list). Preserve that distinction for recovery and
+	// for the final preferences revision check immediately before a write.
+	if _, present := p["AdvertiseRoutes"]; !present {
+		delete(prefs, "AdvertiseRoutes")
+	}
 	if role := gm(p, "AppConnector"); role != nil {
 		prefs["AppConnector"] = pick(role, []string{"Advertise"})
 	} else {

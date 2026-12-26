@@ -794,6 +794,10 @@ button.copy-address:hover{background:color-mix(in srgb,var(--blue) 9%,var(--bg))
 #exit-backup-form { margin-top:20px; display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
 #exit-backup-form label { margin:0; flex:1 1 190px; min-width:0; max-width:100%; }
 #exit-backup-form select { min-width:0; text-overflow:ellipsis; }
+#exit-backup-form [data-exit-priorities] { width:100%; display:grid; min-width:0; gap:16px; }
+#exit-backup-form .exit-priority-row { display:flex; align-items:center; gap:6px; min-width:0; }
+#exit-backup-form .exit-priority-row button { flex-shrink:0; font-size:20px; }
+#exit-backup-form .check-row { flex-basis:100%; }
 #exit-backup-form .draft-actions { width:100%; margin-top:0; }
 #exit-backup-off { margin-top:8px; }
 .exit-health { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-top:16px; }

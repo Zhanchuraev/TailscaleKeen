@@ -52,6 +52,8 @@ type Service struct {
 	lanServiceMu    sync.Mutex
 	lanChecks       chan struct{}
 	monitor         networkMonitor
+	recovery        recoveryRuntime
+	recoveryClient  clientRecoveryState
 	exit            exitMonitor
 	healthMu        sync.Mutex
 	health          M
@@ -218,6 +220,7 @@ func (s *Service) dashboard() (M, error) {
 		"client_release": release,
 		"panel_version":  Version,
 		"monitor_alerts": s.monitorAlertCount(snap),
+		"recovery":       s.recoverySummary(snap),
 		"policy_hook":    s.hooks.inspect().public(),
 		"tailscale":      snap,
 		"exit_failover":  s.exitInfo(snap),
