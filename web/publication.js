@@ -64,7 +64,7 @@ const publicationPanel=(()=>{
  function focus(selector){
   if(!$('.publication'))return;
   if(['#route-receive','#pub-groups','#pub-receive','#pub-assign'].includes(selector))select('receive');
-  if(['#public-routes','#egress-section','#pub-dns','#share-lists','#pub-live'].includes(selector))select('dns');
+  if(['#route-sync > summary','#public-routes','#egress-section','#pub-dns','#share-lists','#pub-live'].includes(selector))select('dns');
  }
  function modal(title,content,submit,accept='Сохранить'){
   const opener=document.activeElement;
@@ -453,6 +453,12 @@ const publicationPanel=(()=>{
    if(problem)return problem;
    list=next;encoded=json;bytes=length;error.textContent='';paint(toggled);return '';
   };
+  if(typeof routeSyncPanel!=='undefined'&&session?.role==='owner'){
+   const pane=document.createElement('details');
+   pane.id='route-sync';pane.className='section';
+   root.prepend(pane);
+   routeSyncPanel.mount(pane,()=>list,replace,state.list_realm);
+  }
   const targets=(state.policy_choices||[]).filter(v=>v&&v.id&&v.label);
   const targetName=id=>egressLabel(id,targets.find(v=>v.id===id)?.label||id);
   function edit(i,upload=false){
@@ -608,16 +614,28 @@ const publicationPanel=(()=>{
   select($('.pub-tabs [aria-selected=true]').id.slice(4));
  }
  // Keep individual choices intact, even when a higher-priority group wins.
- // Match only the eligible rows supplied by receiveEditor, by MAC rather than IP.
+ // Only pre-authorized rows are eligible, including future additions to a subnet.
+ function matchLANSubnet(cidr,ip){
+  const m=/^(\d+\.\d+\.\d+\.\d+)\/(1[6-9]|2\d|3[0-2])$/.exec(cidr||'');
+  if(!m)return false;
+  const octets=m[1].split('.').map(Number),[a,b]=octets;
+  if(octets.join('.')!==m[1]||octets.some(x=>x>255)||!(a===10||a===172&&b>=16&&b<32||a===192&&b===168))return false;
+  const value=xs=>xs.reduce((n,x)=>n*256+Number(x),0);
+  const subnet=value(octets),size=2**(32-Number(m[2]));
+  if(subnet%size)return false;
+  if(!ip)return true;
+  const address=value(ip.split('.'));
+  return address>=subnet&&address<subnet+size;
+ }
  const clientMAC=row=>row.split(' ')[1].toLowerCase().replace(/-/g,':');
- const scopes={selected:'Выбранные устройства',all:'Все устройства',except:'Все, кроме выбранных'};
+ const scopes={subnet:t('По подсети LAN','By LAN subnet'),selected:'Выбранные устройства',all:'Все устройства',except:'Все, кроме выбранных'};
  function groupAssignments(devices,groups=[]){
   const result=new Map();
   for(const group of groups){
    const members=new Set(group.members);
    for(const row of devices)if(!result.has(row)){
     const included=members.has(clientMAC(row));
-    if(group.scope==='all'||group.scope==='selected'&&included||group.scope==='except'&&!included)result.set(row,group);
+    if(group.scope==='subnet'&&matchLANSubnet(group.members[0],row.split(' ')[0])||group.scope==='all'||group.scope==='selected'&&included||group.scope==='except'&&!included)result.set(row,group);
    }
   }
   return result;
@@ -676,7 +694,7 @@ const publicationPanel=(()=>{
     const move=(delta,title)=>`<button type="button" class="icon-button" data-move="${delta}"
      aria-label="${tr(title)} · ${label}" title="${tr(title)}" ${rules[i+delta]?'':'disabled'}>${icon('arrow')}</button>`;
     return `<tr data-group="${i}"><td><strong>${i+1}. ${label}</strong>
-     <small>${tr(scopes[group.scope])}</small><small>${tr('Применяется к устройствам')} · ${counts.get(group)||0} / ${devices.length}</small></td>
+     <small>${tr(scopes[group.scope])}${group.scope==='subnet'?' · '+E(group.members[0]):''}</small><small>${tr('Применяется к устройствам')} · ${counts.get(group)||0} / ${devices.length}</small></td>
      <td>${E(sourceText(group.sources,group.lists,group.dns))}</td>
      <td><div class="pub-tools"><span>${move(-1,'Переместить вверх')}${move(1,'Переместить вниз')}</span>
       <button type="button" class="text-link" data-edit-group aria-label="${tr('Изменить')} · ${label}">${tr('Изменить')}</button>
@@ -722,7 +740,7 @@ const publicationPanel=(()=>{
    const ids=original?.sources||draft.get(single)||[],chosen=new Map(Object.entries(original?.lists||filters.get(single)||{}));
    const selected=original||draft.has(single)?ids.length?'peers':'off':single?'follow':'';
    const available=[...new Set([...peers.keys(),...ids])].sort((a,b)=>name(a).localeCompare(name(b)));
-   const members=new Set(original?.members||[]);
+   const members=new Set(original?.scope==='subnet'?[]:original?.members||[]);
    const clients=devices.map(row=>({row,ip:row.split(' ')[0],mac:clientMAC(row)}));
    // A MAC can temporarily disappear from the allowed LAN rows. Preserve
    // that choice when renaming the group, or let its owner remove it.
@@ -734,7 +752,9 @@ const publicationPanel=(()=>{
      <option value="selected">${tr('Выбранные устройства')}</option>
      <option value="all">${tr(grouped?scopes.all:'Все из списка')}</option>
      <option value="except">${tr(grouped?scopes.except:'Все из списка, кроме выбранных')}</option>
+     ${grouped?`<option value="subnet">${scopes.subnet}</option>`:''}
     </select></label>
+    ${grouped?`<div id="pub-subnet" hidden><label>${t('Частная подсеть LAN /16–/32','Private LAN subnet /16–/32')}<input name="lanPrefix" autocomplete="off" placeholder="192.168.1.0/24" value="${E(original?.scope==='subnet'?original.members[0]:'')}"></label></div>`:''}
     ${grouped?`<p id="pub-members-hint" class="muted small"></p>`:
      `<p id="pub-static-group" class="muted small" hidden>${tr('Только устройства из текущего списка. Новые устройства автоматически не добавляются.')}</p>`}
     <div class="pub-options" id="pub-clients">${clients.map(({row,ip,mac},i)=>
@@ -766,6 +786,7 @@ const publicationPanel=(()=>{
     if(grouped){
      if(!rule.name||[...rule.name].length>48||/\p{Cc}/u.test(rule.name))return 'Введите название группы от 1 до 48 символов без управляющих знаков.';
      if(rules.some((g,i)=>i!==index&&g.name.toLowerCase()===rule.name.toLowerCase()))return 'Группа с таким названием уже есть.';
+     if(scope.value==='subnet'&&!matchLANSubnet(rule.members[0]))return t('Укажите адрес частной сети /16–/32, например 192.168.1.0/24.','Enter a private /16–/32 network, such as 192.168.1.0/24.');
      if(scope.value!=='all'&&(!rule.members.length||rule.members.length>64))return 'Отметьте от 1 до 64 устройств.';
     }
     if(!mode.value||(!grouped&&!targets.length))return 'Выберите устройства и режим приёма.';
@@ -790,7 +811,7 @@ const publicationPanel=(()=>{
     const marked=scope.value==='all'?[]:$$('[name=client]:checked',f).map(c=>clients[c.value]);
     const sources=mode.value==='peers'?$$('[name=peer]:checked',f).map(c=>c.value).sort():[];
     const lists=Object.fromEntries(sources.filter(id=>chosen.has(id)).map(id=>[id,chosen.get(id)]));
-    const rule={name:f.elements.groupName?.value.trim(),scope:scope.value,members:marked.map(c=>c.mac).sort(),sources,lists};
+    const rule={name:f.elements.groupName?.value.trim(),scope:scope.value,members:scope.value==='subnet'?[f.elements.lanPrefix.value.trim()]:marked.map(c=>c.mac).sort(),sources,lists};
     if(Object.keys(lists).length&&f.elements.listDNS.checked)rule.dns=true;
     const groups=rules.slice(),base=new Map(filters);
     if(grouped)groups[index]=rule;
@@ -803,6 +824,7 @@ const publicationPanel=(()=>{
    }
    function update(){
     if(grouped)$('#pub-members-hint',f).textContent=tr({
+     subnet:t('Группа учитывает только устройства, добавленные в «Доступ устройств».','Only devices enrolled in Device access can match.'),
      selected:'Отметьте устройства для группы. Выбор сохраняется по MAC-адресу.',
      all:'Включая новые устройства с разрешённым доступом.',
      except:'Отметьте исключения. Новые устройства с разрешённым доступом войдут в группу автоматически.'
@@ -817,12 +839,14 @@ const publicationPanel=(()=>{
     if(summary.textContent!==sourceInfo)summary.textContent=sourceInfo;
     line.textContent=tr('Источники с выбором списков во всей конфигурации')+' · '+used.sources+' / 8 · '+tr('Назначений списков')+' · '+used.keys+' / 2048';
     line.classList.toggle('warn',!!used.error);
-    $('#pub-clients',f).hidden=scope.value==='all';
+    if(grouped)$('#pub-subnet',f).hidden=scope.value!=='subnet';
+    $('#pub-clients',f).hidden=scope.value==='all'||scope.value==='subnet';
     $('#pub-sources',f).hidden=mode.value!=='peers';
     $$('[data-named]',f).forEach(el=>{el.hidden=!$('[name=peer]',el.parentElement).checked});
     $('#pub-extra-dns',f).hidden=!Object.keys(rule.lists).length;
     $('#pub-count',f).textContent=tr(grouped?'С учётом приоритета групп':'Устройств в группе')+' · '+targets.length+' / '+devices.length;
    }
+   if(grouped)f.elements.lanPrefix.oninput=update;
    f.onchange=update;update();
   }
   $('#pub-assign').onclick=()=>assign(null);

@@ -21,6 +21,21 @@ const troublePanel=(function(){
   </form>
   <div id="traffic-output" role="status"></div>
  </section>
+ <section class="surface" id="insight" aria-labelledby="insight-heading">
+  <h2 id="insight-heading">${t('Ответ сайта HTTPS','HTTPS site response')}</h2>
+  <form id="insight-form" autocomplete="off">
+   <label>${t('Домен','Domain')}<input id="insight-site" placeholder="example.org" maxlength="253" required autocapitalize="off" spellcheck="false"></label>
+   <button id="insight-run" type="submit">${t('Подключиться','Connect')}</button>
+  </form>
+  <p class="muted small">${t('Роутер отправит один запрос HEAD на порт 443. Страница не скачивается. У клиента в локальной сети может быть другой путь.','The router sends one HEAD request on port 443 without downloading the page. A LAN client may use a different path.')}</p>
+  <div id="insight-result" role="status"></div>
+ </section>
+ <section class="surface" id="insight-history" aria-labelledby="insight-history-heading">
+  <div class="section-heading"><h2 id="insight-history-heading">${t('Нагрузка и сетевые правила','Load and network rules')}</h2>
+  <div class="actions"><select id="insight-period" aria-label="${t('Период','Period')}"><option value="hour">${t('Час','Hour')}</option><option value="day">${t('Сутки','Day')}</option><option value="week">${t('Неделя','Week')}</option></select>
+  <button type="button" id="insight-refresh">${t('Показать историю','Show history')}</button></div></div>
+  <div id="insight-log" role="status"></div>
+ </section>
  <section id="coexistence" class="surface" aria-labelledby="coexist-heading">
   <div class="section-heading"><h2 id="coexist-heading">${uiText('Центр устранения проблем')}</h2>
    <button type="button" id="coexist-check">${t('Проверить совместимость','Check compatibility')}</button>
@@ -122,6 +137,43 @@ const troublePanel=(function(){
    <p class="muted small">${t('Проверка','Checked')} ${date(x.sample.at)} · ${t('Маршруты','Routes')} ${date(x.route_at)}. ${t('Установка службы сама по себе не означает конфликт. Условия отдельных пакетов могут различаться.','An installed service alone does not mean a conflict. Actual packet conditions vary.')}</p>
    </div>`;
  }
+ function siteResult(x){
+  const v=x.test,labels={dns:t('Нет ответа DNS','DNS failed'),restricted:t('Нужен публичный сайт вне сети роутера','Use a public site outside the router network'),tcp:t('Нет соединения TCP','TCP connection failed'),tls:t('Не удалось проверить TLS','TLS handshake failed'),http:t('Сайт не ответил по HTTP','No HTTP response'),done:'HTTP '+v.status};
+  const ms=n=>n+t(' мс',' ms');
+  const stages=[['dns_ms','DNS'],['tcp_ms','TCP'],['tls_ms','TLS'],['reply_ms',t('Ответ','Response')]];
+  const delays=stages.filter(([key])=>Number.isFinite(v[key]));
+  const slow=delays.filter(([k])=>v[k]>=(k==='reply_ms'?1000:500));
+  return `<div class="tr-result">
+   <h3>${E(labels[v.stage]||'—')}</h3>
+   <p>${[v.source_dev,v.ip].filter(Boolean).map(E).join(' → ')}${v.route?' · '+t('Таблица маршрутов','Route lookup')+' '+E(v.route):''}</p>
+   <dl>${delays.map(([key,title])=>`<div><dt>${title}</dt><dd>${E(ms(v[key]))}</dd></div>`).join('')}</dl>
+   ${slow.length?`<p class="note warn">${t('Долгое ожидание','Slow stages')} · ${slow.map(([,label])=>label).join(', ')}</p>`:''}
+   <p class="muted small">${t('Интерфейс определён по исходному адресу. Прозрачный прокси может изменить дальнейший путь. Задержка ответа не измеряет скорость загрузки.','The source address identifies the interface. A transparent proxy may change the onward path. Response time does not measure download speed.')}</p></div>`;
+ }
+ function insights(x){
+  const r=x.resources,h=x.rules,deg=n=>Number.isFinite(n)?(n/10).toLocaleString(panelLanguage)+' °C':'—';
+  const hints={heat:t('Температура достигала 85 °C. Проверьте охлаждение.','Temperature reached 85 °C. Check cooling.'),cpu:t('Загрузка процессора достигала 90 %. Проверьте фоновые задачи.','CPU reached 90%. Check background tasks.'),ram:t('Память была занята на 90 % или больше. Проверьте службы.','Memory use reached 90%. Check running services.'),delay:t('Средняя задержка до контрольного узла от 150 мс.','Average latency to the monitored peer reached 150 ms.'),loss:t('Часть проверок контрольного узла осталась без ответа.','Some monitored peer checks received no response.')};
+  const temps=r.points.filter(Number.isFinite),min=Math.min(...temps)-10,span=Math.max(50,r.peak-min);
+  const title=t('Температура процессора','CPU temperature'),note=t('Максимум за интервал','Maximum per interval');
+  const chart=temps.length?`<p>${t('Последнее значение','Latest')} ${deg(r.latest)} · ${t('Средняя','Average')} ${deg(r.mean)} · ${t('Пик','Peak')} ${deg(r.peak)}</p>
+  <svg class="thermal-bars" viewBox="0 0 600 90" preserveAspectRatio="none" role="img" aria-label="${title+' · '+note+' '+deg(r.peak)}">${r.points.map((value,i)=>{
+    if(!Number.isFinite(value))return '';
+    const size=600/r.points.length,height=(value-min)*82/span;
+    return `<rect x="${size*i}" y="${88-height}" width="${size-2}" height="${height}"><title>${E(date(r.start+r.step*i))} · ${deg(value)}</title></rect>`;
+  }).join('')}</svg>
+  <div class="thermal-labels small muted"><span>${E(date(r.start))}</span><span>${E(date(r.start+r.step*r.points.length))}</span></div>
+  <p class="muted small">${note} · ${r.step/60} ${t('мин. Пропуски означают отсутствие данных.','min. Gaps indicate missing samples.')}</p>`:`<p class="muted">${t('Нет показаний за этот период.','No temperature readings in this period.')}</p>`;
+  const recent=h.events.filter(ev=>ev.at>=r.start).reverse();
+  return `<div class="tr-result">
+   <h3>${t('За последние 5 минут','Last 5 minutes')}</h3>
+   ${r.hints.length?'<ul>'+r.hints.map(k=>'<li>'+E(hints[k])+'</li>').join('')+'</ul>':`<p>${r.samples?t('По доступным замерам признаков перегрузки нет.','No overload indicated by the available samples.'):t('Пока нет замеров.','No samples yet.')}</p>`}
+   ${r.attempts?`<p>${t('Ответы узла','Peer replies')} · ${r.answers} / ${r.attempts}</p>`:''}
+   <h3>${title}</h3>${chart}
+   <h3>${t('Изменения правил','Rule changes')} · ${recent.length}</h3>
+   <p class="muted small">${h.at?t('Последняя проверка','Last sample')+' '+E(date(h.at)):t('Ожидание первой проверки','Waiting for the first check')} · ${t('До 64 изменений с запуска панели. Интервал 5 минут. Краткие изменения могут не попасть в журнал.','Up to 64 changes since startup, sampled every 5 minutes. Brief changes may be missed.')}</p>
+   ${recent.length?`<div class="table-wrap"><table class="table"><thead><tr><th>${t('Время','Time')}</th><th>${t('Таблица','Table')}</th><th>${t('Строки','Lines')}</th></tr></thead><tbody>${recent.map(row=>`<tr><td>${E(date(row.at))}</td><td>${E(row.table.replace(/^rules/,t('Правила','Rules')).replace(/-([46])$/,' IPv$1'))}</td><td>${row.from===row.to?t('Изменилось содержимое','Content changed'):E(row.from)+' → '+E(row.to)}</td></tr>`).join('')}</tbody></table></div>`:''}
+  </div>`;
+ }
  function errorText(e){
   const msg={
    invalid_source:t('Обновите список и выберите клиента с уникальным IPv4.','Reload and select a client with a unique IPv4.'),
@@ -147,6 +199,16 @@ const troublePanel=(function(){
   const form=$('#traffic-form'),src=$('#traffic-source'),hint=$('#tr-inventory'),go=$('#traffic-run'),check=$('#coexist-check');
   const current=()=>active===controller&&owner===session&&form.isConnected&&page==='diagnostics';
   const output=$('#traffic-output'),box=$('#coexist-output');
+  const log=$('#insight-log'),period=$('#insight-period'),site=$('#insight-site'),reply=$('#insight-result'),connect=$('#insight-run'),hist=$('#insight-refresh');
+  log.replaceChildren();reply.replaceChildren();connect.disabled=hist.disabled=false;period.disabled=false;
+  let siteRevision=0;
+  site.oninput=()=>{siteRevision++;reply.replaceChildren()};
+  $('#insight-form').onsubmit=e=>{
+   e.preventDefault();
+   const rev=siteRevision;
+   void run('/api/network-insights',{epoch:epoch(),site:site.value.trim(),period:period.value},reply,siteResult,()=>rev===siteRevision);
+  };
+  period.onchange=hist.onclick=()=>run('/api/network-insights',{epoch:epoch(),period:period.value},log,insights);
   output.replaceChildren();box.replaceChildren();hint.textContent='';
   src.options.length=1;
   let revision=0;
@@ -165,10 +227,10 @@ const troublePanel=(function(){
    }catch{if(current())hint.textContent=t('Список LAN недоступен. Можно проверить путь от роутера.','LAN clients unavailable. You can check from the router.')}
   }
   if(epoch())void inventory();
-  async function run(url,body,dest,format){
+  async function run(url,body,dest,format,validInput=()=>true){
    if(!current()||go.disabled||check.disabled)return;
-   const seq=revision,valid=()=>current()&&(dest!==output||seq===revision);
-   go.disabled=check.disabled=true;
+   const seq=revision,valid=()=>current()&&validInput()&&(dest!==output||seq===revision);
+   go.disabled=check.disabled=hist.disabled=connect.disabled=period.disabled=true;
    dest.textContent=t('Проверка…','Checking…');
    try{
     const x=await api(url,body,AbortSignal.any([controller.signal,AbortSignal.timeout(38000)]));
@@ -176,7 +238,7 @@ const troublePanel=(function(){
     if(x.epoch!==epoch())throw Error('changed');
     dest.innerHTML=format(x);
    }catch(e){if(valid())dest.textContent=errorText(e)}
-   finally{if(current())go.disabled=check.disabled=false}
+   finally{if(current())go.disabled=check.disabled=hist.disabled=connect.disabled=period.disabled=false}
   }
   form.onsubmit=e=>{
    e.preventDefault();

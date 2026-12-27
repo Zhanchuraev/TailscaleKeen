@@ -1,5 +1,27 @@
 # Изменения
 
+## 3.0.0
+
+**Русский**
+
+- **Публикация маршрутов**. Отмечайте несколько списков для обмена между роутерами или импортируйте текст по HTTPS. Обновляйте черновики раз в 1, 6 или 24 часа. Проверьте пересечения перед публикацией. Для приёма доступны динамические группы по подсети LAN.
+- **Резервные копии**. Владелец может настроить ежедневную запись на свой VPS по HTTPS WebDAV. Поддерживаются срок хранения от 1 до 90 дней, проверка чтения и пробное восстановление параметров без изменения сети.
+- **Диагностика**. Добавлена проверка ответа сайта с роутера, время DNS, TCP и TLS, история температуры, нагрузки и изменений сетевых правил.
+- **Файловый менеджер**. Скачивайте файлы по прямой HTTPS-ссылке или с доверенного роутера. Есть пауза и продолжение, если источник это поддерживает.
+- **Интерфейс**. Быстрый переход к разделам длинных страниц, удобные поля на телефоне и новые команды в поиске настроек.
+
+Обновление не меняет работающие маршруты. Обмен списками и расписание резервных копий по умолчанию выключены. Проверьте права **USB и Taildrop** перед обновлением. Они разрешают доверенному узлу читать и копировать доступные файлы. Сохраните пароль архива отдельно. [Инструкция](https://github.com/Zhanchuraev/TailscaleKeen/blob/v3.0.0/README.ru.md)
+
+**English**
+
+- Exchange multiple route lists, import HTTPS text feeds, compare overlaps and refresh drafts every 1, 6 or 24 hours. Review before publishing. Dynamic LAN groups follow authorized clients by subnet.
+- Schedule encrypted daily WebDAV uploads, verify recovery and retain receipts for cleanup after 1–90 days.
+- Check real HTTPS response timing from the router, inspect temperature, resource pressure and recent rule changes.
+- Download to USB from HTTPS or a trusted router, with pause and resume where supported.
+- Jump between sections on long pages and use improved mobile fields and settings search.
+
+List exchange and scheduled backups are opt-in. Review existing **USB and Taildrop** grants. They allow the authorized router to read and copy available files. Keep the archive password separately. [Guide](https://github.com/Zhanchuraev/TailscaleKeen/blob/v3.0.0/README.md)
+
 ## 2.11.0
 
 **Русский**

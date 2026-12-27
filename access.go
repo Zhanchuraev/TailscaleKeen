@@ -78,7 +78,7 @@ func (s *Session) allowed(r *http.Request) bool {
 		return true
 	}
 	if s.role == "admin" {
-		return path != "/api/password" && !strings.HasPrefix(path, "/api/panel-port/") && path != "/api/panel-settings"
+		return path != "/api/route-sync" && path != "/api/backup-schedule" && path != "/api/password" && !strings.HasPrefix(path, "/api/panel-port/") && path != "/api/panel-settings"
 	}
 	if s.role != "viewer" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		return false
@@ -404,9 +404,9 @@ func (a *App) accessAudit(s *Session, ip, path string, fields M, status int) {
 	op := strings.TrimPrefix(path, "/api/")
 	// Passive refresh calls can be numerous. Avoid writing these to flash.
 	switch op {
-	case "fleet-read", "fleet-control", "service-catalog-read", "peer-lists", "share-usb-list", "public-link-qr", "coexistence", "traffic-path":
+	case "fleet-read", "fleet-control", "service-catalog-read", "peer-lists", "share-usb-list", "public-link-qr", "coexistence", "traffic-path", "network-insights":
 		return
-	case "path-choice", "backup-store", "public-links":
+	case "path-choice", "backup-store", "public-links", "backup-schedule", "route-sync":
 		if len(fields) == 0 || gs(fields, "action") == "view" || gs(fields, "op") == "view" {
 			return
 		}

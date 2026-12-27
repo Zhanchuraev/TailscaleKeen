@@ -6,6 +6,14 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 3.0.0
+
+- [Route list exchange](docs/route-sync.md) with multi-list transfers, a scheduled inbox and HTTPS text imports. Review changes before publishing. Dynamic LAN groups include only clients already granted device access.
+- [Scheduled encrypted backups](docs/portable.md) to a WebDAV directory on your VPS. The owner selects retention and checks the first upload. Restore on replacement hardware through the import preview.
+- [Diagnostics](docs/insights.md) with HTTPS timing, recent load, CPU temperature graphs and local network rule history.
+- [USB file transfers](docs/usb-transfer.md) from HTTPS and other authorized routers with pause and resume. Review existing USB and Taildrop grants before updating.
+- Use **Jump to section** in Diagnostics, Subnets and DNS, and Client and panel. Existing publications, roles and schedules stay in place.
+
 ## TailscaleKeen 2.11.0
 
 - [Network priority](docs/path-choice.md) for this router, authorized LAN clients and group selections. Preview and test overlapping private IPv4 paths with optional Tailscale and ZeroTier failover.
@@ -95,7 +103,7 @@ When checking a site or IP, compare the Linux route with the device policy. An i
 ### Manage routers from one panel in 1.47.0
 
 1. Upgrade both panels. On the router to be managed, open **My routers → Router access**. Choose a trusted node and a role. The new permissions are initially off even for administrators and apply to the entire Tailscale node.
-2. **USB and Taildrop** allows browsing storage, creating folders, moving and renaming files and sending files to eligible recipients on the same account. **Public links** additionally allows creating, copying and revoking links. Configure the download domain and web application on the source router first. **Ports and services** allows individual local Serve and Services ports. This view does not manage Funnel.
+2. **USB and Taildrop** allows browsing storage, reading and copying files to the authorized router, creating folders, moving and renaming files and sending files to eligible recipients on the same account. **Public links** additionally allows creating, copying and revoking links. Configure the download domain and web application on the source router first. **Ports and services** allows individual local Serve and Services ports. This view does not manage Funnel.
 3. Review and confirm the grant. Select the router by name on the managing panel. Files and Ports and services appear according to the grant. The source router sends files directly using Taildrop. Closing the page does not stop a transfer. Removing link management permission does not revoke published links.
 
 **Journal** combines recent events on routers where you have administrator access. **Group settings** previews changes and prompts for confirmation or rollback on each router in sequence. An unconfirmed trial rolls back after two minutes. Previously confirmed routers keep their settings.

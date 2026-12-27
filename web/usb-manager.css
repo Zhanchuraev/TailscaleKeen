@@ -39,3 +39,10 @@
  #usb-manager dialog .dialog-head h2 {font-size:20px;line-height:26px}
  #usb-manager .dialog-actions button {max-width:100%;height:auto;white-space:normal}
 }
+#usb-manager [data-fm=fetch]:not([hidden]) {display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+#usb-manager [data-fm=fetch] progress {height:6px;max-width:100%;flex:1 1 100px;accent-color:var(--blue)}
+#usb-manager [data-fm=remote] {display:flex;flex-direction:column;gap:8px;margin-block:12px}
+#usb-manager [data-fm=peer-file] {height:auto;white-space:normal;flex:none;gap:6px;min-height:40px}
+#usb-manager [data-fm=peer-file][aria-pressed=true] {background:var(--table-head);font-weight:600}
+#usb-manager [data-fm=peer-file] bdi {overflow-wrap:anywhere;min-width:0}
+#usb-manager [data-fm=peer-drive] {height:auto;white-space:normal;min-height:40px}

@@ -21,8 +21,9 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 		fail(E("Метод не поддерживается", 405))
 		return
 	}
-	if _, _, err := a.require(r, !download); err != nil {
-		fail(err)
+	_, session, authErr := a.require(r, !download)
+	if authErr != nil {
+		fail(authErr)
 		return
 	}
 	if a.stopping.Load() || a.svc.updateActive() {
@@ -33,14 +34,10 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 		fail(E("usb_invalid"))
 		return
 	}
-	volumes, err := disks()
-	if err != nil {
-		fail(err)
-		return
-	}
 	rc := http.NewResponseController(w)
 	ctx, cancel := context.WithTimeout(r.Context(), dropTimeout)
 	defer cancel()
+	var err error
 	var p M
 	if op == "/api/usb-manager" {
 		if r.URL.RawQuery != "" || r.ContentLength > 32<<10 {
@@ -52,21 +49,13 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 			fail(err)
 			return
 		}
-		if gs(p, "action") == "list" {
-			select {
-			case a.files.listings <- struct{}{}:
-				defer func() { <-a.files.listings }()
-			default:
-				fail(E("Подождите завершения текущей передачи.", 429))
-				return
-			}
-			delete(p, "action")
-			data, e := usbManagerList(volumes, p)
+		if strings.HasPrefix(gs(p, "action"), "fetch-") {
+			result, e := a.usbFetch.state(session.publicID, p)
 			if e != nil {
 				fail(e)
 				return
 			}
-			a.write(w, r, jsonReply(200, data))
+			a.write(w, r, jsonReply(200, result))
 			return
 		}
 	} else {
@@ -87,6 +76,31 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 			}
 			p[k] = values[0]
 		}
+	}
+	volumes, err := disks()
+	if err != nil {
+		fail(err)
+		return
+	}
+	if op == "/api/usb-manager" && gs(p, "action") == "list" {
+		select {
+		case a.files.listings <- struct{}{}:
+			defer func() { <-a.files.listings }()
+		default:
+			fail(E("Подождите завершения текущей передачи.", 429))
+			return
+		}
+		delete(p, "action")
+		data, e := usbManagerList(volumes, p)
+		if e != nil {
+			fail(e)
+			return
+		}
+		if view, _ := a.usbFetch.state(session.publicID, nil); view != nil {
+			data["fetch"] = view
+		}
+		a.write(w, r, jsonReply(200, data))
+		return
 	}
 	id := gs(p, "volume")
 	file, present := p["path"].(string)
@@ -135,6 +149,15 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(file)}))
 		h.Set("ETag", "\""+stamp+"\"")
 		http.ServeContent(w, r, path.Base(file), st.ModTime(), f)
+		return
+	}
+	if op == "/api/usb-manager" && gs(p, "action") == "fetch" {
+		result, e := a.startUSBFetch(session, v, p)
+		if e != nil {
+			fail(e)
+			return
+		}
+		a.write(w, r, jsonReply(200, result))
 		return
 	}
 	if !a.svc.profileGate.TryRLock() {

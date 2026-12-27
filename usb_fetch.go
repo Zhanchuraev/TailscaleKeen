@@ -1,0 +1,347 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// A job owns the USB writer only until logout, expiry or the transfer
+// deadline. URLs, paths and external credentials are never saved in a job
+// snapshot, audit event, browser storage or the service configuration.
+type usbFetchState struct {
+	mu  sync.Mutex
+	job *usbFetchJob
+}
+type usbFetchJob struct {
+	mu                        sync.Mutex
+	id, owner, phase, failure string
+	received, total           int64
+	canResume                 bool
+	wake                      chan struct{}
+	cancel, interrupt         context.CancelFunc
+}
+
+func (j *usbFetchJob) active() bool {
+	switch j.phase {
+	case "connecting", "running", "paused", "interrupted", "checking", "stopping":
+		return true
+	}
+	return false
+}
+func (j *usbFetchJob) snapshot() M {
+	return M{"id": j.id, "phase": j.phase, "error": j.failure, "received": j.received, "total": j.total, "resumable": j.canResume}
+}
+
+func (f *usbFetchState) state(owner string, query M) (M, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j := f.job
+	if j == nil || j.owner != owner {
+		if query == nil {
+			return nil, nil
+		}
+		return nil, E("usb_changed", 409)
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if query == nil {
+		return j.snapshot(), nil
+	}
+	if len(query) != 2 || gs(query, "id") != j.id {
+		return nil, E("usb_changed", 409)
+	}
+	switch gs(query, "action") {
+	case "fetch-state":
+	case "fetch-pause":
+		if j.phase != "running" || !j.canResume || j.received >= j.total {
+			return nil, E("usb_changed", 409)
+		}
+		j.phase = "paused"
+		j.interrupt()
+	case "fetch-resume":
+		if j.phase != "paused" && j.phase != "interrupted" {
+			return nil, E("usb_changed", 409)
+		}
+		j.phase = "connecting"
+		select {
+		case j.wake <- struct{}{}:
+		default:
+		}
+	case "fetch-stop":
+		if !j.active() || j.phase == "checking" {
+			return nil, E("usb_changed", 409)
+		}
+		j.phase = "stopping"
+		j.cancel()
+	case "fetch-clear":
+		if j.active() {
+			return nil, E("usb_changed", 409)
+		}
+		f.job = nil
+		return M{"ok": true}, nil
+	default:
+		return nil, E("usb_invalid")
+	}
+	return j.snapshot(), nil
+}
+
+// A source must bind resumed reads to the exact same object. The first
+// response establishes both the full length and the optional strong ETag.
+type usbFetchOpen func(context.Context, int64, int64, string) (io.ReadCloser, int64, string, error)
+
+var usbStrongETag = regexp.MustCompile("^\"[!#-~]{1,512}\"$")
+var errUSBSource = errors.New("usb_source")
+
+func usbFetchHTTPS(client *http.Client, raw string) usbFetchOpen {
+	return func(ctx context.Context, start, total int64, tag string) (io.ReadCloser, int64, string, error) {
+		if !publicDownloadURL(raw) {
+			return nil, 0, "", errUSBSource
+		}
+		req, e := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+		if e != nil {
+			return nil, 0, "", errUSBSource
+		}
+		req.Header.Set("Accept-Encoding", "identity")
+		if total >= 0 {
+			if !usbStrongETag.MatchString(tag) || start < 0 || start >= total {
+				return nil, 0, "", errUSBSource
+			}
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", start))
+			req.Header.Set("If-Range", tag)
+		}
+		res, e := client.Do(req)
+		if e != nil {
+			return nil, 0, "", errUSBSource
+		}
+		current := res.Header.Get("ETag")
+		if len(res.Header.Values("ETag")) != 1 || !usbStrongETag.MatchString(current) {
+			current = ""
+		}
+		valid := res.ContentLength >= 0 && res.ContentLength <= dropMax && res.Header.Get("Content-Encoding") == "" && !res.Uncompressed
+		if total < 0 {
+			valid = valid && start == 0 && res.StatusCode == http.StatusOK && len(res.Header.Values("Content-Range")) == 0
+			total = res.ContentLength
+			if !strings.EqualFold(res.Header.Get("Accept-Ranges"), "bytes") {
+				current = ""
+			}
+		} else {
+			valid = valid && res.StatusCode == http.StatusPartialContent && res.ContentLength == total-start && tag == current &&
+				len(res.Header.Values("Content-Range")) == 1 && res.Header.Get("Content-Range") == fmt.Sprintf("bytes %d-%d/%d", start, total-1, total)
+		}
+		if !valid {
+			res.Body.Close()
+			return nil, 0, "", errUSBSource
+		}
+		return res.Body, total, current, nil
+	}
+}
+
+type usbFetchBody struct {
+	ctx      context.Context
+	job      *usbFetchJob
+	open     usbFetchOpen
+	verify   func() bool
+	complete bool
+	stream   io.ReadCloser
+	tag      string
+}
+
+func (b *usbFetchBody) connect() error {
+	j := b.job
+	ctx, interrupt := context.WithCancel(b.ctx)
+	j.mu.Lock()
+	j.interrupt = interrupt
+	start, total := j.received, j.total
+	j.mu.Unlock()
+	if total >= 0 && b.verify != nil && !b.verify() {
+		interrupt()
+		return errUSBSource
+	}
+	f, total, tag, err := b.open(ctx, start, total, b.tag)
+	if err != nil {
+		interrupt()
+		return err
+	}
+	b.stream, b.tag = f, tag
+	j.mu.Lock()
+	j.total = total
+	j.canResume = total > 0 && tag != ""
+	if j.phase == "connecting" {
+		j.phase = "running"
+	}
+	j.mu.Unlock()
+	return nil
+}
+func (b *usbFetchBody) close() {
+	if b.stream != nil {
+		b.job.mu.Lock()
+		interrupt := b.job.interrupt
+		b.job.mu.Unlock()
+		if interrupt != nil {
+			interrupt()
+		}
+		b.stream.Close()
+		b.stream = nil
+	}
+}
+
+func (b *usbFetchBody) Read(buf []byte) (int, error) {
+	j := b.job
+	for {
+		if b.ctx.Err() != nil {
+			return 0, b.ctx.Err()
+		}
+		j.mu.Lock()
+		phase := j.phase
+		j.mu.Unlock()
+		switch phase {
+		case "paused", "interrupted":
+			b.close()
+			select {
+			case <-b.ctx.Done():
+				return 0, b.ctx.Err()
+			case <-j.wake:
+			}
+			continue
+		case "connecting":
+			b.close()
+			if err := b.connect(); err != nil {
+				return 0, err
+			}
+			continue
+		case "stopping":
+			return 0, context.Canceled
+		}
+		n, e := b.stream.Read(buf)
+		j.mu.Lock()
+		j.received += int64(n)
+		switch {
+		case j.received > j.total:
+			e = errUSBSource
+		case j.received == j.total && (e == io.EOF || e == nil):
+			if j.phase != "stopping" {
+				j.phase = "checking"
+			}
+		case e != nil && j.received < j.total && j.canResume && b.ctx.Err() == nil && !errors.Is(e, errUSBSource):
+			if j.phase == "running" {
+				j.phase = "interrupted"
+			}
+			e = nil
+		}
+		j.mu.Unlock()
+		if e == io.EOF {
+			if b.verify != nil && !b.verify() {
+				return 0, errUSBSource
+			}
+			b.complete = true
+		}
+		if n != 0 || e != nil {
+			return n, e
+		}
+	}
+}
+
+func (a *App) startUSBFetch(session *Session, v usbVolume, p M) (M, error) {
+	dir, name := gs(p, "path"), gs(p, "name")
+	if p["confirm"] != true || !usbComponent(name) || !dropName(name) || !v.allows(dir) || !v.allows(path.Join(dir, name)) {
+		return nil, E("usb_invalid")
+	}
+	var open usbFetchOpen
+	switch {
+	case len(p) == 6 && publicDownloadURL(gs(p, "url")):
+		open = usbFetchHTTPS(publicDownloadClient(), gs(p, "url"))
+	case len(p) == 6 && p["peer"] != nil:
+		open = a.svc.usbPeerFetch(gm(p, "peer"))
+	}
+	if open == nil || session.publicID == "" {
+		return nil, E("usb_invalid")
+	}
+	state := &a.usbFetch
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if old := state.job; old != nil {
+		old.mu.Lock()
+		busy := old.active()
+		old.mu.Unlock()
+		if busy {
+			return nil, E(dropUSBBusy, 429)
+		}
+	}
+	ctx, cancel := context.WithDeadline(session.lifetime, session.expires)
+	ctx, stop, err := a.svc.usbSubscribe(ctx)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	job := &usbFetchJob{owner: session.publicID, id: randHex(16), phase: "connecting", total: -1, wake: make(chan struct{}, 1), cancel: stop}
+	state.job = job
+	result := job.snapshot()
+	go func() {
+		defer cancel()
+		defer stop()
+		realm := a.svc.usbRealm()
+		body := &usbFetchBody{ctx: ctx, job: job, open: open, verify: func() bool { return ctx.Err() == nil && a.svc.usbRealm() == realm && ctx.Err() == nil }}
+		defer body.close()
+		err := errUSBSource
+		if realm != "" && ctx.Err() == nil && (p["peer"] == nil || gs(gm(p, "peer"), "realm") == realm) {
+			go watchUSBRealm(ctx, realm, a.svc.usbRealm, cancel, 10*time.Second)
+			err = body.connect()
+		}
+		if err == nil {
+			dest := path.Join(dir, name)
+			locked := false
+			permitted := func() bool {
+				if a.stopping.Load() || a.svc.dropUSBConflict(v.ID, dest) || !a.files.drivePrivate(v, dest) {
+					return false
+				}
+				if !body.complete {
+					return ctx.Err() == nil
+				}
+				locked = a.svc.usbCommitGuard(ctx)
+				return locked
+			}
+			err = a.svc.writeUSBNew(ctx, v, dir, name, job.total, body, permitted)
+			if locked {
+				a.svc.profileGate.RUnlock()
+			}
+		}
+		job.mu.Lock()
+		defer job.mu.Unlock()
+		job.interrupt = nil
+		job.cancel = nil
+		switch {
+		case err == nil:
+			job.phase = "done"
+		case job.phase == "stopping":
+			job.phase = "stopped"
+		default:
+			job.phase = "failed"
+			job.failure = "usb_source"
+			if e, ok := asError(err); ok {
+				switch e.Msg {
+				case dropUSBExists:
+					job.failure = "usb_exists"
+				case dropUSBPrivate:
+					job.failure = "usb_conflict"
+				case dropUSBPending:
+					job.failure = "usb_pending"
+				case dropUSBSpace:
+					job.failure = "usb_full"
+				case dropUSBBusy:
+					job.failure = "usb_busy"
+				case dropUSBFailed:
+					job.failure = "usb_transfer"
+				}
+			}
+		}
+	}()
+	return result, nil
+}

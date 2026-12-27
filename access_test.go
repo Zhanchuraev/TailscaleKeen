@@ -68,6 +68,11 @@ func TestAdminSessionAdditionalRoles(t *testing.T) {
 		t.Fatal("admin sign-in", err)
 	}
 	c.Value = token
+	for _, path := range []string{"/api/route-sync", "/api/backup-schedule", "/api/fleet-extra"} {
+		if w := panelRequest(a, "POST", path, M{"kind": "route-sync"}, c, s.csrf); w.Code != 403 {
+			t.Fatalf("denied owner-only %s: %d", path, w.Code)
+		}
+	}
 	if w := panelRequest(a, "POST", "/api/access", M{"op": "add", "username": "other", "current_password": password, "role": "admin"}, c, s.csrf); w.Code != 403 {
 		t.Fatal("delegation permitted", w.Code)
 	}

@@ -64,6 +64,14 @@ func lanGroups(c M, raw any) error {
 			return E(lanInvalidGroups)
 		}
 		switch scope {
+		case "subnet":
+			if len(members) != 1 || !lanPrivateRoute(members[0]) {
+				return E(lanInvalidGroups)
+			}
+			p, _ := netip.ParsePrefix(members[0])
+			if p.Bits() < 16 || p.String() != members[0] {
+				return E(lanInvalidGroups)
+			}
 		case "all":
 			if len(members) != 0 {
 				return E(lanInvalidGroups)
@@ -75,13 +83,17 @@ func lanGroups(c M, raw any) error {
 		default:
 			return E(lanInvalidGroups)
 		}
-		macs := make([]string, len(members))
+		selectors := make([]string, len(members))
 		for i, member := range members {
+			if scope == "subnet" {
+				selectors[i] = member
+				continue
+			}
 			mac := strings.ReplaceAll(strings.ToLower(member), "-", ":")
 			if !lanMAC.MatchString(mac) {
 				return E(lanInvalidGroups)
 			}
-			macs[i] = mac
+			selectors[i] = mac
 		}
 		ids, ok := lanGroupStrings(g["sources"])
 		if !ok || len(ids) > 64 {
@@ -100,7 +112,7 @@ func lanGroups(c M, raw any) error {
 		if len(lists) > 0 {
 			filters[name] = lists
 		}
-		item := M{"name": name, "scope": scope, "members": netUnique(macs), "sources": sources[name], "lists": M{}}
+		item := M{"name": name, "scope": scope, "members": netUnique(selectors), "sources": sources[name], "lists": M{}}
 		dns, hasDNS := g["dns"]
 		if hasDNS {
 			enabled, ok := dns.(bool)
@@ -152,9 +164,20 @@ func lanGroupBase(c M) M {
 	return out
 }
 
-func lanMatchedGroup(groups []M, mac string) M {
+func lanMatchedGroup(groups []M, mac, ip string) M {
 	for _, g := range groups {
 		scope := gs(g, "scope")
+		if scope == "subnet" {
+			selector := strList(g["members"])
+			if len(selector) == 1 {
+				p, e := netip.ParsePrefix(selector[0])
+				a, err := netip.ParseAddr(ip)
+				if e == nil && err == nil && p.Contains(a) {
+					return g
+				}
+			}
+			continue
+		}
 		member := slices.Contains(strList(g["members"]), mac)
 		if scope == "all" || (scope == "selected" && member) || (scope == "except" && !member) {
 			return g
@@ -211,7 +234,7 @@ func lanApplyGroups(c M) error {
 			return E(lanInvalidGroups)
 		}
 		grants[row] = slices.Clone(fixed)
-		g := lanMatchedGroup(groups, mac)
+		g := lanMatchedGroup(groups, mac, ip)
 		if g == nil || lanDeviceMode(next, row) == "deny" {
 			if slices.Contains(strList(base["public_dns"]), row) {
 				dns = append(dns, row)

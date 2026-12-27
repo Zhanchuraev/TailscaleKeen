@@ -346,7 +346,9 @@ func coexistCommand(ctx context.Context, name string, args ...string) (string, b
 	return buf.text.String(), true
 }
 
-func (s *Service) scanCoexistence(ctx context.Context, routing M) M {
+func (s *Service) scanRuleState(ctx context.Context, routing M, realm string) M {
+	stamps := ruleScan{}
+	started := time.Now().Unix()
 	scan := coexistScan{signs: map[string][]string{}, hits: map[string]int{}, unread: []string{}}
 	r := routerAt(s, "/")
 	scan.evidence(r, routing)
@@ -363,6 +365,7 @@ func (s *Service) scanCoexistence(ctx context.Context, routing M) M {
 	lan := s.lanCurrent()
 	for _, family := range []string{"-4", "-6"} {
 		if raw, ok := coexistCommand(ctx, "ip", family, "rule", "show"); ok && strings.TrimSpace(raw) != "" {
+			stamps.capture("rules"+family, raw)
 			scan.rules(raw, family, owned, lan, s.tun)
 		} else {
 			scan.unread = append(scan.unread, "rules"+family)
@@ -385,8 +388,12 @@ func (s *Service) scanCoexistence(ctx context.Context, routing M) M {
 				scan.unread = append(scan.unread, t+family)
 				continue
 			}
+			stamps.capture(t+family, raw)
 			scan.filter(t, raw, s.tun)
 		}
+	}
+	if ctx.Err() == nil {
+		s.ruleHistory.record(realm, started, stamps)
 	}
 	return M{"components": scan.signs, "effects": scan.effects, "overlay_prefixes": scan.overlay, "findings": scan.hits, "unread": scan.unread}
 }
@@ -403,7 +410,15 @@ func (s *Service) coexistence(ctx context.Context) (M, error) {
 	scan.mu.Lock()
 	defer scan.mu.Unlock()
 	if scan.key != epoch || scan.value == nil || time.Since(scan.at) >= 15*time.Second {
-		result := s.scanCoexistence(ctx, gm(gm(gm(net, "sample"), "data"), "routing"))
+		if !s.profileGate.TryRLock() {
+			return nil, E("changed", 409)
+		}
+		defer s.profileGate.RUnlock()
+		snap, err := s.ts.snapshot(false)
+		if err != nil || gs(snap, "monitor_epoch") != epoch && monitorEpoch(snap) != epoch {
+			return nil, E("changed", 409)
+		}
+		result := s.scanRuleState(ctx, gm(gm(gm(net, "sample"), "data"), "routing"), monitorRealm(snap))
 		if ctx.Err() != nil {
 			return nil, E("unavailable", 503)
 		}

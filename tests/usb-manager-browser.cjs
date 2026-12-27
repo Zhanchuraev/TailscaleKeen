@@ -220,3 +220,55 @@ test('USB manager no eligible recipient means no Taildrop request can be submitt
  assert.ok(await page.isDisabled(submit));
  assert.equal(s.writes.length,0);
 });
+for(const lang of ['ru','en'])test('USB HTTPS and peer pull · '+lang,async t=>{
+ const {page,s}=await open(t,lang);
+ await page.setViewportSize({width:320,height:780});
+ await page.click(fm('fetch-url'));
+ const raw='https://example.org/export.zip?ticket=only-once';
+ await page.fill(fm('url'),raw);
+ assert.equal(await page.inputValue(fm('name')),'export.zip');
+ const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector('#usb-manager dialog').scrollWidth<=document.querySelector('#usb-manager dialog').clientWidth));
+ await fits();
+ await page.click(fm('cancel'));
+ assert.deepEqual(s.writes,[]);
+ const job={id:'a'.repeat(32),phase:'running',received:32,total:50,resumable:true};
+ await page.route('**/api/usb-manager',async r=>{
+  const q=r.request().postDataJSON();
+  if(!q.action.startsWith('fetch'))return r.fallback();
+  assert.equal(r.request().headers()['x-csrf-token'],'test');
+  s.writes.push(q);
+  if(q.action==='fetch-pause')job.phase='paused';
+  if(q.action==='fetch-resume')job.phase='running';
+  if(q.action==='fetch-stop')job.phase='stopped';
+  return r.fulfill({json:job});
+ });
+ await page.click(fm('fetch-url'));await page.fill(fm('url'),raw);
+ await page.locator(submit).evaluate(b=>{b.click();b.click()});
+ await page.waitForSelector(fm('pause'));
+ assert.deepEqual(s.writes,[{action:'fetch',confirm:true,name:'export.zip',url:raw,volume,path:''}]);
+ await page.click(fm('pause')); await page.click(fm('resume'));
+ page.once('dialog',d=>d.accept());
+ await page.click(fm('stop'));await page.click(fm('clear'));
+ assert.equal(s.writes.filter(q=>q.url).length,1);
+ assert.ok(!await page.evaluate(()=>JSON.stringify(localStorage).includes('only-once')||document.body.innerText.includes('only-once')));
+ const realm='e'.repeat(64),source='remote1';
+ await page.route('**/api/fleet',r=>r.fulfill({json:{realm,ready:true,self:{id:'local'},peers:[
+  {id:source,name:'NAS',ip:'100.64.0.2',status:'ready',online:true,extras:{files:true}},
+  {id:'hidden',name:'Private',status:'ready',online:true,extras:{}}
+ ]}}));
+ await page.route('**/api/fleet-extra',r=>{
+  const q=r.request().postDataJSON();
+  assert.equal(q.realm,realm);assert.equal(q.kind,'files');assert.equal(q.source,source);
+  assert.equal(q.params.action,'list');
+  return r.fulfill({json:{volumes:[drive],path:'',entries:q.params.volume?[file]:[]}});
+ });
+ await page.click(fm('fetch-peer'));
+ await page.waitForFunction(()=>document.querySelector('[data-fm=router]').options.length===2);
+ await page.selectOption(fm('router'),source);
+ await page.click(fm('peer-drive'));await page.click(fm('peer-file'));
+ await fits();
+ assert.equal(await page.inputValue(fm('name')),file.name);
+ await page.click(submit);
+ await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
+ assert.deepEqual(s.writes.at(-1),{action:'fetch',confirm:true,name:file.name,volume,path:'',peer:{source,realm,volume,path:file.name,stamp:file.stamp,size:file.size}});
+});

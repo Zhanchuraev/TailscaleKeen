@@ -65,7 +65,7 @@ func lanGroupPreview(prior, wanted, snap M, add func(string, any, any)) {
 	describe := func(c M) []string {
 		lines := []string{}
 		for i, g := range nativeMaps(c["public_groups"]) {
-			scope := map[string]string{"all": "Все устройства", "except": "Все, кроме выбранных", "selected": "Выбранные устройства"}[gs(g, "scope")]
+			scope := map[string]string{"all": "Все устройства", "except": "Все, кроме выбранных", "selected": "Выбранные устройства", "subnet": "Подсеть LAN"}[gs(g, "scope")]
 			rule := M{"peer_realm": c["peer_realm"], "public_sources": M{"*": g["sources"]}}
 			labels := lanExternalLabel(rule, "*", snap)
 			dns := "–"

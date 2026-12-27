@@ -128,6 +128,8 @@ func main() {
 	go svc.watchFleetTrials(exitCtx)
 	go svc.watchFleet(exitCtx)
 	go svc.watchMonitor(exitCtx)
+	go svc.watchRouteSync(exitCtx)
+	go svc.watchBackupSchedule(exitCtx)
 	exitDone := make(chan struct{})
 	go func() { defer close(exitDone); svc.watchExit(exitCtx) }()
 	stop := make(chan struct{})

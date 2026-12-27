@@ -105,6 +105,36 @@ function sectionGuide(){
  const intro=$('#main .page-intro');
  if(intro)intro.insertAdjacentHTML('afterend',`<details class="section-guide"><summary>${t('Какой раздел выбрать?','Which section do I need?')}</summary>${links}</details>`);
 }
+// Build an in-page index from the visible sections. It never navigates away
+// or submits a form, so partially edited fields and active checks survive.
+function pageDirectory(){
+ if(!['system','routes','diagnostics'].includes(page))return;
+ const root=$('#main'),top=$('.page-intro',root);
+ if(!top||$('.page-index',top))return;
+ const headings=$$('h2',root).filter(el=>el.getClientRects().length&&!el.closest('details:not([open]),dialog,[hidden]'));
+ if(headings.length<3)return;
+ const select=document.createElement('select'),title=panelLanguage==='en'?'Jump to section':'Перейти к разделу';
+ select.className='page-index';
+ select.setAttribute('aria-label',title);
+ select.add(new Option(title,''));
+ const seen=new Set(),sections=[];
+ for(const h of headings){
+  const name=[...h.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join(' ').trim()||h.innerText.trim();
+  if(!name||seen.has(name))continue;
+  seen.add(name);
+  select.add(new Option(name,String(sections.length)));sections.push(h);
+ }
+ if(sections.length<3)return;
+ select.onchange=()=>{
+  const h=sections[select.value];
+  select.selectedIndex=0;
+  if(!h?.isConnected||!h.getClientRects().length)return;
+  h.tabIndex=-1;
+  h.focus({preventScroll:true});
+  h.scrollIntoView({block:'start',behavior:'instant'});
+ };
+ top.append(select);
+}
 function intro(title,description,buttons='',titleAction=''){
  const heading=`<h1>${E(title)}</h1>`;
  return `<div class="page-intro"><div>${titleAction?`<div class="title-row">${heading}${titleAction}</div>`:heading}${description?`<p>${E(description)}</p>`:''}</div>${buttons?`<div class="actions">${buttons}</div>`:''}</div>`}
@@ -2276,7 +2306,7 @@ async function render(){if(!data)return;systemDashboard.cancel();if(page==='serv
  if($('#refresh'))$('#refresh').onclick=refreshOverview;
  return;
 }
- $('#main').innerHTML=renderers[page]();sectionGuide();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='topology')void topologyPanel.bind();if(page==='path-choice')void pathChoicePanel.bind();if(page==='automation')void automationPanel.bind();if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system'){panelAccounts.bind();if($('#account-form'))loadPanelSettings()}}
+ $('#main').innerHTML=renderers[page]();sectionGuide();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='topology')void topologyPanel.bind();if(page==='path-choice')void pathChoicePanel.bind();if(page==='automation')void automationPanel.bind();if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system'){panelAccounts.bind();if($('#account-form'))loadPanelSettings()}pageDirectory()}
 async function refresh(manual=false,completedJob=null){
  if(profileJob||credentialsBusy||!session.authenticated)return;
  if(refreshBusy){

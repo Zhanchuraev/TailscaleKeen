@@ -77,6 +77,10 @@ function initSettingsSearch(){
   ['topology','#page-title','Карта сети','устройства связь скорость задержка топология network topology map connections devices speed ping direct derp peer relay'],
   ['path-choice','#page-title','Приоритет сетей','конфликты подсетей пути приоритеты zerotier overlaps network priority'],
   ['automation','#page-title','Автоматизация','расписание уведомления сценарии автоматизация резервирование schedule backup automation notification'],
+  ['publish','#route-sync > summary','Обмен списками и импорт по ссылке','синхронизация маршруты синхронизировать импорт url import sync lists'],
+  ['backups','[data-scheduled] summary','Копирование на VPS по расписанию','webdav автоматическая копия backup vps schedule'],
+  ['diagnostics','#insight-site','Ответ сайта HTTPS','сайт скорость задержка соединение DNS TLS https site latency website'],
+  ['diagnostics','#insight-refresh','История сетевых правил','изменение конфликты журнал температура график netfilter history temperature firewall'],
   ['diagnostics','#traffic-destination','Проверка маршрута','адрес устройство интернет выход политика tcp udp traffic path route destination'],
   ['diagnostics','#coexist-check','Центр устранения проблем','конфликты службы проверка совместимость diagnostics conflicts xkeen xray zerotier hydraroute neofit adguard dns netfilter'],
   ['diagnostics','#ping-form','Проверка устройства','ping пинг связь'],
@@ -107,7 +111,7 @@ function initSettingsSearch(){
    if((' '+item.terms+' ').includes(' '+query+' '))return 3;
    return 4;
   }
-  return entries.filter(item=>words.every(w=>item.terms.includes(w))).sort((a,b)=>score(a)-score(b));
+  return entries.filter(item=>(session?.role==='owner'||!['#route-sync > summary','[data-scheduled] summary'].includes(item.selector))&&words.every(w=>item.terms.includes(w))).sort((a,b)=>score(a)-score(b));
  }
  let matches=[],active=-1,pending=null;
  function select(i){
@@ -152,6 +156,7 @@ function initSettingsSearch(){
   if(item.page==='peers'&&item.selector==='#router-clients-tab')$('#router-clients-tab')?.click();
   if(item.page==='peers'&&item.selector==='#peer-search')$('#tailscale-clients-tab')?.click();
   const main=$('#main'),target=$(item.selector,main)||$('h1',main)||main;
+  if(target.matches('#route-sync > summary,[data-scheduled] summary'))target.parentElement.open=true;
   const block=target.closest('label,.node-choice')||target;
   if(!block.matches('button,input,select,textarea,a[href],[tabindex]'))block.tabIndex=-1;
   block.focus({preventScroll:true});

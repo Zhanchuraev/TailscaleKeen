@@ -68,7 +68,7 @@ func (x fleetExtras) allows(kind, role string) bool {
 		return x.Files
 	case "services":
 		return x.Services
-	case "journal":
+	case "journal", "route-sync":
 		return role == "admin"
 	}
 	return false
@@ -94,7 +94,7 @@ func (v fleetExtraResult) valid() bool {
 }
 func (c fleetExtraCommand) timeout() time.Duration {
 	switch c.Kind {
-	case "journal":
+	case "journal", "route-sync":
 		return 12 * time.Second
 	case "services":
 		return 70 * time.Second
@@ -107,7 +107,7 @@ func (c fleetExtraCommand) valid() bool {
 		return false
 	}
 	switch c.Kind {
-	case "files", "services":
+	case "files", "services", "route-sync":
 		return true // Dedicated dispatchers enforce per-action schemas.
 	case "journal":
 		return len(c.Params) == 1 && gs(c.Params, "action") == "recent"
@@ -137,6 +137,8 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 			return &fleetExtraResult{Error: "denied"}
 		}
 		data, err = s.fleetServicesAction(context.WithValue(ctx, fleetServicesSource{}, [2]string{lanPeerRealm(snap), source}), c.Params)
+	case "route-sync":
+		data, err = s.acceptRouteExchange(snap, source, c.Params)
 	case "journal":
 		realm := monitorRealm(snap)
 		_, alerts, events := s.fleetMonitoring(realm)

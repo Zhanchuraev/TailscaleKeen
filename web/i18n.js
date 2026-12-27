@@ -14,7 +14,11 @@ const panelLanguage = preferredLanguage();
 const panelLocale = panelLanguages[panelLanguage];
 let panelLanguageReload = false;
 const enMessages = {
-    "Проверка маршрута": "Check a route",
+    "Обмен списками и импорт по ссылке": "List exchange and import from URL",
+  "Копирование на VPS по расписанию": "Scheduled VPS backups",
+  "Проверка маршрута": "Check a route",
+  "Ответ сайта HTTPS": "HTTPS site response",
+  "История сетевых правил": "Network rule history",
     "Центр устранения проблем": "Troubleshooting",
     "Весь выбранный узел Tailscale сможет просматривать данные и запускать обновления панели и официального клиента без подтверждения на этом роутере. Обновление клиента временно прервёт VPN.": "The entire selected Tailscale node will be able to view details and update the panel and official client without further approval on this router. Updating the client temporarily interrupts the VPN.",
     "Роутеры обновятся по очереди с проверкой связи. Этот роутер обновляется последним. Если проверка не пройдёт, очередь остановится.": "Routers update one at a time with connection checks. This router updates last. If a check fails, the queue stops.",

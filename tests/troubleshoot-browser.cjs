@@ -48,7 +48,7 @@ async function fixture(t,lang){
  await page.waitForFunction(()=>document.querySelector('#traffic-source')?.options.length>1);
  return ctx;
 }
-for(const lang of ['ru','en']){
+if(module.parent)module.exports={fixture};else for(const lang of ['ru','en']){
  test('WAN labels and unresolved policy paths stay distinct, '+lang,async t=>{
   const ctx=await fixture(t,lang),page=ctx.page;
   ctx.paths=[
@@ -105,7 +105,7 @@ for(const lang of ['ru','en']){
   assert.deepEqual(ctx.calls,[['/api/coexistence',{}]]);
  });
 }
-test('discard late results on editing or network change',async t=>{
+if(!module.parent)test('discard late results on editing or network change',async t=>{
  const ctx=await fixture(t,'en'),page=ctx.page;
  let release;
  ctx.wait=new Promise(resolve=>{release=resolve});

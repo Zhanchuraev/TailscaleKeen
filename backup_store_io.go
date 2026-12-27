@@ -132,7 +132,7 @@ type backupDAV struct {
 
 var davPath = regexp.MustCompile(`^/[a-zA-Z0-9._/-]*$`)
 
-func openBackupDAV(ctx context.Context, p M, lookup adminLookup) (backupStorage, error) {
+func openBackupDAV(ctx context.Context, p M, lookup adminLookup) (*backupDAV, error) {
 	raw, user, password := gs(p, "url"), gs(p, "user"), gs(p, "password")
 	u, e := url.Parse(raw)
 	if e != nil || len(raw) > 800 || u.Scheme != "https" || !davPath.MatchString(u.Path) || raw != "https://"+u.Host+u.Path ||

@@ -20,7 +20,7 @@ func fleetNetDevices(lan M) []M {
 		sources, explicit := gm(lan, "public_sources")[id]
 		rows = append(rows, M{"id": id, "name": ip, "mode": mode,
 			"external": mode != "deny" && (!explicit || len(strList(sources)) > 0),
-			"grouped":  lanMatchedGroup(groups, mac) != nil,
+			"grouped":  lanMatchedGroup(groups, mac, ip) != nil,
 			"filtered": len(strList(sources)) > 0,
 			"limited":  gm(lan, "limits")[id] != nil})
 	}

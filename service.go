@@ -21,21 +21,24 @@ type Plan struct {
 }
 
 type Service struct {
-	pathChoice pathChoiceRuntime
-	automation automationRuntime
-	state      string
-	config     M
-	tun        string
-	ts         *Tailscale
+	routeSyncMu sync.Mutex
+	ruleHistory ruleTimeline
+	pathChoice  pathChoiceRuntime
+	automation  automationRuntime
+	state       string
+	config      M
+	tun         string
+	ts          *Tailscale
 
 	devices *Devices
 	jobs    *Jobs
 	reboot  *routerReboot
 	hooks   policyHookFiles
 
-	profileGate sync.RWMutex // exclude network changes during Taildrop and profile reads
-	plansMu     sync.Mutex
-	plans       map[string]*Plan
+	usbTransfers usbProfileScope
+	profileGate  sync.RWMutex // exclude network changes during Taildrop and profile reads
+	plansMu      sync.Mutex
+	plans        map[string]*Plan
 
 	auditMu         sync.Mutex
 	audit           string

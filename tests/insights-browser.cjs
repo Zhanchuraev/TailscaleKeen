@@ -1,0 +1,45 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {fixture}=require('./troubleshoot-browser.cjs');
+for(const [lang,width] of [['ru',320],['en',390],['ru',1440]])test('connection timing and history '+width,async t=>{
+ const {page}=await fixture(t,lang);
+ const calls=[];
+ await page.setViewportSize({width,height:820});
+ await page.route('**/api/network-insights',async r=>{
+  const q=r.request().postDataJSON();calls.push(q);
+  assert.equal(q.epoch,'r1');
+  return r.fulfill({json:{epoch:q.site==='old.example.org'?'another':q.epoch,period:q.period,
+   test:{stage:'done',ip:'203.0.113.1',status:302,dns_ms:44,tcp_ms:503,tls_ms:123,reply_ms:10,route:'<img src=x>',source_dev:'eth0'},
+   resources:{start:1700000000,step:60,hints:['cpu','delay'],peak:750,mean:700,latest:740,samples:4,attempts:5,answers:5,points:[700,750,null,740]},
+   rules:{at:1700000010,events:[{at:1700000001,table:'mangle-4',from:15,to:16},{at:1700000005,table:'filter-6',from:8,to:8}]}
+  }});
+ });
+ assert.equal(calls.length,0);
+ await page.fill('#insight-site','example.org');
+ await page.click('#insight-run');
+ await page.locator('#insight-result h3').waitFor();
+ assert.match(await page.innerText('#insight-result'),/HTTP 302/);
+ assert.equal(await page.locator('#insight-result img').count(),0);
+ await page.click('#insight-refresh');
+ await page.waitForSelector('#insight-log table');
+ assert.equal(await page.locator('.thermal-bars rect').count(),3);
+ assert.match(await page.innerText('#insight-log'),/mangle IPv4/);
+ await page.selectOption('#insight-period','week');
+ await page.waitForSelector('#insight-refresh:enabled');
+ assert.deepEqual(calls.map(x=>x.period),['hour','hour','week']);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
+ await page.fill('#insight-site','old.example.org');await page.click('#insight-run');
+ await page.waitForSelector('#insight-run:enabled');
+ assert.equal(await page.locator('#insight-result h3').count(),0);
+});
+test('jump to history and back keeps a route draft and current page',async t=>{
+ const {page,calls}=await fixture(t,'ru');
+ await page.setViewportSize({width:320,height:714});
+ await page.fill('#traffic-destination','example.org');
+ await page.selectOption('.page-index',{label:'Нагрузка и сетевые правила'});
+ assert.equal(await page.evaluate(()=>document.activeElement.id),'insight-history-heading');
+ assert.equal(await page.evaluate(()=>location.hash),'#diagnostics');
+ await page.selectOption('.page-index',{label:'Проверка маршрута'});
+ assert.equal(await page.inputValue('#traffic-destination'),'example.org');
+ assert.deepEqual(calls,[]);
+});

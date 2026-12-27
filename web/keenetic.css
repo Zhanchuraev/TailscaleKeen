@@ -1215,3 +1215,14 @@ dialog .dialog-actions>button{max-width:100%;white-space:normal;height:auto;min-
  #main .section-guide summary{padding-block:12px}
  #main .section-guide summary::marker{color:var(--link)}
 }
+
+/* Router list exchange is a collapsed action alongside publication. */
+.publication .route-sync {margin:0 0 22px;min-width:0;overflow-wrap:anywhere}
+.route-sync summary {color:var(--blue);cursor:pointer;padding:9px 0}
+.route-sync details {margin:6px 0;border-top:1px solid var(--line)}
+.route-sync [data-sync-draft] details {padding-inline-start:12px}
+.route-sync .pub-tools {margin-block:10px 18px}
+.route-sync-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:0 18px}
+.route-sync label,.route-sync .field,.route-sync select,.route-sync input,.route-sync textarea,.route-sync button {min-width:0;max-width:100%}
+.route-sync textarea {width:100%;resize:vertical}
+.route-sync .pub-options input[type=checkbox] {flex:0 0 17px}

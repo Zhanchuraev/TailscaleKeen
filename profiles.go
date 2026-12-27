@@ -352,6 +352,7 @@ func (s *Service) profileChange(before []loginProfile, run func() (any, error)) 
 	if err := s.cancelExit(); err != nil {
 		return nil, err
 	}
+	s.usbTransfers.abort()
 	s.jobs.clearLogin()
 	result, err := run()
 	if err == nil || !gb(pair, "enabled") {

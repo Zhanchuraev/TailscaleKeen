@@ -173,6 +173,7 @@ func (s *Service) monitorHistoryView(period string) (M, error) {
 func (s *Service) watchMonitor(ctx context.Context) {
 	// Delay startup to let router startup and policy checks finish. One worker
 	// owns the clock regardless of whether any browsers are open.
+	tick := 0
 	timer := time.NewTimer(8 * time.Second)
 	defer timer.Stop()
 	for {
@@ -183,6 +184,10 @@ func (s *Service) watchMonitor(ctx context.Context) {
 			timer.Reset(time.Minute)
 			s.sampleMonitor(ctx)
 			s.sampleRecovery(ctx)
+			if tick%5 == 0 {
+				s.sampleRuleHistory(ctx)
+			}
+			tick++
 		}
 	}
 }

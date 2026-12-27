@@ -63,6 +63,7 @@ var staticFiles = map[string]string{
 	"i18n.js":             "text/javascript; charset=utf-8",
 	"app.js":              "text/javascript; charset=utf-8",
 	"app.css":             "text/css; charset=utf-8",
+	"route-sync.js":       "text/javascript; charset=utf-8",
 	"publication.js":      "text/javascript; charset=utf-8",
 	"routing.js":          "text/javascript; charset=utf-8",
 	"routing.css":         "text/css; charset=utf-8",
@@ -107,12 +108,13 @@ type Session struct {
 }
 
 type App struct {
-	state  string
-	svc    *Service
-	acc    *Accounts
-	assets map[string]*asset
-	ports  *Ports
-	files  *taildropAPI
+	usbFetch usbFetchState
+	state    string
+	svc      *Service
+	acc      *Accounts
+	assets   map[string]*asset
+	ports    *Ports
+	files    *taildropAPI
 
 	mu           sync.Mutex
 	sessions     map[string]*Session
@@ -544,6 +546,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.serveTaildrop(w, r)
 		return
 	}
+	if r.URL.Path == "/api/usb-peer" {
+		a.serveUSBPeer(w, r)
+		return
+	}
 	if r.URL.Path == "/api/fleet-peer" {
 		a.write(w, r, a.serveFleetPeer(r))
 		return
@@ -902,7 +908,14 @@ func (a *App) doPost(r *http.Request) (response reply) {
 		result, err = svc.checkLANService(r.Context(), data)
 	case path == "/api/fleet-control":
 		result, err = svc.fleetControlView(r.Context(), data)
+	case path == "/api/route-sync":
+		result, err = svc.routeSync(r.Context(), data)
+	case path == "/api/backup-schedule":
+		result, err = svc.backupSchedule(r.Context(), data)
 	case path == "/api/fleet-extra":
+		if gs(data, "kind") == "route-sync" {
+			return errReply(E(fleetDenied, 403), generic)
+		}
 		result, err = svc.fleetExtraView(r.Context(), data)
 	case path == "/api/fleet-speed":
 		if r.URL.RawQuery != "" || r.ContentLength > 1024 {
@@ -960,7 +973,7 @@ func (a *App) doPost(r *http.Request) (response reply) {
 		result, err = svc.cancelPlan(id)
 	case path == "/api/exit-check":
 		result, err = svc.exitCheck(r.Context(), data)
-	case path == "/api/traffic-path" || path == "/api/coexistence":
+	case path == "/api/traffic-path" || path == "/api/coexistence" || path == "/api/network-insights":
 		if r.ContentLength > 4096 || r.URL.RawQuery != "" || data == nil {
 			return errReply(E("invalid_request"), generic)
 		}
@@ -970,7 +983,9 @@ func (a *App) doPost(r *http.Request) (response reply) {
 		default:
 			return errReply(E("busy", 429), generic)
 		}
-		if path == "/api/traffic-path" {
+		if path == "/api/network-insights" {
+			result, err = svc.networkInsights(r.Context(), data)
+		} else if path == "/api/traffic-path" {
 			result, err = svc.checkTrafficPath(r.Context(), data)
 		} else if len(data) == 0 {
 			result, err = svc.coexistence(r.Context())
