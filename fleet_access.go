@@ -36,7 +36,7 @@ type fleetRuntime struct {
 	queue        fleetQueue
 	installMu    sync.Mutex
 	mu           sync.Mutex
-	viewing      atomic.Bool
+	summary      fleetReadGroup
 	serving      atomic.Int32
 	lastWake     time.Time
 }

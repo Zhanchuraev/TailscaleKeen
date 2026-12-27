@@ -16,25 +16,29 @@ import (
 	"unicode/utf8"
 )
 
-// A feed is a separate, inactive inbox. Neither its transport nor its timer
-// can change the live catalogue, the policy, or announcements. Only explicit
-// review in the normal publication editor can cross that boundary.
+// Imports are drafts. Only a separate, explicit link to an identical, active
+// local list can opt into replacement of its contents (never its policy).
 type routeCopy struct {
 	Name    string   `json:"name"`
 	Entries []string `json:"entries"`
 }
 type routeFeed struct {
-	Kind  string   `json:"kind"` // url, pull, push, inbox
-	Peer  string   `json:"peer,omitempty"`
-	URL   string   `json:"url,omitempty"`
-	Names []string `json:"names"`
-	Hours int      `json:"hours"`
+	Format string   `json:"format,omitempty"`
+	Group  string   `json:"group,omitempty"`
+	Kind   string   `json:"kind"` // url, pull, push, inbox
+	Peer   string   `json:"peer,omitempty"`
+	URL    string   `json:"url,omitempty"`
+	Names  []string `json:"names"`
+	Hours  int      `json:"hours"`
 }
 type routeDraft struct {
-	Spec    routeFeed   `json:"spec"`
-	Lists   []routeCopy `json:"lists"`
-	Changed int64       `json:"changed"`
-	Failed  bool        `json:"failed,omitempty"`
+	Bound        string      `json:"bound,omitempty"`
+	LinkedChange bool        `json:"linked_change,omitempty"`
+	Paused       bool        `json:"paused,omitempty"`
+	Spec         routeFeed   `json:"spec"`
+	Lists        []routeCopy `json:"lists"`
+	Changed      int64       `json:"changed"`
+	Failed       bool        `json:"failed,omitempty"`
 }
 type routeBook struct {
 	Realm  string                `json:"realm"`
@@ -51,9 +55,19 @@ const (
 )
 
 func (f routeFeed) id() string {
-	return policyRevision(M{"kind": f.Kind, "peer": f.Peer, "url": f.URL, "names": f.Names})
+	v := M{"kind": f.Kind, "peer": f.Peer, "url": f.URL, "names": f.Names}
+	if f.Format != "" {
+		v["format"] = f.Format
+		v["group"] = f.Group
+	}
+	return policyRevision(v)
 }
 func (f routeFeed) valid(self string) bool {
+	if f.Format != "" || f.Group != "" {
+		if f.Kind != "url" || f.Format != "geoip" && f.Format != "geosite" || !geoName.MatchString(f.Group) {
+			return false
+		}
+	}
 	if f.Hours != 0 && f.Hours != 1 && f.Hours != 6 && f.Hours != 24 || len(f.Names) < 1 || len(f.Names) > 128 {
 		return false
 	}
@@ -112,6 +126,9 @@ func (b routeBook) valid(self string) bool {
 		}
 	}
 	for k, d := range b.Drafts {
+		if d.Bound != "" && (!serviceScopeRE.MatchString(d.Bound) || d.Spec.Kind != "url" || d.Spec.Hours == 0) {
+			return false
+		}
 		if d.Spec.id() != k || !d.Spec.valid(self) || !validCopies(d.Lists, d.Spec.Names) {
 			return false
 		}
@@ -234,8 +251,19 @@ func routeText(ctx context.Context, f routeFeed) ([]routeCopy, error) {
 		return nil, E(routeFeedFailed)
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK || res.ContentLength > catalogBytes || res.Header.Get("Content-Encoding") != "" {
+	limit := int64(catalogBytes)
+	if f.Format != "" {
+		limit = geoMax
+	}
+	if res.StatusCode != http.StatusOK || res.ContentLength > limit || res.Header.Get("Content-Encoding") != "" {
 		return nil, E(routeFeedFailed)
+	}
+	if f.Format != "" {
+		values, e := parseGeo(res.Body, f.Format, f.Group)
+		if e != nil {
+			return nil, e
+		}
+		return []routeCopy{{f.Names[0], values}}, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, catalogBytes+1))
 	if err != nil {
@@ -477,6 +505,33 @@ func (s *Service) routeSync(ctx context.Context, p M) (M, error) {
 			return nil, E(fleetStale, 409)
 		}
 		b.ACL = stamp
+	case "follow", "unfollow":
+		key := gs(p, "id")
+		d, ok := b.Drafts[key]
+		if !ok || len(p) != 4 || !gb(p, "confirm") || d.Spec.Kind != "url" || d.Spec.Hours == 0 {
+			return nil, E(routeSyncInvalid)
+		}
+		d.Bound = ""
+		d.Paused = false
+		d.LinkedChange = false
+		if op == "follow" {
+			pub, err := s.publicView(snap)
+			if err != nil {
+				return nil, err
+			}
+			if d.Failed || d.Spec.Format != "" || !autoRouteReady(snap) {
+				return nil, E(routeSyncInvalid)
+			}
+			for _, other := range b.Drafts {
+				if other.Bound != "" && other.Spec.Names[0] == d.Spec.Names[0] {
+					return nil, E(publicStale, 409)
+				}
+			}
+			if d.Bound = feedBinding(pub, d.Lists[0]); d.Bound == "" {
+				return nil, E(feedConflict, 409)
+			}
+		}
+		b.Drafts[key] = d
 	case "delete", "pause":
 		key := gs(p, "id")
 		d, ok := b.Drafts[key]
@@ -487,6 +542,9 @@ func (s *Service) routeSync(ctx context.Context, p M) (M, error) {
 			delete(b.Drafts, key)
 		} else {
 			d.Spec.Hours = 0
+			d.Bound = ""
+			d.Paused = false
+			d.LinkedChange = false
 			b.Drafts[key] = d
 		}
 	case "preview", "save":
@@ -532,11 +590,13 @@ func (s *Service) watchRouteSync(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			s.checkRouteSync(ctx, now, due)
+			if s.checkRouteSync(ctx, now, due) {
+				s.followDrafts(ctx)
+			}
 		}
 	}
 }
-func (s *Service) checkRouteSync(parent context.Context, now time.Time, due map[string]time.Time) {
+func (s *Service) checkRouteSync(parent context.Context, now time.Time, due map[string]time.Time) (linked bool) {
 	// A stock install performs no Tailscale or network requests for sync.
 	if files, _ := filepath.Glob(filepath.Join(s.state, "route-sync-*.json")); len(files) == 0 {
 		return
@@ -556,6 +616,12 @@ func (s *Service) checkRouteSync(parent context.Context, now time.Time, due map[
 	b, e := s.readRouteBook(snap)
 	if e != nil {
 		return
+	}
+	for _, d := range b.Drafts {
+		if d.LinkedChange && !d.Failed && !d.Paused && d.Bound != "" {
+			linked = true
+			break
+		}
 	}
 	if len(due) > 128 {
 		clear(due)
@@ -583,6 +649,8 @@ func (s *Service) checkRouteSync(parent context.Context, now time.Time, due map[
 			if netEqual(rows, d.Lists) && !d.Failed {
 				return
 			}
+			d.LinkedChange = d.Bound != "" && !d.Paused && (d.LinkedChange || !netEqual(rows, d.Lists))
+			linked = linked || d.LinkedChange
 			d.Lists = rows
 			d.Changed = now.Unix()
 			d.Failed = false
@@ -595,4 +663,5 @@ func (s *Service) checkRouteSync(parent context.Context, now time.Time, due map[
 		s.event("route_sync_refresh", M{"failed": d.Failed})
 		return
 	}
+	return
 }

@@ -156,12 +156,17 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 		http.ServeContent(w, r, path.Base(file), st.ModTime(), f)
 		return
 	}
-	if op == "/api/usb-manager" && (gs(p, "action") == "fetch" || gs(p, "action") == "archive" || gs(p, "action") == "extract") {
+	if op == "/api/usb-manager" && (gs(p, "action") == "copy-batch" || gs(p, "action") == "resume-partial" || gs(p, "action") == "fetch" || gs(p, "action") == "archive" || gs(p, "action") == "extract") {
 		var result M
 		var e error
-		if gs(p, "action") == "fetch" {
+		switch gs(p, "action") {
+		case "copy-batch":
+			result, e = a.startUSBBatch(session, v, p)
+		case "resume-partial":
+			result, e = a.resumeUSBPartial(session, v, p)
+		case "fetch":
 			result, e = a.startUSBFetch(session, v, p)
-		} else {
+		default:
 			result, e = a.startUSBArchive(session, v, p)
 		}
 		if e != nil {
@@ -181,9 +186,42 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 	switch op {
 	case "/api/usb-upload":
 		_ = rc.SetReadDeadline(deadline)
-		err = a.uploadUSB(ctx, r, v, p)
+		if len(r.Header.Values("X-USB-Transfer")) > 0 || len(r.Header.Values("X-USB-Offset")) > 0 {
+			err = a.uploadChunk(ctx, r, v, p, session)
+		} else {
+			err = a.uploadUSB(ctx, r, v, p)
+		}
 	case "/api/usb-manager":
 		switch gs(p, "action") {
+		case "upload-state":
+			result, e := a.uploadOffset(session, v, p)
+			if e != nil {
+				fail(e)
+				return
+			}
+			a.write(w, r, jsonReply(200, result))
+			return
+		case "space":
+			if len(p) != 3 {
+				fail(E("usb_invalid"))
+				return
+			}
+			select {
+			case a.files.listings <- struct{}{}:
+				defer func() { <-a.files.listings }()
+			default:
+				fail(E(dropUSBBusy, 429))
+				return
+			}
+			short, stop := context.WithTimeout(ctx, 5*time.Second)
+			defer stop()
+			result, e := usbSpace(short, v, file)
+			if e != nil {
+				fail(e)
+				return
+			}
+			a.write(w, r, jsonReply(200, result))
+			return
 		case "send":
 			err = a.sendUSB(ctx, v, p)
 		case "discard-partial":

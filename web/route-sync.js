@@ -78,13 +78,17 @@ const routeSyncPanel=(()=>{
    const peers=state.peers,items=Object.entries(state.drafts);
    const peerName=id=>peers.find(p=>p.id===id)?.name||id;
    const option=(id,title)=>`<option value="${esc(id)}">${esc(title)}</option>`;
-   body.innerHTML=`<p class="muted small">${t('Обновляются только черновики. Публикация и политики остаются под вашим контролем.','Only drafts sync. You control publication and routing policies.')}</p>
+   body.innerHTML=`<p class="muted small">${t('По умолчанию обновляются черновики. Для опубликованного списка TXT можно отдельно включить автозамену.','Drafts sync by default. Published TXT lists can opt into automatic replacement.')}</p>
    <div class="route-sync-grid"><label>${t('Действие','Action')}<select data-sync-kind>
     ${['url','push','pull'].map(k=>option(k,labels()[k])).join('')}</select></label>
    <label>${t('Обновление','Refresh interval')}<select data-sync-hours>${[0,1,6,24].map(h=>option(h,hours(h))).join('')}</select></label></div>
    <div data-sync-web><label>${t('Имя списка','List name')}<input data-sync-name maxlength="64" autocomplete="off"></label>
-   <label>HTTPS · TXT<input data-sync-url type="url" autocomplete="off" placeholder="https://example.org/list.txt"></label>
-   <p class="muted small">${t('Публичный HTTPS без паролей, параметров и переадресации. По одной записи в строке, до 512 КиБ.','Public HTTPS without credentials, query strings or redirects. One entry per line, up to 512 KiB.')}</p></div>
+   <div class="route-sync-grid"><label>${t('Формат','Format')}<select data-sync-format><option value="">TXT</option><option value="geosite">GeoSite · .dat</option><option value="geoip">GeoIP · .dat</option></select></label>
+   <label data-sync-code hidden>${t('Код группы','Group code')}<input data-sync-group autocomplete="off" maxlength="80" placeholder="youtube / DE"></label></div>
+   <div data-sync-file-box hidden><label>${t('Файл на устройстве или ссылка ниже','Local file or URL below')}<input type="file" data-sync-file accept=".dat"></label>
+   <p class="muted small">${t('База V2Fly до 48 МиБ. Импортируются домены RootDomain и Full, публичные сети IPv4 /14–/32 и IPv6 для хранения. Шаблоны и неподходящие сети пропускаются. DNS списков учитывает поддомены даже у Full. Проверьте результат перед публикацией.','V2Fly up to 48 MiB. Imports RootDomain and Full names, public IPv4 /14–/32 and stored IPv6. Patterns and unsupported networks are skipped. List DNS includes subdomains even for Full entries. Review before publishing.')}</p></div>
+   <label>HTTPS<input data-sync-url type="url" autocomplete="off" placeholder="https://example.org/list.txt"></label>
+   <p class="muted small">${t('Публичный HTTPS без паролей, параметров и переадресации. Списки TXT до 512 КиБ, по одной записи в строке.','Public HTTPS without credentials, query strings or redirects. TXT up to 512 KiB, one entry per line.')}</p></div>
    <div data-sync-network hidden>
     <label>${t('Роутер','Router')}<select data-sync-peer ${peers.length?'':'disabled'}>${peers.map(p=>option(p.id,p.name+' · '+p.ip)).join('')}</select></label>
     <p class="muted small">${t('На другом роутере разрешите управление и обмен списками для этого узла. Копируются сохранённые записи до 56 КиБ за раз, без правил и политик.','Grant this node management and list exchange on the other router. Up to 56 KiB of saved entries per transfer, without rules or policies.')}</p>
@@ -98,7 +102,10 @@ const routeSyncPanel=(()=>{
     return `<details data-sync-draft="${i}"><summary>${esc(f.names.join(', '))} · ${labels()[f.kind]} · ${esc(f.peer?peerName(f.peer):'HTTPS')}
      ${d.failed?' · '+t('Ошибка обновления','Refresh failed'):''}</summary>
      <p class="muted small">${hours(f.hours)} · ${esc(new Date(d.changed*1000).toLocaleString())} ${esc(f.url)}</p>
+     ${f.format?`<p>${esc(f.format)} · ${esc(f.group)}</p>`:''}
      ${listsHTML(d.lists)}
+     ${d.bound?`<p class="${d.paused?'error':'muted'}">${d.paused?t('Автозамена приостановлена. Проверьте список, политику и DNS.','Replacement paused. Check entries, policy and DNS.'):t('Автозамена включена','Automatic replacement enabled')}</p>`:''}
+     ${f.kind==='url'&&f.hours&&!f.format?`<button type="button" data-follow>${d.bound?t('Отключить автозамену','Disable replacement'):t('Обновлять опубликованный список','Follow this feed on the live list')}</button>`:''}
      <div class="pub-tools">
       ${f.kind==='push'?'':`<button type="button" data-use>${t('В редактор','Load in editor')}</button>`}
       ${f.hours?`<button type="button" data-pause>${t('Остановить обновление','Stop syncing')}</button>`:''}
@@ -125,6 +132,13 @@ const routeSyncPanel=(()=>{
     else if(kind.value==='push')options(local().filter(r=>r.kind!=='ipv4').map(r=>r.name));
    };
    body.oninput=clear;
+   get('format').onchange=()=>{
+    clear();const geo=!!get('format').value;
+    get('code').hidden=get('file-box').hidden=!geo;
+    get('file').value='';get('hours').disabled=false;
+   };
+   get('file').onchange=()=>{clear();get('hours').disabled=!!get('file').files.length;if(get('hours').disabled)get('hours').value='0'};
+   kind.addEventListener('change',()=>{get('file').value='';get('hours').disabled=false});
    kind.onchange=peer.onchange=adjust;
    get('load').onclick=()=>run(async()=>{
     const r=await call('index',{peer:peer.value});
@@ -136,6 +150,26 @@ const routeSyncPanel=(()=>{
     const spec={kind:kind.value,hours:Number(get('hours').value),...(url?{url:get('url').value.trim(),names:[get('name').value.trim()]}:
      {peer:peer.value,names:[...names.querySelectorAll('input:checked')].map(e=>e.value)})};
     if(!spec.names.length||!spec.names[0])throw Error(t('Укажите имя или выберите списки.','Enter a name or select lists.'));
+    if(url&&get('format').value){
+     spec.format=get('format').value;spec.group=get('group').value.trim().toUpperCase();
+     if(!/^[A-Z0-9_!.-]{1,80}$/.test(spec.group))throw Error(t('Укажите код группы.','Enter a group code.'));
+     const file=get('file').files[0];
+     if(file){
+      if(file.size>48*1024*1024||!file.size||spec.url)throw Error(t('Выберите один файл до 48 МиБ и оставьте адрес пустым.','Choose one file up to 48 MiB and clear the URL.'));
+      const res=await fetch('/api/geo-import',{method:'POST',mode:'same-origin',redirect:'error',headers:{'X-CSRF-Token':session.csrf,'Content-Type':'application/octet-stream','X-Geo-Format':spec.format,'X-Geo-Group':spec.group},body:file,signal:AbortSignal.timeout(60000)});
+      const reply=await res.json();
+      if(!res.ok||!Array.isArray(reply.entries)||!reply.entries.length)throw Error(reply.error||t('Группа не найдена.','Group not found.'));
+      if(!root.isConnected)return;
+      const name=spec.names[0],entries=reply.entries;
+      out.innerHTML=listsHTML([{name,entries}])+conflicts([...local(),{name,entries}])+`<button type="button" data-sync-local>${t('В редактор','Load in editor')}</button>`;
+      get('local').onclick=()=>run(async()=>{
+       if(local().some(x=>x.name.toLowerCase()===name.toLowerCase()))throw Error(t('Выберите новое имя списка.','Choose a different list name.'));
+       const problem=replace([...local(),{kind:'list',enabled:false,policy:'',name,entries}]);if(problem)throw Error(uiText(problem));
+       out.replaceChildren();return t('В редактор добавлен выключенный список.','Added a disabled list to the editor.');
+      });
+      return;
+     }
+    }
     const q=await call('preview',{spec});
     if(!root.isConnected)return;
     const dest=spec.kind==='push'?peerName(spec.peer):t('Этот роутер','This router');
@@ -158,6 +192,10 @@ const routeSyncPanel=(()=>{
    }));
    items.forEach(([id,d],i)=>{
     const row=body.querySelector('[data-sync-draft="'+i+'"]');
+    row.querySelector('[data-follow]')?.addEventListener('click',()=>run(async()=>{
+     if(!d.bound&&!confirm(t('Доверять этому адресу? Будущие изменения TXT заменят содержимое опубликованного списка без дополнительного запроса. Для начала опубликуйте точную копию черновика. Ручная правка приостановит замену.','Trust this URL? Future TXT updates will replace the active entries without another prompt. First publish an identical copy. Manual edits pause replacement.')+'\n'+d.spec.names[0]+' · '+d.spec.url))return;
+     await call(d.bound?'unfollow':'follow',{id,confirm:true});await reload();
+    }));
     for(const action of ['delete','pause'])row.querySelector('[data-'+action+']')?.addEventListener('click',()=>run(async()=>{
      if(action==='delete'&&!confirm(t('Удалить локальное задание и его черновик? Опубликованные маршруты сохранятся.','Delete this local job and draft? Published routes stay unchanged.')))return;
      await call(action,{id,confirm:true});await reload();
@@ -187,3 +225,101 @@ const routeSyncPanel=(()=>{
  }
  return {mount,conflicts};
 })();
+
+// Owner only. No listener or polling starts from opening the editor.
+function mountRouteTools(root,realm){
+ const t=(ru,en)=>panelLanguage==='en'?en:ru;
+ const esc=x=>E(String(x??''));
+ const opts=(v,x)=>`<option value="${esc(v)}">${esc(x)}</option>`;
+ root.innerHTML=`<summary>${t('DNS, доступность сайтов и статистика','DNS, site health and statistics')}</summary>
+ <p class="muted small">${t('Расписание для каждого списка доступно в разделе','Schedule each list in')} <a href="#automation">${t('Автоматизация','Automation')}</a></p>
+ <div data-tools></div><p data-tools-status role="status" aria-live="polite"></p>`;
+ const main=$('[data-tools]',root),status=$('[data-tools-status]',root);
+ const call=(op,q={})=>api('/api/list-tools',{op,realm,...(op==='view'?{}:{revision:state.revision}),...q});
+ let busy=false,state,dirty=false;
+ const run=async fn=>{
+  if(busy||!root.isConnected)return;
+  busy=true;main.inert=true;status.textContent=t('Проверка…','Checking…');status.className='muted';
+  try{const msg=await fn();if(root.isConnected)status.textContent=msg||''}
+  catch(e){status.className='error';status.textContent=e.message}
+  finally{busy=false;main.inert=false}
+ };
+ const refresh=async()=>{
+  const v=await call('view');if(!root.isConnected)return;
+  if(!v?.settings||!v.revision)throw Error(t('Обновите панель.','Update the panel.'));
+  state=v;dirty=false;render();
+ };
+ root.ontoggle=()=>{if(root.open&&!state)run(refresh)};
+ function render(){
+  const cfg=state.settings,clients=state.clients||[],ports=state.ports||[],pairs=Object.entries(state.pairs||{});
+  const label=id=>state.peers[id]||id;
+  const check=(id,title,value)=>`<label><input type="checkbox" data-rt-${id} ${value?'checked':''}>${esc(title)}</label>`;
+  const get=id=>main.querySelector('[data-rt-'+id+']');
+  const probes=new Map(cfg.checks.map(r=>[r.key,r]));
+  const health=x=>({ok:t('Доступен','Available'),failed:t('Ошибка','Failed'),unknown:t('Нет проверки','Unavailable')})[x]||'—';
+  main.innerHTML=`<div class="pub-tools"><strong>${esc(!cfg.enabled?t('DNS выключен','DNS off'):ports.length?ports.join(' · '):t('Ожидание запуска или порт занят','Starting or port busy'))}</strong>
+   <button type="button" data-rt-refresh>${t('Обновить','Refresh')}</button></div>
+   <div class="route-sync-grid"><label>${t('Проверить сайт с роутера','Check site from this router')}<input data-rt-host placeholder="example.org" autocomplete="off"></label>
+   <div class="form-actions"><button type="button" data-rt-test>${t('Проверить HTTPS','Check HTTPS')}</button></div></div>
+   <p role="status" data-rt-result></p>
+   <h3>DNS over HTTPS / DNS over TLS</h3>
+   <div class="pub-options">${check('enable',t('Включить DNS на порту 42587','Enable DNS on port 42587'),cfg.enabled)}
+   ${check('log',t('Хранить последние 128 запросов в памяти','Keep the last 128 requests in memory'),cfg.journal)}</div>
+   <p class="muted small">${t('Для AdGuard Home на роутере укажите 127.0.0.1:42587. Порт 53 и текущие настройки DNS не меняются. Точка означает все публичные домены. Для остальных правил приоритет имеет самое длинное совпадение.','For local AdGuard Home use 127.0.0.1:42587. Existing DNS and port 53 stay unchanged. A dot matches public domains. The longest suffix wins.')}</p>
+   <div data-rt-rules></div>
+   <button type="button" data-rt-add>${t('Добавить DNS-сервер','Add DNS server')}</button>
+   <h3>${t('Разрешить запросы из локальной сети','Allow LAN requests')}</h3>
+   ${clients.length?`<div class="pub-options">${clients.map((row,i)=>check('client-'+i,row,cfg.clients.includes(row))).join('')}</div>`:`<p>${t('Устройства не выбраны. Доступен только сам роутер.','No devices selected. Router only.')}</p>`}
+   <h3>${t('Выбор источника по доступности сайта','Choose source by site availability')}</h3>
+   <p class="muted small">${t('Во вкладке «Приём» задайте основной источник одноимённых списков. Разрешите HTTPS-проверки на обоих роутерах. После двух ошибок основного и двух успешных проверок резерва включится резерв. Проверяется корень сайта с самого роутера каждые 90 секунд.','Choose a preferred source for matching lists in Receive. Allow HTTPS checks on both routers. Two primary failures and two successful standby checks select the standby. Each router checks the site root every 90 seconds.')}</p>
+   ${pairs.length?`<button type="button" data-rt-labels>${t('Загрузить названия списков','Load list names')}</button>`:''}
+   ${pairs.map(([key,ids],i)=>{
+    const h=state.health?.[key],r=probes.get(key),primary=state.primary[key];
+    return `<section><h4 data-rt-title-${i}>${esc(key)}</h4><p>${t('Основной','Primary')} · ${esc(label(primary))} · ${health(h?.main)}</p>
+     <div class="route-sync-grid"><label>${t('Резерв','Standby')}<select data-rt-alt-${i}>${opts('',t('Выключено','Off'))}${ids.map(id=>opts(id,label(id))).join('')}</select></label>
+     <label>${t('Домен для проверки','Test domain')}<input data-rt-site-${i} placeholder="example.org" value="${esc(r?.host)}"></label></div>
+     <p>${t('Резерв','Standby')} · ${health(h?.backup)} ${h?.switched?t('· Выбран резерв','· Standby selected'):''}</p></section>`
+   }).join('')}
+   <div class="form-actions"><button class="primary" data-rt-save type="button">${t('Сохранить настройки','Save settings')}</button></div>
+   <h3>${t('Запросы DNS по спискам','List DNS queries')}</h3>
+   <p>${Object.entries(state.totals||{}).map(([name,n])=>esc(name)+' · '+esc(n)).join('<br>')||'—'}</p>
+   <p class="muted small">${t('Учитываются запросы имён списков через TailscaleKeen за текущий сеанс. Смена настроек сбрасывает статистику.','Counts list lookups through this panel in the current session. Changing settings resets counters.')}</p>
+   <div class="pub-options">${(state.recent||[]).slice().reverse().map(x=>`<p>${esc(date(x.at))} · ${esc(x.device)} · ${esc(x.host)} → ${esc(x.via)} ${esc(x.list)} · ${health(x.ok?'ok':'failed')}</p>`).join('')}</div>
+   <button type="button" data-rt-clear>${t('Очистить статистику и журнал','Clear counters and log')}</button>`;
+  main.oninput=e=>{if(e.target!==get('host'))dirty=true};
+  const add=r=>{
+   const box=document.createElement('div');box.className='route-sync-grid';
+   box.innerHTML=`<label>${t('Домен','Domain')}<input data-domain value="${esc(r.domain)}" placeholder="example.org"></label>
+     <label>${t('Сервер','Resolver')}<input data-server value="${esc(r.server)}" placeholder="https://dns.google/dns-query"></label>
+     <label>${t('Публичный IP сервера','Public resolver IP')}<input data-ip value="${esc(r.ip)}" placeholder="8.8.8.8"></label>
+     <div class="form-actions"><button type="button">${t('Удалить','Remove')}</button></div>`;
+   $('button',box).onclick=()=>{box.remove();dirty=true};get('rules').append(box);
+  };
+  cfg.rules.forEach(add);
+  get('add').onclick=()=>{dirty=true;add({domain:'',server:'',ip:''});get('rules').lastElementChild.querySelector('input').focus()};
+  get('rules').insertAdjacentHTML('beforebegin',`<p class="muted small">${t('Пример DoT','DoT example')} · tls://dns.google · 8.8.8.8</p>`);
+  pairs.forEach(([key,ids],i)=>{const r=probes.get(key);if(r?.primary===state.primary[key]&&ids.includes(r.backup))get('alt-'+i).value=r.backup});
+  if(pairs.length)get('labels').onclick=()=>run(async()=>{
+   for(const id of new Set(pairs.map(([k])=>state.primary[k]))){
+    const res=await api('/api/peer-lists',{source:id,realm});
+    if(!root.isConnected)return;
+    for(const entry of res.lists||[]){const i=pairs.findIndex(([k])=>k===entry.key);if(i>=0)get('title-'+i).textContent=entry.name}
+   }
+  });
+  const discard=()=>!dirty||confirm(t('Отменить несохранённые изменения?','Discard unsaved changes?'));
+  get('refresh').onclick=()=>{if(discard())run(refresh)};
+  get('test').onclick=()=>run(async()=>{
+    const dest=get('result');dest.textContent='';
+    const r=await call('test',{host:get('host').value.trim().toLowerCase()});
+    dest.textContent=[r.stage,r.status?'HTTP '+r.status:'',r.ip,r.route,r.provider,...r.lists||[],r.resolver?t('Правило DNS','DNS rule')+' · '+r.resolver:''].filter(Boolean).join(' · ');
+  });
+  get('save').onclick=()=>run(async()=>{
+   const rules=[...get('rules').children].map(el=>({domain:$('[data-domain]',el).value.trim().toLowerCase(),server:$('[data-server]',el).value.trim(),ip:$('[data-ip]',el).value.trim()}));
+   const checks=pairs.flatMap(([key],i)=>{const backup=get('alt-'+i).value;return backup?[{key,primary:state.primary[key],backup,host:get('site-'+i).value.toLowerCase().trim()}]:[]});
+   const settings={enabled:get('enable').checked,journal:get('log').checked,rules,clients:clients.filter((row,i)=>get('client-'+i).checked),checks};
+   if(!confirm(t('Применить настройки DNS и проверки сайтов? Выбранные домены будут отправляться указанным серверам и узлам.','Apply DNS and site checks? Selected domains will be sent to the configured resolvers and routers.')))return;
+   await call('save',{confirm:true,settings});await refresh();return t('Сохранено. Обновите состояние через 20 секунд.','Saved. Refresh in 20 seconds.');
+  });
+  get('clear').onclick=()=>run(async()=>{if(discard()&&confirm(t('Удалить журнал и счётчики этого профиля?','Clear log and counters for this profile?'))){await call('clear',{confirm:true});await refresh()}});
+ }
+}

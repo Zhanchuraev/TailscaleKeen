@@ -3,8 +3,18 @@
 #fleet-content .fleet-extra-grants label{display:flex;align-items:center;gap:8px;cursor:pointer;line-height:20px;min-height:26px;margin:0;font-size:13px}
 #fleet-content .fleet-extra-grants input{flex-shrink:0;margin:0}
 #fleet-content .fleet-extra-grants input:disabled+span{color:var(--muted)}
-#fleet-content .fleet-journal-filter{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));max-width:680px;gap:16px;margin:22px 0}
-#fleet-content .fleet-journal-filter label{min-width:0}
+#fleet-content .fleet-journal-filter{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));max-width:1140px;gap:16px;margin:22px 0}
+#fleet-content .fleet-journal-filter label{min-width:0;margin:0}
+#fleet-content .fleet-journal-filter input{width:100%;min-width:0}
+#fleet-content .fleet-pages{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+#fleet-content .fleet-pages span{margin-right:auto}
+#fleet-content .fleet-pages button{padding-inline:10px}
+#fleet-content [data-aggregate-rows] .fleet-table tr td[data-label]>:is(button,small){min-width:0;max-width:100%;overflow-wrap:anywhere}
+#fleet-content [data-aggregate-rows] .fleet-table tr td[data-label]>button.text-link{justify-content:flex-start;padding-inline:0;text-align:left}
+@container fleet (max-width:640px){
+ #fleet-content .fleet-journal-filter{gap:20px;margin-block:18px}
+ #fleet-content [data-aggregate-rows] button:not(.text-link){min-height:40px}
+}
 #fleet-content .fleet-journal th:nth-child(3){width:34%}
 #fleet-content{container:fleet / inline-size;min-width:0;overflow-wrap:anywhere}
 #fleet-content [data-fleet-status]:not(:empty){margin:12px 0 18px;color:var(--muted)}

@@ -36,7 +36,7 @@ const fileQueue=(()=>{
    const section=sectionFor(tab);
    root.innerHTML=section?section.render():dropView();
    decorateFields(root);
-   if(tab==='usb')void section.bind(root,selection=>open('public',selection));
+   if(tab==='usb')void section.bind(root,selection=>open(selection.webdav?'taildrive':'public',selection));
    else if(section)void section.bind(root,draft);
    else bindDrop(root);
   }

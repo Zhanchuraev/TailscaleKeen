@@ -88,6 +88,13 @@ func chosenLists(c M, row string) map[string]string {
 	for k := range choices {
 		if !eligible[k] {
 			delete(choices, k)
+			continue
+		}
+		if ids := strList(gm(c, "peer_routes")["!standby:"+k]); len(ids) == 1 {
+			alt := ids[0]
+			if slices.Contains(strList(gm(gm(c, "public_lists"), row)[alt]), k) && slices.ContainsFunc(strList(gm(c, "peer_routes")[listRouteKey(alt, k)]), namedPublicRoute) {
+				choices[k] = alt
+			}
 		}
 	}
 	return choices

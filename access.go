@@ -78,7 +78,7 @@ func (s *Session) allowed(r *http.Request) bool {
 		return true
 	}
 	if s.role == "admin" {
-		return path != "/api/route-sync" && path != "/api/backup-schedule" && path != "/api/password" && !strings.HasPrefix(path, "/api/panel-port/") && path != "/api/panel-settings"
+		return path != "/api/list-tools" && path != "/api/geo-import" && path != "/api/route-sync" && path != "/api/backup-schedule" && path != "/api/password" && !strings.HasPrefix(path, "/api/panel-port/") && path != "/api/panel-settings"
 	}
 	if s.role != "viewer" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		return false
@@ -406,7 +406,7 @@ func (a *App) accessAudit(s *Session, ip, path string, fields M, status int) {
 	switch op {
 	case "fleet-read", "fleet-control", "service-catalog-read", "peer-lists", "share-usb-list", "public-link-qr", "coexistence", "traffic-path", "network-insights":
 		return
-	case "path-choice", "backup-store", "public-links", "backup-schedule", "route-sync":
+	case "path-choice", "backup-store", "public-links", "backup-schedule", "route-sync", "list-tools":
 		if len(fields) == 0 || gs(fields, "action") == "view" || gs(fields, "op") == "view" {
 			return
 		}

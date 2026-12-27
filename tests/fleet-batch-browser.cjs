@@ -217,6 +217,47 @@ for(const failure of ['badPlan','lost','mismatch','seconds','drift'])test(failur
  assert.deepEqual(cancelled,failure==='badPlan'?[{plan_id:'1'.repeat(32)}]:[]);
  assert.equal(decisions.length,failure==='drift'?1:0);
 });
+test('synchronization checks its source, preserves per-router exceptions and never applies to itself',async t=>{
+ const {page,plans,applied,reads,views}=await setup(t,{office:{accept_dns:true,stateful:true}});
+ for(const i of [0,1])await page.check(checkbox(i));
+ await page.selectOption('[data-template-source]','1');
+ await click(page,'sync');
+ await page.waitForSelector('[data-sync-source]');
+ assert.equal(await page.isDisabled(checkbox(0)),true);
+ assert.equal(await page.isChecked(checkbox(0)),false);
+ assert.equal(await page.isDisabled(setting('stateful')),true);
+ await page.click('[data-batch-exclusions] summary');
+ await page.check('[data-preserve="1"] [data-preserve-field=stateful]');
+ await click(page,'review');
+ await page.waitForSelector(control('start'));
+ assert.deepEqual(applied,[]);
+ await click(page,'start');
+ await page.waitForSelector(control('keep'));
+ assert.equal(reads.filter(r=>r.source==='office').length,3);
+ assert.deepEqual(plans.map(p=>[p.params.source,p.params.values]),[['shop',{accept_dns:true}]]);
+ await click(page,'keep');
+ await finished(page);
+ assert.equal(views.shop.network.settings.exit_node,'');
+ assert.equal(views.shop.network.settings.stateful,false);
+});
+test('synchronization stops before the next plan on source drift, without reverting a confirmed router',async t=>{
+ const {page,plans,applied,views,decisions}=await setup(t);
+ views.self1={...views.office,source:'self1',network:{settings:{...views.office.network.settings,accept_dns:true}}};
+ await click(page,'sync');
+ await page.waitForSelector('[data-sync-source]');
+ for(const i of [0,1])await page.check(checkbox(i));
+ await click(page,'review');await click(page,'start');
+ await page.waitForSelector(control('keep'));
+ views.self1.network.settings.accept_dns=false;
+ await click(page,'keep');
+ await finished(page);
+ assert.match(await page.innerText(control('status')),/Source settings changed/);
+ assert.deepEqual(plans.map(p=>p.params.source),['office']);
+ assert.equal(applied.length,1);
+ assert.equal(decisions.length,1);
+ assert.equal(views.office.network.settings.accept_dns,true);
+ assert.equal(views.shop.network.settings.accept_dns,false);
+});
 test('copy and template · copies only the four portable flags before group review',async t=>{
  const {page,plans,reads}=await setup(t);
  await page.selectOption('[data-template-source]','1');

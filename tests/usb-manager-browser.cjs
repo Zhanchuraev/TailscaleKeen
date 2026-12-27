@@ -408,3 +408,128 @@ test('mobile deep link opens USB once, without starting a file operation',async 
  assert.equal(await page.locator('[data-file-tab=taildrop]').getAttribute('aria-pressed'),'true');
  assert.deepEqual(s.writes,[]);
 });
+
+test('USB manager · batch copy takes files and folders from one peer and respects the selection limit',async t=>{
+ const {page,s}=await open(t,'ru');
+ const realm='d'.repeat(64),source='peer',safe={...file,name:'Report & notes.txt'};
+ await page.route('**/api/fleet',r=>r.fulfill({json:{realm,ready:true,self:{id:'local'},peers:[
+  {id:source,name:'NAS',ip:'100.64.0.2',status:'ready',online:true,extras:{files:true}}
+ ]}}));
+ await page.route('**/api/fleet-extra',r=>r.fulfill({json:{volumes:[drive],path:'',entries:[folder,safe,...Array.from({length:7},(_,i)=>({...file,name:'extra-'+i}))]}}));
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(q.action!=='copy-batch')return r.fallback();
+  s.writes.push(q);return r.fulfill({json:{id:'x',kind:'folder',phase:'done',total:-1,position:1}});
+ });
+ await page.click(fm('fetch-peer'));
+ await page.waitForFunction(()=>document.querySelector('[data-fm=router]').options.length===2);
+ await page.selectOption(fm('router'),source);
+ await page.click(fm('peer-drive'));await page.check(fm('multi'));
+ const choices=page.locator(fm('peer-check'));
+ await choices.first().check();
+ assert.equal(await page.isDisabled(submit),true);
+ assert.equal(await page.isVisible(fm('restart')),false);
+ for(let i=1;i<8;i++)await choices.nth(i).check();
+ assert.ok(await choices.last().isDisabled());
+ for(let i=7;i>1;i--)await choices.nth(i).uncheck();
+ await page.check(fm('restart'));
+ assert.equal(await page.isVisible(fm('name')),false);
+ assert.equal(await page.locator('#usb-manager em').count(),0);
+ await page.click(submit);
+ await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
+ assert.deepEqual(s.writes,[{action:'copy-batch',confirm:true,path:'',volume,restart:true,items:[
+  {source,realm,volume,path:folder.name,directory:true,stamp:folder.stamp},
+  {source,realm,volume,path:safe.name,size:safe.size,stamp:safe.stamp}
+ ]}]);
+});
+
+test('USB manager · disk report opens containing folder without deleting files',async t=>{
+ const {page,s}=await open(t);
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(q.action!=='space')return r.fallback();
+  return r.fulfill({json:{total:1e9,free:5e8,available:4e8,reserve:1e8,used:5e8,partial:true,files:10,folders:3,largest:[{path:folder.name+'/'+file.name,size:256,offset:128}]}});
+ });
+ await page.click(fm('space'));await page.waitForSelector(fm('locate'));
+ assert.equal(await page.locator('#usb-manager em').count(),0);
+ assert.match(await page.textContent(fm('usage')),/Partial result/);
+ await page.click(fm('locate'));await page.waitForSelector(fm('up'));
+ assert.equal(s.reads.at(-1).path,folder.name);
+ assert.equal(s.reads.at(-1).offset,128);
+ assert.deepEqual(s.writes,[]);
+});
+
+for(const kind of ['https','peer'])test('USB manager · resume a saved '+kind+' checkpoint after login',async t=>{
+ const {page,s}=await open(t);
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(q.action==='trash-list')return r.fulfill({json:{entries:[],partials:[{id:'p',stamp:'s',kind,partial:true,name:file.name,size:500,total:1000,offset:480}]}});
+  if(q.action!=='resume-partial')return r.fallback();
+  s.writes.push(q);return r.fulfill({json:{id:'x',kind,phase:'done',total:1000,received:1000}});
+ });
+ await page.click(fm('bin'));await page.waitForSelector(fm('resume-partial'));
+ const url='https://example.org/export.zip?ticket=tmp';
+ assert.equal(await page.isVisible(fm('resume-url')),kind==='https');
+ if(kind==='https')await page.fill(fm('resume-url'),url);
+ await page.click(fm('resume-partial'));
+ await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
+ assert.deepEqual(s.writes,[{action:'resume-partial',confirm:true,path:'',volume,id:'p',stamp:'s',...(kind==='https'?{url}:{})}]);
+ assert.ok(!(await page.content()).includes('ticket=tmp'));
+});
+
+test('USB manager · individual WebDAV permissions open in an uncommitted draft',async t=>{
+ const {page,s}=await open(t);
+ await page.route('**/api/taildrive',r=>r.fulfill({json:{revision:'dav1',ip:'100.64.0.2',ready:true,suggest:{dav:18091},rules:[],peers:[{id:'p1',name:'test',ip:'100.64.0.5'}],native:{reason:'permission'}}}));
+ await page.route('**/api/share-usb-list',r=>r.fulfill({json:{volumes:[drive],path:folder.name,entries:[]}}));
+ await page.locator(fm('more')).first().click();
+ await page.click(fm('permissions'));
+ await page.waitForSelector('#drive-edit form');
+ assert.equal(await page.inputValue('#drive-edit [name=title]'),folder.name);
+ assert.equal(await page.inputValue('[data-right="0"]'),'');
+ assert.equal(await page.isChecked('#drive-edit [name=enabled]'),false);
+ assert.equal(await page.isDisabled('#drive-edit [type=submit]'),true);
+ assert.deepEqual(s.writes,[]);
+});
+
+test('USB manager · optional browser recovery retries only the uncommitted suffix',async t=>{
+ const {page}=await open(t);
+ const sent=[],total=2**20+3;
+ await page.route('**/api/usb-upload?*',r=>{
+  const req=r.request(),hdr=req.headers();
+  assert.ok(!req.url().includes(hdr['x-usb-transfer']));
+  sent.push({nonce:hdr['x-usb-transfer'],offset:hdr['x-usb-offset'],n:req.postDataBuffer()?.length});
+  if(sent.length===1)return r.abort();
+  return r.fulfill({json:{ok:true}});
+ });
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(q.action!=='upload-state')return r.fallback();
+  assert.equal(q.token,sent[0].nonce);
+  return r.fulfill({json:{offset:2**20}});
+ });
+ await page.setInputFiles(fm('file'),{name:'example.bin',mimeType:'application/octet-stream',buffer:Buffer.alloc(total,10)});
+ await page.check(fm('upload-keep'));await page.click(submit);
+ await page.locator(submit).filter({hasText:'Resume upload'}).click();
+ await page.waitForSelector(fm('status'));
+ const nonce=sent[0].nonce;
+ assert.match(nonce,/^[a-f0-9]{64}$/);
+ assert.deepEqual(sent,[{nonce,offset:'0',n:total},{nonce,offset:String(2**20),n:3}]);
+});
+
+test('USB manager · folder action edits the matching WebDAV rule and filtering does not change rights',async t=>{
+ const {page,s}=await open(t);
+ const peers=[{id:'p1',name:'First',ip:'100.64.0.5'},{id:'p2',name:'Second',ip:'100.64.0.6'}];
+ const rule={volume,path:folder.name,name:'Shared documents',peers:['p1'],writers:['p1'],id:'x',port:18091,enabled:true};
+ await page.route('**/api/taildrive',r=>r.fulfill({json:{revision:'dav1',ip:'100.64.0.2',ready:true,suggest:{dav:18092},rules:[{rule,active:true}],peers,native:{reason:'permission'}}}));
+ await page.route('**/api/share-usb-list',r=>r.fulfill({json:{volumes:[drive],path:folder.name,entries:[]}}));
+ await page.locator(fm('more')).first().click();await page.click(fm('permissions'));
+ await page.waitForSelector('#drive-edit form');
+ assert.equal(await page.inputValue('#drive-edit [name=title]'),rule.name);
+ await page.check('[name=grantedOnly]');
+ assert.equal(await page.locator('[data-drive-peer]:visible').count(),1);
+ assert.equal(await page.inputValue('[data-right="0"]'),'add');
+ await page.uncheck('[name=grantedOnly]');
+ assert.equal(await page.inputValue('[data-right="1"]'),'');
+ assert.equal(await page.locator('[data-drive-peer]:visible').count(),2);
+ assert.deepEqual(s.writes,[]);
+});

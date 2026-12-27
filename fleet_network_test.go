@@ -146,6 +146,11 @@ func TestFleetNetworkListRollbackState(t *testing.T) {
 	if e != nil || !fleetChangesSafe(changes) || !slices.Equal(strList(rec["route_desired"]), []string{"192.168.10.0/24"}) {
 		t.Fatal(rec, changes, e)
 	}
+	if !slices.ContainsFunc(changes, func(row M) bool {
+		return gs(row, "name") == "Снять с публикации" && gs(row, "before") == "8.8.8.8/32"
+	}) {
+		t.Fatal("remote list preview omitted affected prefixes", changes)
+	}
 	undo = fleetNetDecoded(t, undo)
 	if e = s.fleetNetListRestore(snap, undo); e != nil {
 		t.Fatal("already rolled back", e)

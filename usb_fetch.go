@@ -26,6 +26,7 @@ type usbFetchJob struct {
 	mu                        sync.Mutex
 	id, owner, phase, failure string
 	kind                      string
+	position                  int
 	received, total           int64
 	canResume                 bool
 	run                       func() error
@@ -42,7 +43,7 @@ func (j *usbFetchJob) active() bool {
 	return false
 }
 func (j *usbFetchJob) snapshot() M {
-	return M{"id": j.id, "kind": j.kind, "phase": j.phase, "error": j.failure, "received": j.received, "total": j.total, "resumable": j.canResume}
+	return M{"id": j.id, "kind": j.kind, "position": j.position, "phase": j.phase, "error": j.failure, "received": j.received, "total": j.total, "resumable": j.canResume}
 }
 
 // Only the owning login sees pending work. Keep controls tied to the exact
@@ -52,7 +53,7 @@ func (f *usbFetchState) view() M {
 	v["queued"] = len(f.waiting)
 	queue := make([]M, 0, len(f.waiting))
 	for _, q := range f.waiting {
-		queue = append(queue, M{"id": q.id, "kind": q.kind})
+		queue = append(queue, M{"id": q.id, "kind": q.kind, "position": q.position})
 	}
 	v["queue"] = queue
 	v["recent"] = append([]M{}, f.recent...)
@@ -201,6 +202,7 @@ type usbFetchBody struct {
 	verify   func() bool
 	complete bool
 	stream   io.ReadCloser
+	incoming *usbBrowserUpload
 	tag      string
 }
 
@@ -300,6 +302,19 @@ func (b *usbFetchBody) Read(buf []byte) (int, error) {
 }
 
 func (a *App) startUSBFetch(session *Session, v usbVolume, p M) (M, error) {
+	work, e := a.prepareUSBFetch(session, v, p, "")
+	if e != nil {
+		return nil, e
+	}
+	return a.enqueueUSB(session, work.kind, work.run)
+}
+
+type usbWork struct {
+	kind string
+	run  func(context.Context, *usbFetchJob) error
+}
+
+func (a *App) prepareUSBFetch(session *Session, v usbVolume, p M, realm string) (*usbWork, error) {
 	dir, name := gs(p, "path"), gs(p, "name")
 	if p["confirm"] != true || !usbComponent(name) || !dropName(name) || !v.allows(dir) || !v.allows(path.Join(dir, name)) {
 		return nil, E("usb_invalid")
@@ -309,7 +324,7 @@ func (a *App) startUSBFetch(session *Session, v usbVolume, p M) (M, error) {
 		delete(p, "restart")
 	}
 	if peer := gm(p, "peer"); len(p) == 6 && len(peer) == 6 && peer["directory"] == true && !restart {
-		return a.startUSBFolder(session, v, p)
+		return a.prepareUSBFolder(v, p)
 	}
 	var open usbFetchOpen
 	switch {
@@ -318,10 +333,12 @@ func (a *App) startUSBFetch(session *Session, v usbVolume, p M) (M, error) {
 	case len(p) == 6 && p["peer"] != nil:
 		open = a.svc.usbPeerFetch(gm(p, "peer"))
 	}
-	if open == nil || session.publicID == "" {
+	if open == nil {
 		return nil, E("usb_invalid")
 	}
-	realm := a.svc.usbRealm()
+	if realm == "" {
+		realm = a.svc.usbRealm()
+	}
 	if realm == "" {
 		return nil, E("usb_source", 409)
 	}
@@ -329,7 +346,7 @@ func (a *App) startUSBFetch(session *Session, v usbVolume, p M) (M, error) {
 	if p["peer"] != nil {
 		kind = "peer"
 	}
-	return a.enqueueUSB(session, kind, func(ctx context.Context, job *usbFetchJob) error {
+	return &usbWork{kind, func(ctx context.Context, job *usbFetchJob) error {
 		if a.svc.usbRealm() != realm {
 			return errUSBSource
 		}
@@ -363,13 +380,17 @@ func (a *App) startUSBFetch(session *Session, v usbVolume, p M) (M, error) {
 		}
 
 		return err
-	})
+	}}, nil
 }
 
 // Queued work has the same absolute deadline, owner and profile cancellation
 // as an active transfer. Unstarted URLs never leave the closure.
 func (a *App) enqueueUSB(session *Session, kind string, run func(context.Context, *usbFetchJob) error) (M, error) {
-	if session.publicID == "" || session.lifetime == nil {
+	return a.enqueueUSBBatch(session, []*usbWork{{kind, run}})
+}
+
+func (a *App) enqueueUSBBatch(session *Session, tasks []*usbWork) (M, error) {
+	if session.publicID == "" || session.lifetime == nil || len(tasks) == 0 || len(tasks) > 8 {
 		return nil, E("usb_invalid")
 	}
 	f := &a.usbFetch
@@ -380,34 +401,45 @@ func (a *App) enqueueUSB(session *Session, kind string, run func(context.Context
 		old.mu.Lock()
 		busy = old.active()
 		old.mu.Unlock()
-		if busy && (old.owner != session.publicID || len(f.waiting) >= 7) {
+		if busy && (old.owner != session.publicID || len(f.waiting)+len(tasks) > 7) {
 			return nil, E(dropUSBBusy, 429)
 		}
 	}
-	ctx, cancel := context.WithDeadline(session.lifetime, session.expires)
-	ctx, stop, err := a.svc.usbSubscribe(ctx)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	job := &usbFetchJob{owner: session.publicID, kind: kind, id: randHex(16), phase: "connecting", total: -1, wake: make(chan struct{}, 1), cancel: cancel}
-	job.release = func() { stop(); cancel() }
-	job.run = func() error {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	jobs := make([]*usbFetchJob, 0, len(tasks))
+	for i, task := range tasks {
+		ctx, cancel := context.WithDeadline(session.lifetime, session.expires)
+		ctx, stop, err := a.svc.usbSubscribe(ctx)
+		if err != nil {
+			cancel()
+			for _, q := range jobs {
+				q.release()
+			}
+			return nil, err
 		}
-		return run(ctx, job)
+		job := &usbFetchJob{owner: session.publicID, kind: task.kind, id: randHex(16), phase: "connecting", total: -1, wake: make(chan struct{}, 1), cancel: cancel}
+		job.release = func() { stop(); cancel() }
+		job.run = func() error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return task.run(ctx, job)
+		}
+		if len(tasks) > 1 {
+			job.position = i + 1
+		}
+		jobs = append(jobs, job)
 	}
 	if busy {
-		f.waiting = append(f.waiting, job)
+		f.waiting = append(f.waiting, jobs...)
 		f.job.mu.Lock()
 		defer f.job.mu.Unlock()
 		return f.view(), nil
 	}
 	f.recent = nil
-	f.job = job
+	f.job = jobs[0]
+	f.waiting = jobs[1:]
 	result := f.view()
-	go f.drain(job)
+	go f.drain(f.job)
 	return result, nil
 }
 

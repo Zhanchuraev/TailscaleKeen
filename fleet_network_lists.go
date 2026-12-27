@@ -80,6 +80,8 @@ func (s *Service) fleetNetListPlan(snap, view, values, record, undo M) ([]M, err
 	undo["owned"] = next["owned"]
 	changes := []M{fleetNetDelta("Список · "+gs(choice, "name"), !enabled, enabled)}
 	changes = append(changes, M{"name": "Опубликовано префиксов", "before": strconv.Itoa(len(before)), "after": strconv.Itoa(len(after))})
+	// DNS refresh can replace prefixes without changing their total count.
+	changes = append(changes, fleetNetRouteDelta(before, after)...)
 	if missed := len(strList(next["missing"])); missed > 0 {
 		changes = append(changes, M{"name": "Без ответа DNS", "before": strconv.Itoa(len(strList(prior["missing"]))), "after": strconv.Itoa(missed)})
 	}

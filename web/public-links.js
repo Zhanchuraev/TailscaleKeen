@@ -124,6 +124,7 @@ const publicLinks=(()=>{
      ${exhausted?`<div class="muted small">${t('Проверьте файл на USB, затем отзовите ссылку для работы с папкой.','Check the file on USB, then revoke this link to manage the folder.')}</div>`:''}`:''}
     ${autoStatus(s,r,ready)}</div>
    <div class="actions">
+    ${ready&&!warning&&!r.folder&&!receive?`<label class="check-row pl-page-choice"><input type="checkbox" data-pl="page"><span>${t('Страница с кнопкой скачивания','Page with a download button')}</span></label>`:''}
     ${expired||exhausted||warning?'':button('copy',t('Скопировать ссылку','Copy link'))+(ready?button('qr',t('QR-код','QR code')):'')}
     ${receive?'':ready&&s.externalCheck===true?`<div class="pl-actions-secondary">
      ${button('check',t('Проверить с роутера','Check from router'),'text-link')}
@@ -186,10 +187,10 @@ const publicLinks=(()=>{
     update();
    });
  }
- async function qr(root,s,r){
+ async function qr(root,s,r,page=false){
   const box=document.createElement('dialog');
   box.setAttribute('aria-labelledby','pl-qr-title');
-  box.innerHTML=`<div class="dialog-head"><h2 id="pl-qr-title">${t('QR-код ссылки','Link QR code')}</h2></div>
+  box.innerHTML=`<div class="dialog-head"><h2 id="pl-qr-title">${page?t('QR-код страницы','Page QR code'):t('QR-код ссылки','Link QR code')}</h2></div>
    <p><bdi>${E(r.name)}</bdi> · ${E(r.domain)}</p>
    <p data-pl="qr-status" role="status">${t('Создаю QR-код на роутере…','Generating QR code on the router…')}</p>
    <img class="pl-qr" width="216" alt="${t('QR-код публичной ссылки','Public link QR code')}" hidden>
@@ -202,7 +203,7 @@ const publicLinks=(()=>{
   box.onclose=()=>{image.removeAttribute('src');box.remove()};
   box.showModal();
   try{
-   const reply=await api('/api/public-link-qr',{id:r.id,revision:s.revision});
+   const reply=await api('/api/public-link-qr',{id:r.id,revision:s.revision,...(page?{page:true}:{})});
    if(!box.open||!box.isConnected)return;
    if(typeof reply?.svg!=='string'||!reply.svg)throw Error();
    image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(reply.svg);
@@ -294,7 +295,12 @@ const publicLinks=(()=>{
     const remote=control(node,'external-check');
     if(remote)remote.onclick=()=>checkLink(node,s,r,true);
     const showQR=control(node,'qr'),options=control(node,'options');
-    if(showQR)showQR.onclick=()=>qr(root,s,r);
+    const page=control(node,'page');
+    if(page)page.onchange=()=>{
+     const out=$('.pl-url',node);out.hidden=true;out.textContent='';
+     control(node,'copy').textContent=page.checked?t('Скопировать адрес страницы','Copy page address'):t('Скопировать ссылку','Copy link');
+    };
+    if(showQR)showQR.onclick=()=>qr(root,s,r,!!page?.checked);
     if(options)options.onclick=()=>settings(root,s,r,submit);
     if(domain)domain.onclick=()=>changeDomain(root,s,r,submit);
     const setup=control(node,'setup');
@@ -302,10 +308,11 @@ const publicLinks=(()=>{
     const copy=control(node,'copy');
     if(copy)copy.onclick=async()=>{
      const out=$('.pl-url',node);
-     out.hidden=false;out.textContent=r.url;
+     const address=page?.checked?r.url+'/page':r.url;
+     out.hidden=false;out.textContent=address;
      try{
-      if(window.isSecureContext&&navigator.clipboard?.writeText)await navigator.clipboard.writeText(r.url);
-      else copySelection(r.url,out);
+      if(window.isSecureContext&&navigator.clipboard?.writeText)await navigator.clipboard.writeText(address);
+      else copySelection(address,out);
       if(node.isConnected){out.hidden=true;out.textContent='';toast(uiText('Адрес скопирован'))}
      }catch{if(node.isConnected)toast(uiText('Не удалось скопировать. Выделите адрес и нажмите Ctrl+C.'),true)}
     };

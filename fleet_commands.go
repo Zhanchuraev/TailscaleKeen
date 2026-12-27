@@ -179,7 +179,7 @@ func (s *Service) fleetSubmit(snap M, owner string, c fleetCommand, poll bool) (
 				return nil, E(fleetDenied, 409)
 			}
 		}
-		s.event("fleet_install", M{"source": owner, "kind": c.Kind, "version": c.Version})
+		s.event("fleet_install", M{"source": owner, "kind": c.Kind, "version": c.Version, "realm": realm})
 		result, e := s.fleetInstall(c.Kind, c.Version, v.Job, realm, owner)
 		if fleetRolledBack(e) {
 			s.fleet.installMu.Lock()

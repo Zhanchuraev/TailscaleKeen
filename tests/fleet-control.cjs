@@ -67,6 +67,44 @@ async function preview(ctx,action,values,button=review){
  await page.keyboard.press('Escape');
  await page.waitForSelector('#confirm[open]',{state:'hidden'});
 }
+test('Fleet publication limits reads to admins, refreshes the selected list by ID and asks for review',async t=>{
+ const ctx=await setup(t),{page,views,reply,plans,applied}=ctx;
+ await page.click('[data-fleet-tab=publications]');
+ const selectList=page.locator('[data-aggregate-rows] tbody tr').filter({hasText:'Office'}).filter({hasText:'List <b>test</b>'});
+ await selectList.waitFor();
+ assert.deepEqual(views.map(v=>v.source).sort(),['office','self1']);
+ assert.equal(await page.locator('[data-aggregate-rows] b').count(),0);
+ assert.equal(await page.locator('[data-publication-edit]').count(),2);
+ await fits(page);
+ await page.selectOption('[name=aggregate-mode]','lists');
+ await page.fill('[data-aggregate-search]','provider');
+ assert.equal(await page.locator('[data-aggregate-rows] tbody tr').count(),2);
+ reply.network.lists.reverse();
+ await selectList.locator('button').click();
+ await page.waitForSelector(pick('enabled'));
+ assert.equal(await page.inputValue(pick('item')),'1');
+ assert.deepEqual(views.at(-1),{realm:'scope1',source:'office'});
+ assert.deepEqual(plans,[]);
+ await page.check(pick('enabled'));
+ await preview(ctx,'list',{id:'list1',enabled:true});
+ assert.deepEqual(applied,[]);
+});
+test('Fleet publication never edits a different list when the selected one disappears',async t=>{
+ const {page,reply,plans}=await setup(t);
+ await page.click('[data-fleet-tab=publications]');
+ const list=page.locator('[data-aggregate-rows] tbody tr').filter({hasText:'Office'}).filter({hasText:'List <b>test</b>'});
+ await list.waitFor();
+ reply.network.lists.shift();
+ await list.locator('button').click();
+ await page.waitForSelector('[data-control-section] .warn');
+ assert.equal(await page.locator(pick('item')).count(),0);
+ assert.deepEqual(plans,[]);
+ await page.click('[data-fleet-back]');
+ await page.selectOption('[name=aggregate-mode]','lan');
+ await page.click('[data-publication-edit]');
+ await page.waitForSelector(pick('routes'));
+ assert.equal(await page.inputValue(pick('routes')),'192.168.10.0/24');
+});
 test('Existing grants cannot open control. New admin permission explicitly warns before review',async t=>{
  const {page,views,plans}=await setup(t,'ru','manage');
  assert.equal(await page.locator(admin).count(),0);

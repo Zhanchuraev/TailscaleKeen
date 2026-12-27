@@ -1,5 +1,23 @@
 # Изменения
 
+## 6.0.0
+
+**Русский**
+
+- **Публикация маршрутов**. Импорт GeoSite и GeoIP из файла или по HTTPS. Для TXT-подписки можно разрешить замену одного активного списка по расписанию. Ручная правка его содержимого или политики требует повторного подтверждения.
+- **DNS и выбор источника**. Проверка сайта с роутера, статистика запросов к спискам, выбор резервного источника по двум проверкам HTTPS. Отдельный DNS на порту 42587 с DoH или DoT, правилами по доменам и журналом в памяти. По умолчанию новые службы и автоматические действия выключены.
+- **Мои роутеры**. Общие списки клиентов и публикаций, пробуждение через нужный роутер, журнал и перенос выбранных настроек с предварительным сравнением. Вкладки одного профиля с одинаковым доступом могут использовать общий опрос.
+- **Файлы**. Пакетное копирование, возобновление передачи, права WebDAV и информация о месте на USB. Страница скачивания с QR-кодом для отдельного файла включается владельцем.
+- Обновление сохраняет текущие права и маршруты. Роутеры с предыдущей версией могут не поддерживать отдельные команды. Обновляйте панели последовательно.
+
+**English**
+
+- **Route publishing**. Import GeoSite and GeoIP from a file or HTTPS. An opt-in TXT subscription can replace one active list on a schedule. Manual changes to its entries or policy require a fresh confirmation.
+- **DNS and source selection**. Test a website from the router, count list queries and select a standby after two HTTPS checks. Optional DNS on port 42587 supports DoH and DoT upstreams, split rules and a memory-only journal. New listeners and automatic actions default to off.
+- **My routers**. Combined client and publication views, targeted Wake-on-LAN, combined events and selective configuration transfer with a preview. Tabs in the same profile with identical grants can share an in-flight poll.
+- **Files**. Batch copy, resumable transfers, WebDAV permissions and USB usage. The owner can enable a download page with a QR code for an individual file.
+- The upgrade preserves existing grants and routes. Earlier versions may lack some remote commands. Upgrade one panel at a time.
+
 ## 5.0.0
 
 **Русский**

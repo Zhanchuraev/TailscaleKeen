@@ -92,13 +92,7 @@ func (s *Service) fleetView(parent context.Context, p M) (M, error) {
 	}
 	defer s.profileGate.RUnlock()
 	detail := p != nil
-	if !detail {
-		if !s.fleet.viewing.CompareAndSwap(false, true) {
-			return nil, E(fleetBusy, 409)
-		}
-		defer s.fleet.viewing.Store(false)
-	}
-	snap, e := s.ts.snapshot(true)
+	snap, e := s.ts.snapshot(detail)
 	if e != nil {
 		return nil, e
 	}
@@ -106,6 +100,20 @@ func (s *Service) fleetView(parent context.Context, p M) (M, error) {
 	if e != nil {
 		return nil, e
 	}
+	if !detail {
+		key := policyRevision(M{"realm": acl.Realm, "acl": acl.revision(), "ip": listIP(gm(snap, "self")).String()})
+		return s.fleet.summary.read(parent, key, func() (M, error) {
+			// One caller closing a tab must not cancel the shared poll.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 17*time.Second)
+			defer cancel()
+			return s.buildFleetView(ctx, nil, snap, acl)
+		})
+	}
+	return s.buildFleetView(parent, p, snap, acl)
+}
+
+func (s *Service) buildFleetView(parent context.Context, p, snap M, acl fleetAccess) (M, error) {
+	detail := p != nil
 	source := gs(p, "source")
 	if detail && (len(p) != 2 || gs(p, "realm") != acl.Realm || !lanPeerID.MatchString(source)) {
 		return nil, E(fleetStale, 409)
@@ -156,6 +164,9 @@ func (s *Service) fleetView(parent context.Context, p M) (M, error) {
 	// Never present a late response as belonging to a different profile.
 	after, e := s.ts.snapshot(true)
 	if e != nil || parent.Err() != nil || lanPeerRealm(after) != acl.Realm || listIP(gm(after, "self")) != listIP(me) || ready && (!s.catalogOnline(after) || !lanServiceReady(after)) {
+		return nil, E(fleetStale, 409)
+	}
+	if current, err := s.fleetAccess(after); err != nil || current.revision() != acl.revision() {
 		return nil, E(fleetStale, 409)
 	}
 	for _, row := range peers {

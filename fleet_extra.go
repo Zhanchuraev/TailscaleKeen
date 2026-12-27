@@ -23,7 +23,7 @@ func fleetExtraLogName(name string) bool {
 		return true
 	}
 	switch name {
-	case "fleet_usb_mkdir", "fleet_usb_move", "fleet_usb_prepare", "fleet_usb_send",
+	case "fleet_wake", "fleet_install", "fleet_usb_mkdir", "fleet_usb_move", "fleet_usb_prepare", "fleet_usb_send",
 		"fleet_link_create", "fleet_link_revoke", "fleet_service_apply", "fleet_change_failed":
 		return true
 	}
@@ -201,7 +201,7 @@ func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
 		return nil, E(fleetBusy, 409)
 	}
 	defer s.profileGate.RUnlock()
-	snap, err := s.ts.snapshot(true)
+	snap, err := s.ts.snapshot(cmd.Kind != "probe")
 	if err != nil || !s.catalogOnline(snap) || !lanServiceReady(snap) || gs(p, "realm") != lanPeerRealm(snap) {
 		return nil, E(fleetStale, 409)
 	}

@@ -279,6 +279,9 @@ func (n *networkRuntime) refreshLANPeers(old M, blockTimed bool) (M, error) {
 		snap = nil
 	}
 	routes := lanResolvePeers(old, snap, local, n.tun)
+	if err == nil {
+		n.Service.markStandby(old, routes)
+	}
 	c, capacityErr := lanRefreshedPolicy(old, routes)
 	err = errors.Join(err, capacityErr)
 	if c == nil {

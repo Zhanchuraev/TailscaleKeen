@@ -500,6 +500,10 @@ const publicationPanel=(()=>{
    pane.id='route-sync';pane.className='section';
    root.prepend(pane);
    routeSyncPanel.mount(pane,()=>list,replace,state.list_realm);
+   if(typeof mountRouteTools==='function'&&state.list_realm){
+    const tools=document.createElement('details');
+    tools.id='route-tools';tools.className='route-sync';pane.after(tools);mountRouteTools(tools,state.list_realm);
+   }
   }
   const targets=(state.policy_choices||[]).filter(v=>v&&v.id&&v.label);
   const targetName=id=>egressLabel(id,targets.find(v=>v.id===id)?.label||id);

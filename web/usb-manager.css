@@ -61,3 +61,10 @@
 #usb-manager .fm-preview pre {overflow:auto;max-height:58dvh;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;padding:12px;background:var(--table-head);color:inherit}
 #usb-manager .fm-preview img,#usb-manager .fm-preview video {display:block;max-width:100%;max-height:60dvh;object-fit:contain;margin-inline:auto}
 #usb-manager .fm-preview video {width:100%;background:#000}
+
+#usb-manager .fm-folders[hidden] {display:none}
+#usb-manager [data-fm=batch] label {margin:0;padding:9px 5px;border-bottom:1px solid var(--line);cursor:pointer}
+#usb-manager [data-fm=batch] bdi,#usb-manager [data-fm=locate] bdi {min-width:0;overflow-wrap:anywhere}
+#usb-manager [data-fm=locate] {flex:none;white-space:normal;height:auto;gap:6px}
+#usb-manager [data-fm=usage] h3 {margin-top:22px}
+#usb-manager .fm-trash .actions {flex-wrap:wrap}

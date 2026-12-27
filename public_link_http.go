@@ -79,7 +79,7 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		return
 	}
 	grant := h.grant(token)
-	if grant == nil || (grant.link.UploadMiB > 0) != upload || upload && sub || grant.ctx.Err() != nil || grant.link.expired() || h.dead.Load() || grant.link.spent(grant.count.Load()) || sub && !grant.link.Folder {
+	if grant == nil || (grant.link.UploadMiB > 0) != upload || upload && sub || grant.ctx.Err() != nil || grant.link.expired() || h.dead.Load() || grant.link.spent(grant.count.Load()) || sub && !grant.link.Folder && (child != "page" || len(r.Header.Values("Range")) != 0) {
 		reject()
 		return
 	}
@@ -166,6 +166,15 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		if err != nil || !s.servePublicChild(v, f, grant, w, r, child) {
 			reject()
 		}
+		return
+	}
+	if sub {
+		count := grant.count.Load()
+		if grant.ctx.Err() != nil || l.spent(count) {
+			reject()
+			return
+		}
+		l.filePage(w, r, count)
 		return
 	}
 	s.servePublicFile(grant, w, r, f, l)

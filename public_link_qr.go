@@ -10,7 +10,12 @@ import (
 // Generate locally. No URL in logs, query strings, third-party APIs or
 // SVG metadata. Only a fixed numeric path derived from the QR modules.
 func (s *Service) publicLinkQR(data M) (M, error) {
-	if len(data) != 2 || !linkIDPattern.MatchString(gs(data, "id")) {
+	page := data["page"] == true
+	expected := 2
+	if page {
+		expected++
+	}
+	if len(data) != expected || !linkIDPattern.MatchString(gs(data, "id")) {
 		return nil, E("link_invalid")
 	}
 	_, g, e := s.publicLinkForCheck(data)
@@ -20,7 +25,14 @@ func (s *Service) publicLinkQR(data M) (M, error) {
 	if g == nil || g.link.spent(g.count.Load()) {
 		return nil, E("link_changed", 409)
 	}
-	svg, e := linkQR(g.link)
+	target := g.link.url()
+	if page {
+		if g.link.Folder {
+			return nil, E("link_invalid")
+		}
+		target += "/page"
+	}
+	svg, e := linkQRTarget(target)
 	if e != nil || g.ctx.Err() != nil {
 		return nil, E("link_invalid")
 	}
@@ -28,7 +40,10 @@ func (s *Service) publicLinkQR(data M) (M, error) {
 }
 
 func linkQR(l publicLink) (string, error) {
-	q, e := qrcode.New(l.url(), qrcode.Medium)
+	return linkQRTarget(l.url())
+}
+func linkQRTarget(target string) (string, error) {
+	q, e := qrcode.New(target, qrcode.Medium)
 	if e != nil {
 		return "", e
 	}

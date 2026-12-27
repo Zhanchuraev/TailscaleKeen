@@ -45,7 +45,7 @@ const fleetBatch=(()=>{
  function mount(root,{state,alive,refresh}){
   const abort=new AbortController(),realm=state.realm;
   const nodes=state.peers.filter(node=>state.ready&&node.id!==state.self.id&&eligible(node));
-  let phase='edit',clock,current,rows=[],work=[];
+  let phase='edit',clock,current,rows=[],work=[],syncFrom=null;
   const selected=new Set(),values={},excluded=new Map(nodes.map(node=>[node,new Set()]));
   const key='tsk-templates-v1:'+JSON.stringify([session.user,realm,state.self.id]);
   const sources=[state.self,...nodes];
@@ -67,6 +67,20 @@ const fleetBatch=(()=>{
      !fields.every(k=>typeof view.network?.settings?.[k]==='boolean'))throw Error(incomplete);
    return view;
   }
+  // A sync is a one-off, reviewed operation, never a background grant.
+  // Re-read the source before planning each target. Do not copy a trial or
+  // silently use values that have changed since the administrator's review.
+  async function verifySource(){
+   if(!syncFrom)return;
+   const view=await read(syncFrom);
+   if(view.pending!==null||!same(view.network.settings,syncFrom.flags)||!same(values,syncFrom.flags)){
+    throw Error(t('Настройки источника изменились. Начните синхронизацию заново.','Source settings changed. Restart synchronization.'));
+   }
+  }
+  function syncLabel(){
+   return syncFrom?'<p class="note" data-sync-source>'+t('Синхронизация с роутером','Synchronizing from')+' <bdi>'+E(label(syncFrom.node))+'</bdi>. '+
+    t('Разовая синхронизация четырёх параметров. Перед каждым применением панель заново сверит источник.','One-time sync of four settings. The source will be checked again before each change.')+'</p>':'';
+  }
   function bind(key,fn){
    const target=get(key);
    if(target)target.onclick=()=>{if(active()&&target.isConnected&&!target.disabled)fn()};
@@ -76,21 +90,22 @@ const fleetBatch=(()=>{
    const saved=templates(key);
    root.innerHTML='<section class="fleet-control"><h3>'+t('Выберите роутеры','Select routers')+'</h3>'+
     '<p class="muted">'+t('В списке только те роутеры, которые сейчас в сети и разрешают этой панели управлять настройками. Настройки этого роутера сохранятся.','Only online remote routers with administrator access are listed. This router keeps its own settings.')+'</p>'+
-    (nodes.length?nodes.map((node,i)=>'<label class="check-row"><input type="checkbox" data-batch-node="'+i+'"'+(selected.has(node)?' checked':'')+'><span>'+E(label(node))+'</span></label>').join('')+
+    (nodes.length?nodes.map((node,i)=>'<label class="check-row"><input type="checkbox" data-batch-node="'+i+'"'+(selected.has(node)?' checked':'')+(syncFrom?.node===node?' disabled':'')+'><span>'+E(label(node))+(syncFrom?.node===node?' · '+t('Источник','Source'):'')+'</span></label>').join('')+
     '<div class="keyline"></div><h3>'+t('Источник настроек','Settings source')+'</h3>'+
+    (syncFrom?syncLabel()+button('unsync',t('Вернуться к ручному выбору','Switch to manual selection')):
     '<div class="form-actions"><label>'+t('Роутер или шаблон','Router or template')+'<select data-template-source>'+
      sources.map((r,i)=>'<option value="'+i+'">'+E(label(r))+'</option>').join('')+
      saved.map((r,i)=>'<option value="t'+i+'">★ '+E(r.name)+'</option>').join('')+'</select></label>'+
-     button('copy',t('Заполнить','Load settings'))+button('remove',t('Удалить шаблон','Delete template'))+'</div>'+
+     button('copy',t('Заполнить','Load settings'))+button('sync',t('Синхронизировать','Synchronize'))+button('remove',t('Удалить шаблон','Delete template'))+'</div>')+
     '<p role="status" data-template-note class="muted"></p><h3>'+t('Подсети и DNS','Subnets and DNS')+'</h3>'+
-    fields.map(k=>'<label>'+E(labels[k])+'<select name="'+k+'">'+
+    fields.map(k=>'<label>'+E(labels[k])+'<select name="'+k+'"'+(syncFrom?' disabled':'')+'>'+
      [['',unchanged],['on',flag(true)],['off',flag(false)]].map(([value,title])=>
        '<option value="'+value+'"'+(value&&values[k]===(value==='on')?' selected':'')+'>'+E(title)+'</option>').join('')+'</select></label>').join('')+
     '<p class="muted">'+t('Изменятся только выбранные параметры. Опубликованные маршруты и Exit Node сохранятся.','Only selected settings will change. Published routes and Exit Node will stay as configured.')+'</p>'+
     '<details data-batch-exclusions><summary>'+t('Исключения по роутерам','Per-router exceptions')+'</summary><p class="muted">'+t('Отметьте параметры, которые нужно оставить без изменений на каждом роутере. Исключения действуют только для этой операции.','Check settings to preserve on each router. Exceptions apply only to this operation.')+'</p>'+
     nodes.map((node,i)=>'<div data-preserve="'+i+'"><strong>'+E(label(node))+'</strong>'+fields.map(k=>'<label class="check-row"><input type="checkbox" data-preserve-field="'+k+'" '+(excluded.get(node).has(k)?'checked':'')+'><span>'+E(labels[k])+'</span></label>').join('')+'</div>').join('')+'</details>'+
-    '<details data-batch-template><summary>'+t('Сохранить как шаблон','Save as template')+'</summary><div class="form-actions"><label>'+
-     t('Название шаблона','Template name')+'<input data-template-name maxlength="48"></label>'+button('save',t('Сохранить в браузере','Save in browser'))+'</div></details>'+
+    (syncFrom?'':'<details data-batch-template><summary>'+t('Сохранить как шаблон','Save as template')+'</summary><div class="form-actions"><label>'+
+     t('Название шаблона','Template name')+'<input data-template-name maxlength="48"></label>'+button('save',t('Сохранить в браузере','Save in browser'))+'</div></details>')+
     '<div class="form-actions">'+button('review',t('Проверить изменения','Review changes'),true)+'</div>':
     '<p class="note">'+t('Нет доступных роутеров. На нужном роутере откройте «Доступ к роутеру» и проверьте роль этой панели.','No eligible routers. Open Router access on the destination and check the role granted to this panel.')+'</p>')+'</section>';
    if(!nodes.length)return;
@@ -107,10 +122,18 @@ const fleetBatch=(()=>{
     root.querySelector('[data-batch-exclusions]').hidden=!selected.size;
     rules.forEach((box,i)=>{box.hidden=!selected.has(nodes[i])});
     get('review').disabled=!Array.from(selected).some(node=>Object.keys(values).some(k=>!excluded.get(node).has(k)));
-    get('remove').hidden=!template();
-    get('save').disabled=!Object.keys(values).length;
+    if(!syncFrom){
+     get('remove').hidden=!template();
+     get('sync').hidden=!!template();
+     get('save').disabled=!Object.keys(values).length;
+    }
    }
-   source.onchange=update;
+   if(source)source.onchange=update;
+   bind('unsync',()=>{
+    syncFrom=null;
+    fields.forEach(k=>delete values[k]);
+    edit();
+   });
    function store(rows){
     try{localStorage.setItem(key,JSON.stringify(rows));edit();return true}
     catch{note.textContent=t('Браузер не сохранил шаблон.','Browser storage is unavailable.');return false}
@@ -130,8 +153,8 @@ const fleetBatch=(()=>{
     const item=template();
     if(item&&confirm(t('Удалить шаблон','Delete template')+' «'+item.name+'»?'))store(saved.filter(r=>r!==item));
    });
-   bind('copy',async()=>{
-    if(phase!=='edit')return;
+   async function load(sync){
+    if(phase!=='edit'||!source||sync&&template())return;
     const item=template(),value=source.value,origin=item?.name||label(sources[Number(value)]);
     phase='copy';
     const controls=[...root.querySelectorAll('input,button,select')];
@@ -147,19 +170,27 @@ const fleetBatch=(()=>{
       if(Object.keys(flags).length!==fields.length)throw Error(incomplete);
      }
      if(!active()||!source.isConnected)return;
+     if(sync){
+      syncFrom={node:sources[Number(value)],flags};
+      selected.delete(syncFrom.node);
+     }
      fields.forEach(k=>delete values[k]);Object.assign(values,flags);
      edit();
+     if(sync)return;
      const select=root.querySelector('[data-template-source]');
      select.value=value;select.onchange();
      root.querySelector('[data-template-note]').textContent=origin+' · '+t('Загружено в форму. Выберите параметры и проверьте изменения.','Loaded into form. Select settings and review changes.');
     }catch(e){if(active()&&source.isConnected){phase='edit';controls.forEach(c=>c.disabled=false);update();note.textContent=e.message}}
-   });
+   }
+   bind('copy',()=>load(false));
+   bind('sync',()=>load(true));
    for(const input of root.querySelectorAll('[data-batch-node]')){
     const node=nodes[Number(input.dataset.batchNode)];
-    input.onchange=()=>{if(input.checked)selected.add(node);else selected.delete(node);update()};
+    input.onchange=()=>{if(input.checked&&node!==syncFrom?.node)selected.add(node);else selected.delete(node);update()};
    }
    for(const select of root.querySelectorAll('select[name]')){
     select.onchange=()=>{
+     if(syncFrom)return;
      if(select.value==='')delete values[select.name];
      else values[select.name]=select.value==='on';
      update();
@@ -173,7 +204,7 @@ const fleetBatch=(()=>{
     const delta=Object.entries(row.patch||{}).map(([k,v])=>'<div>'+E(labels[k])+' · '+flag(row.before[k])+' → '+flag(v)+'</div>').join('');
     return '<li><span><bdi>'+E(label(row.node))+'</bdi>'+delta+'</span><strong>'+E(row.status)+'</strong></li>';
    }).join('');
-   root.innerHTML='<section class="fleet-control"><h3>'+t('Изменения по роутерам','Changes by router')+'</h3><ul class="fleet-events">'+list+
+   root.innerHTML='<section class="fleet-control"><h3>'+t('Изменения по роутерам','Changes by router')+'</h3>'+syncLabel()+'<ul class="fleet-events">'+list+
     '</ul><div tabindex="-1" data-batch="status" role="status" class="fleet-trial '+(warn?'note warn':'muted')+'">'+E(message)+'</div>'+
     '<div class="form-actions">'+buttons+'</div></section>';
    get('status').focus({preventScroll:true});
@@ -194,11 +225,13 @@ const fleetBatch=(()=>{
   async function review(){
    if(phase!=='edit')return;
    phase='read';
-   rows=nodes.filter(node=>selected.has(node)).map(node=>({node,status:waiting}));
+   rows=nodes.filter(node=>selected.has(node)&&node!==syncFrom?.node).map(node=>({node,status:waiting}));
+   if(!rows.length){edit();return}
    try{
     for(const row of rows){
      current=row;
      draw(t('Проверяю настройки','Checking settings')+' · '+label(row.node));
+     if(syncFrom&&row===rows[0])await verifySource();
      const view=await read(row);
      if(view.pending)throw Error(busy);
      row.revision=view.revision;
@@ -225,6 +258,7 @@ const fleetBatch=(()=>{
    try{
     row.status=t('Сверка','Verifying');
     draw(t('Проверяю перед применением','Checking before applying')+' · '+label(row.node));
+    if(syncFrom)await verifySource();
     const params={...scope(row),action:'settings',revision:row.revision,values:row.patch};
     const plan=await request('/api/actions/plan',{action:'fleet-control',params},90000);
     if(!matches(plan,row)){

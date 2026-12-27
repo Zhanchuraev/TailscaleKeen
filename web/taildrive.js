@@ -68,14 +68,14 @@ const taildrive=(()=>{
    <tbody>${rows||`<tr><td class="serve-empty" colspan="5">${t('Нет общих папок WebDAV','No WebDAV shares')}</td></tr>`}</tbody></table></div>
    ${s.rules.some(x=>x.rule.enabled&&!x.active)?`<p class="note warn">${t('Проверьте папку на USB, порт и подключение к Tailscale.','Check the USB folder, port and Tailscale connection.')}</p>`:''}</section>`;
  }
- function edit(root,s,r,native,close){
-  const draft={kind:'folder',purpose:'drive',volume:r?.volume||'',path:r?.path||''};
+ function edit(root,s,r,native,close,selected){
+  const draft={kind:'folder',purpose:'drive',volume:r?.volume||selected?.volume||'',path:r?.path||selected?.path||''};
   const missing=r?.peers.filter(id=>!s.peers.some(p=>p.id===id))||[];
   const host=$(native?'#drive-native-edit':'#drive-edit',root);
   host.innerHTML=`<form id="serve-form" class="lan-service-form">
    <h3>${native?'Taildrive':r?t('Изменение папки','Edit folder'):t('Новая папка WebDAV','New WebDAV share')}</h3>
    <div class="serve-fields">
-   <label>${t('Название','Name')}<input name="title" value="${E(r?.name||'')}" autocomplete="off" ${native?'maxlength="63" pattern="[a-z0-9][a-z0-9_\\-]{0,62}"':'maxlength="64"'} required></label>
+   <label>${t('Название','Name')}<input name="title" value="${E(r?.name||selected?.path.split('/').pop().slice(0,64)||'')}" autocomplete="off" ${native?'maxlength="63" pattern="[a-z0-9][a-z0-9_\\-]{0,62}"':'maxlength="64"'} required></label>
    ${native?'':`<label>${t('Порт','Port')}<input type="number" inputmode="numeric" name="port" min="1024" max="65535" required value="${E(r?.port||s.suggest.dav||'')}"></label>`}</div>
    ${native?`<p class="small muted">${t('Имя начинается со строчной латинской буквы или цифры. Допустимы дефис и подчёркивание. На диске Entware выберите вложенную папку в share/tsk-public.','Start with a lowercase letter or digit. Hyphens and underscores are allowed. On Entware storage select a subfolder under share/tsk-public.')}</p>`:''}
    <div data-drive-picker></div>
@@ -84,6 +84,7 @@ const taildrive=(()=>{
      <p class="small muted">${t('Можно добавлять новые файлы до 2 ГиБ. Перезапись и удаление запрещены.','New files up to 2 GiB each. Overwriting and deleting are disabled.')}</p>
      ${missing.length?`<p class="note warn">${t('При сохранении будут исключены отсутствующие устройства','Missing devices will be removed on save')} · ${E(missing.join(', '))}</p>`:''}
      ${s.peers.length>6?`<label>${t('Поиск по имени или IP','Find by name or IP')}<input type="search" name="filter"></label>`:''}
+     ${s.peers.length>1?`<label class="check-row"><input type="checkbox" name="grantedOnly">${t('Показать только устройства с доступом','Show allowed devices only')}</label>`:''}
      <div class="drive-permissions">${s.peers.map((p,i)=>`<div data-drive-peer><label>${E(p.name||p.id)} · ${E(p.ip)}
       <select data-right="${i}"><option value="">${t('Нет доступа','No access')}</option><option value="ro" ${r?.peers.includes(p.id)&&!r?.writers?.includes(p.id)?'selected':''}>${t('Чтение','Read')}</option>
        <option value="add" ${r?.writers?.includes(p.id)?'selected':''}>${t('Чтение и добавление','Read and add')}</option></select></label></div>`).join('')}</div>
@@ -104,16 +105,21 @@ const taildrive=(()=>{
   function update(){
    const p=params();
    if(!native)$('[data-drive-count]',form).textContent=s.peers.length?`${t('С доступом','Allowed')} · ${p.rule.peers.length} / 64   ·   ${t('С добавлением','Can add')} · ${p.rule.writers.length}`:t('В сети пока нет других устройств.','No other devices in this network.');
+   if(!native&&r&&!p.rule.peers.length)$('[data-drive-count]',form).textContent=t('Чтобы закрыть доступ всем устройствам, отмените редактирование и отключите правило в таблице.','To revoke access for all devices, cancel editing and disable the rule in the table.');
+   const query=f.filter?.value.trim().toLowerCase()||'';
+   for(const select of permissions){
+    const peer=s.peers[+select.dataset.right];
+    select.closest('[data-drive-peer]').hidden=!!f.grantedOnly?.checked&&!select.value||![peer.name,peer.ip,peer.id].join(' ').toLowerCase().includes(query);
+   }
    refresh(p);
   }
-  if(f.filter)f.filter.oninput=()=>{for(const select of permissions){const p=s.peers[+select.dataset.right];select.closest('[data-drive-peer]').hidden=![p.name,p.ip,p.id].join(' ').toLowerCase().includes(f.filter.value.trim().toLowerCase())}};
   $('[data-drive=cancel]',form).onclick=()=>{close();$(native?'[data-drive=native-add]':'[data-drive=new]',root)?.focus()};
   form.addEventListener('change',update);
   form.addEventListener('input',update);
   dispose=shareUSB.bind($('[data-drive-picker]',form),draft,update);
   update();f.title.focus();
  }
- async function bind(parent){
+ async function bind(parent,selected){
   reset();
   const root=$('#drive-content',parent);
   if(!root)return;
@@ -137,6 +143,19 @@ const taildrive=(()=>{
     }
     if(r)void plan('service-share',{operation:op==='toggle'?(r.enabled?'disable':'enable'):op,id:r.id,revision:s.revision});
    };
+   if(selected?.webdav&&selected.volume&&selected.path){
+    const hits=s.rules.filter(({rule:r})=>r.volume===selected.volume&&r.path===selected.path);
+    if(hits.length===1||(!hits.length&&!s.full))edit(root,s,hits[0]?.rule,false,close,selected);
+    else if(hits.length>1){
+     const out=$('#drive-edit',root);
+     out.innerHTML=`<p>${t('У этой папки несколько правил. Выберите нужное.','This folder has multiple rules. Choose one.')}</p>`;
+     for(const {rule} of hits){
+      const choice=document.createElement('button');choice.type='button';choice.textContent=rule.name+' · '+rule.port;
+      choice.onclick=()=>edit(root,s,rule,false,close);
+      out.append(choice);
+     }
+    }
+   }
   }catch(e){
    if(root.isConnected){root.innerHTML=`<p class="note warn" role="alert">${E(e.message)}</p>${btn('retry',t('Повторить','Try again'))}`;$('[data-drive=retry]',root).onclick=()=>{parent.innerHTML=render();void bind(parent)}}
   }

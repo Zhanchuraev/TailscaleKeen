@@ -51,9 +51,12 @@ func TestFleetExtraJournalFiltering(t *testing.T) {
 	realm := monitorRealm(shareTestCLI(t, s))
 	s.event("fleet_link_create", M{"realm": realm, "path": "private-name"})
 	s.event("fleet_link_revoke", M{"realm": "other"})
+	s.event("fleet_wake", M{"realm": realm, "source": "private-name"})
+	s.event("fleet_install", M{"realm": realm, "source": "private-name"})
+	s.event("fleet_wake", M{"realm": "other"})
 	s.event("other_event", M{"realm": realm})
 	rows := s.fleetJournalRows(realm, true)
-	if len(rows) != 1 || gs(rows[0], "event") != "fleet_link_create" || bytes.Contains(jsonBytes(rows), []byte("private-name")) || len(s.fleetAuditRows(realm)) != 0 {
+	if len(rows) != 3 || gs(rows[0], "event") != "fleet_install" || gs(rows[1], "event") != "fleet_wake" || gs(rows[2], "event") != "fleet_link_create" || bytes.Contains(jsonBytes(rows), []byte("private-name")) || len(s.fleetAuditRows(realm)) != 0 {
 		t.Fatal("journal scope, redaction or legacy response")
 	}
 }

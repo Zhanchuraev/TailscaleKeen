@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -26,9 +27,11 @@ type clientDNS struct {
 	table *sitedns.Table
 }
 type bridgeDNS struct {
-	revision string
-	dial     peerfeed.Dial
-	clients  map[string]clientDNS
+	realm, toolRevision string
+	upstreams           []dnsRule
+	revision            string
+	dial                peerfeed.Dial
+	clients             map[string]clientDNS
 }
 type dnsEndpoint struct {
 	current atomic.Pointer[bridgeDNS]
@@ -169,7 +172,7 @@ func (s *Service) dnsTargets(ctx context.Context) map[dnsAddress]*bridgeDNS {
 			}
 			key := dnsAddress{bridge, net.JoinHostPort(a.addr.Addr().String(), lanDNSPort)}
 			if endpoints[key] == nil {
-				endpoints[key] = &bridgeDNS{policyRevision(c), listDialer(s.tun, snap), map[string]clientDNS{}}
+				endpoints[key] = &bridgeDNS{realm: lanPeerRealm(snap), revision: policyRevision(c), dial: listDialer(s.tun, snap), clients: map[string]clientDNS{}}
 			}
 			endpoints[key].clients[ip.String()] = clientDNS{fields[1], table}
 		}
@@ -186,7 +189,7 @@ func arpMatches(body, ip, bridge, mac string) bool {
 	return false
 }
 func (s *Service) startListDNS(parent context.Context, key dnsAddress, initial *bridgeDNS) *dnsEndpoint {
-	if !lanBridgeRE.MatchString(key.bridge) {
+	if !lanBridgeRE.MatchString(key.bridge) && (key.bridge != "lo" || key.addr != "127.0.0.1:"+securePort) {
 		return nil
 	}
 	lc := net.ListenConfig{Control: listSocket(key.bridge)}
@@ -213,12 +216,18 @@ func (s *Service) startListDNS(parent context.Context, key dnsAddress, initial *
 		if !ok {
 			return nil
 		}
-		arp, err := os.ReadFile("/proc/net/arp")
-		if err != nil || !arpMatches(string(arp), host, key.bridge, client.mac) || cfg.revision != policyRevision(s.lanCurrent()) {
+		if key.bridge != "lo" {
+			arp, err := os.ReadFile("/proc/net/arp")
+			if err != nil || !arpMatches(string(arp), host, key.bridge, client.mac) || cfg.revision != policyRevision(s.lanCurrent()) {
+				return nil
+			}
+		}
+		snap, e := s.ts.snapshot(false)
+		if e != nil || lanPeerRealm(snap) != cfg.realm || !s.catalogOnline(snap) {
 			return nil
 		}
-		answer, ok := client.table.Answer(ctx, pkt, cfg.dial, listPrefix, listDomain)
-		if !ok || endpoint.current.Load() != cfg {
+		answer := s.routeDNS(ctx, cfg, client, host, pkt)
+		if endpoint.current.Load() != cfg {
 			return nil
 		}
 		return answer
@@ -240,7 +249,7 @@ func (s *Service) startListDNS(parent context.Context, key dnsAddress, initial *
 				go func() {
 					defer func() { <-slots }()
 					if a := handle(remote, msg); a != nil {
-						_, _ = u.WriteTo(a, remote)
+						_, _ = u.WriteTo(smallDNSUDP(a), remote)
 					}
 				}()
 			default:
@@ -286,11 +295,15 @@ func (s *Service) startListDNS(parent context.Context, key dnsAddress, initial *
 }
 
 func (s *Service) watchListDNS(ctx context.Context) {
+	s.tools.mu.Lock()
+	wake := make(chan struct{}, 1)
+	s.tools.wake = wake
+	s.tools.mu.Unlock()
 	running := map[dnsAddress]*dnsEndpoint{}
 	tick := time.NewTicker(20 * time.Second)
 	defer tick.Stop()
 	for {
-		wanted := s.dnsTargets(ctx)
+		wanted := s.encryptedTargets(ctx, s.dnsTargets(ctx))
 		for k, current := range running {
 			if wanted[k] == nil {
 				current.stop()
@@ -299,12 +312,17 @@ func (s *Service) watchListDNS(ctx context.Context) {
 		}
 		for k, v := range wanted {
 			if current := running[k]; current != nil {
-				current.current.Store(v)
+				old := current.current.Load()
+				if old == nil || v.toolRevision == "" || old.realm != v.realm || old.revision != v.revision || old.toolRevision != v.toolRevision || !maps.Equal(old.clients, v.clients) {
+					current.current.Store(v)
+				}
 			} else if ep := s.startListDNS(ctx, k, v); ep != nil {
 				running[k] = ep
 			}
 		}
+		s.dnsStatus(running)
 		select {
+		case <-wake:
 		case <-ctx.Done():
 			return
 		case <-tick.C:

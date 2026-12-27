@@ -78,6 +78,12 @@ Use `nginx -t` before applying. Keep URLs out of error logs and intermediaries, 
 
 **Folder access includes future files.** Recipients can browse subfolders and download individual files. New files and subfolders become available through the same link. Keep only material intended for these recipients in the selected tree. Hidden files, symbolic links and restricted names are filtered. A public folder cannot overlap another public link. Folder access is read-only.
 
+## File exchange page
+
+On an active file link, select **Page with a download button**, then **Copy page address** or **QR code**. The page shows the file name, size and download button, plus UTC expiry and remaining downloads where applicable. Viewing the page consumes no downloads.
+
+The page appends `/page` to the direct URL. Both remain available with the same password, expiry, quota and revocation. The panel selection only changes the copied or QR address. Folder links already show a listing. File requests have a separate, one-time upload page. Both KeenDNS and VPS use the existing `/d/` and `/u/` routes. Make sure a custom proxy allows nested paths under `/d/`.
+
 ## Limits and traffic
 
 Choose **Settings** on a link to change its limit or hourly check. Changes keep the existing counter and URL.

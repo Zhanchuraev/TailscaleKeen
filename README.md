@@ -6,6 +6,16 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 6.0.0
+
+- **Route publishing**. Import GeoSite and GeoIP from a file or HTTPS. An opt-in TXT subscription can replace one active list on a schedule. Manual changes to its entries or policy require a fresh confirmation.
+- **DNS and source selection**. Test a website from the router, count list queries and select a standby after two HTTPS checks. Optional DNS on port 42587 supports DoH and DoT upstreams, split rules and a memory-only journal. New listeners and automatic actions default to off.
+- **My routers**. Combined client and publication views, targeted Wake-on-LAN, combined events and selective configuration transfer with a preview. Tabs in the same profile with identical grants can share an in-flight poll.
+- **Files**. Batch copy, resumable transfers, WebDAV permissions and USB usage. The owner can enable a download page with a QR code for an individual file.
+- The upgrade preserves existing grants and routes. Earlier versions may lack some remote commands. Upgrade one panel at a time.
+
+[DNS and subscriptions](docs/network-6.md) · [My routers](docs/fleet-center.md) · [USB](docs/usb-transfer.md) · [Public links](docs/public-links.md)
+
 ## TailscaleKeen 5.0.0
 
 - **Route publishing** can combine adjacent IPv4 prefixes within one list, including DNS results, without adding addresses. The editor flags duplicates. Authorized split DNS reads reuse the current answer for its TTL. Subscribers can prefer one of the selected publishers for matching list names.

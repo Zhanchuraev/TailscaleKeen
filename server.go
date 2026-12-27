@@ -863,6 +863,23 @@ func (a *App) doPost(r *http.Request) (response reply) {
 	if !guestEndpoint && !session.allowed(r) {
 		return errReply(E("Недостаточно прав", 403), generic)
 	}
+	if path == "/api/geo-import" {
+		if session.role != "owner" || r.ContentLength < 1 || r.ContentLength > geoMax || r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/octet-stream" || a.svc.updateActive() {
+			return errReply(E(geoInvalid), generic)
+		}
+		if !a.svc.routeSyncMu.TryLock() {
+			return errReply(E(fleetBusy, 409), generic)
+		}
+		defer a.svc.routeSyncMu.Unlock()
+		rows, e := parseGeo(r.Body, r.Header.Get("X-Geo-Format"), r.Header.Get("X-Geo-Group"))
+		if e != nil {
+			return errReply(e, generic)
+		}
+		if a.session(token) != session {
+			return errReply(E(fleetDenied, 403), generic)
+		}
+		return jsonReply(200, M{"entries": rows})
+	}
 	data, err := a.readBody(r)
 	if err != nil {
 		return errReply(err, generic)
@@ -911,6 +928,8 @@ func (a *App) doPost(r *http.Request) (response reply) {
 		result, err = svc.checkLANService(r.Context(), data)
 	case path == "/api/fleet-control":
 		result, err = svc.fleetControlView(r.Context(), data)
+	case path == "/api/list-tools":
+		result, err = svc.listTools(r.Context(), data)
 	case path == "/api/route-sync":
 		result, err = svc.routeSync(r.Context(), data)
 	case path == "/api/backup-schedule":

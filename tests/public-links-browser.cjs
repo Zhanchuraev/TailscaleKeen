@@ -600,3 +600,24 @@ test('Standalone recipient page sends one raw file only on explicit click',async
  assert.equal(sent[0].h['content-disposition'],undefined);
  assert.ok(await page.isDisabled('#send'));
 });
+
+test('Download landing page uses its own QR and keeps the direct URL unchanged',async t=>{
+ const {page,writes}=await panel(t,'en',[{...sample}]);
+ const calls=[];
+ await page.route('**/api/public-link-qr',r=>{
+  calls.push(r.request().postDataJSON());
+  return r.fulfill({json:{svg:'<svg xmlns="http://www.w3.org/2000/svg"/>'}});
+ });
+ await page.evaluate(()=>{window.copySelection=text=>{window.lastCopied=text}});
+ await page.check(cmd('page'));
+ await page.click(cmd('copy'));
+ assert.equal(await page.evaluate(()=>window.lastCopied),sample.url+'/page');
+ await page.click(cmd('qr'));
+ await page.waitForSelector('.pl-qr:visible');
+ assert.deepEqual(calls,[{id:'a',revision:'first',page:true}]);
+ await page.click(cmd('close'));
+ await page.uncheck(cmd('page'));await page.click(cmd('copy'));
+ assert.equal(await page.evaluate(()=>window.lastCopied),sample.url);
+ assert.deepEqual(writes,[]);
+ assert.ok(!(await page.content()).includes(token));
+});

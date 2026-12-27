@@ -258,14 +258,14 @@ func (a *App) usbNewTree(ctx context.Context, v usbVolume, dest string, write fu
 	})
 }
 
-func (a *App) startUSBFolder(session *Session, v usbVolume, p M) (M, error) {
+func (a *App) prepareUSBFolder(v usbVolume, p M) (*usbWork, error) {
 	peer := gm(p, "peer")
 	src, realm, vol, base, stamp := gs(peer, "source"), gs(peer, "realm"), gs(peer, "volume"), gs(peer, "path"), gs(peer, "stamp")
 	if !usbPathOK(base) || !serviceScopeRE.MatchString(realm) || !lanPeerID.MatchString(src) || !usbIdentity.MatchString(vol) || !usbIdentity.MatchString(stamp) {
 		return nil, E("usb_invalid")
 	}
 	dest := path.Join(gs(p, "path"), gs(p, "name"))
-	return a.enqueueUSB(session, "folder", func(ctx context.Context, j *usbFetchJob) error {
+	return &usbWork{"folder", func(ctx context.Context, j *usbFetchJob) error {
 		s := a.svc
 		if s.usbRealm() != realm {
 			return errUSBSource
@@ -279,7 +279,7 @@ func (a *App) startUSBFolder(session *Session, v usbVolume, p M) (M, error) {
 		return a.usbNewTree(ctx, v, dest, func(w *usbTreeWriter) error {
 			return w.pullFolder(peer, s.fleetExtraView, s.usbPeerFetch, func() bool { return s.usbRealm() == realm })
 		})
-	})
+	}}, nil
 }
 
 func (w *usbTreeWriter) pullFolder(peer M, list func(context.Context, M) (any, error), fetch func(M) usbFetchOpen, verify func() bool) error {

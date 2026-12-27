@@ -305,7 +305,7 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 		if _, e = s.wake().apply(M{"target": q.Wake}); e != nil {
 			return jsonReply(409, M{})
 		}
-		s.event("fleet_wake", M{"source": q.Source})
+		s.event("fleet_wake", M{"source": q.Source, "realm": monitorRealm(after)})
 		response.Status = "sent"
 	}
 	rp := jsonReply(200, response)

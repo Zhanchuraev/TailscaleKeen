@@ -106,6 +106,12 @@ func (s *Service) listReply(ctx context.Context, realm string, remote net.Addr, 
 		return none, peerfeed.Err
 	}
 	if q.Domain != "" {
+		for _, entry := range lists {
+			if entry.Key == q.Key {
+				s.tools.observe(realm, caller, q.Domain, "Tailscale", entry.Name, len(reply.IPv4) > 0)
+				break
+			}
+		}
 		root := slices.ContainsFunc(lists, func(l peerfeed.List) bool { return l.Key == q.Key && slices.Contains(l.Domains, q.Domain) })
 		learned := !root && s.sharing.discovered.Learn(scope, q.Key, q.Domain)
 		// Register only configured names and in-budget subdomains. A response
