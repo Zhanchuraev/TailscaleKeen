@@ -89,8 +89,9 @@ const systemDashboard = (() => {
   const blocks = cards();
   return intro(uiText('Системный монитор'), '', actions,
    `<button type="button" id="refresh" class="icon-button" aria-label="${refresh}" title="${refresh}">${icon('refresh')}</button>`) +
-   health() + authLink() + policyHook.notice() +
+   networkAdmin.accessNotice(true) + health() + authLink() + policyHook.notice() +
    `<div id="update-notices" aria-live="polite">${updateNoticeRows()}</div>${panelMonitor.summary()}
+    <nav class="dash-shortcuts" aria-label="${t('Быстрые действия','Quick actions')}">${['fleet','publish','diagnostics','backups'].map(id=>'<a href="#'+id+'">'+E(pages[id])+'</a>').join('')}</nav>
     <div class="dash-grid">${visible().map(id => blocks[id]()).join('')}</div>
     <dialog id="dashboard-layout" aria-labelledby="dashboard-layout-title"></dialog>`;
  }
@@ -276,6 +277,7 @@ const systemDashboard = (() => {
  }
  function bind() {
   const grid = $('.dash-grid');
+  networkAdmin.watchNotice();
   sizeCards(grid);
   $('#dashboard-edit').onclick = () => customize();
   for (const button of $$('.dash-grip', grid)) bindHandle(button);

@@ -7,7 +7,63 @@ const panelFavorites = (() => {
     const star = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 15 9l7 .8-5.2 4.9 1.4 7L12 18.1l-6.2 3.6 1.4-7L2 9.8 9 9Z"/></svg>';
     let key = '', items = new Set(), folded = false, toggle, group;
 
+    let hidden = new Set(), menuButton, menuDialog;
+    const navLinks = () => $$('#nav a[data-page]');
+    const menuKey = () => key + ':menu';
+    const available = id => Object.hasOwn(pages, id) && id !== 'overview';
+    function readMenu() {
+        let ids;
+        try { ids = JSON.parse(localStorage.getItem(menuKey())); } catch {}
+        hidden = new Set(Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && available(id)) : []);
+    }
+    function applyMenu() {
+        for (const link of navLinks()) {
+            link.classList.toggle('nav-hidden', hidden.has(link.dataset.page) && link.dataset.page !== page);
+        }
+        for (const section of $$('#nav .nav-group:not(#nav-favorites)')) {
+            section.classList.toggle('nav-hidden', !section.querySelector('a[data-page]:not(.nav-hidden)'));
+        }
+    }
+    function openMenu() {
+        if (!key || !session.authenticated || menuDialog?.open) return;
+        $('#appearance').close();
+        const dialog = menuDialog = document.createElement('dialog');
+        dialog.id = 'menu-layout';
+        dialog.setAttribute('aria-labelledby','menu-layout-title');
+        const options = navLinks().map(a => a.dataset.page).filter(available);
+        dialog.innerHTML = '<div class="dialog-head"><h2 id="menu-layout-title">'+E(menuButton.textContent)+'</h2></div>'+
+          '<p class="muted">'+text('Скрытые разделы остаются доступны через поиск. Текущий раздел виден до перехода на другую страницу.',
+             'Hidden pages remain searchable. The current page stays visible until you leave it.')+'</p>'+
+          '<div class="menu-choices">'+options.map(id => '<label class="check-row"><input type="checkbox" data-show-page="'+id+'" '+(hidden.has(id)?'':'checked')+'><span>'+E(pages[id])+'</span></label>').join('')+'</div>'+
+          '<div class="dialog-actions"><button type="button" class="primary" data-save>'+uiText('Сохранить')+'</button>'+
+          '<button type="button" data-cancel>'+uiText('Отмена')+'</button>'+
+          '<button type="button" class="quiet" data-reset>'+text('Показать все','Show all')+'</button></div>';
+        document.body.append(dialog);
+        const boxes = $$('[data-show-page]', dialog);
+        $('[data-cancel]',dialog).onclick = () => dialog.close();
+        $('[data-reset]',dialog).onclick = () => boxes.forEach(b => b.checked = true);
+        $('[data-save]',dialog).onclick = () => {
+            if (dialog !== menuDialog || !key || !session.authenticated) return;
+            hidden = new Set(boxes.filter(b => !b.checked).map(b => b.dataset.showPage));
+            try {
+                if (hidden.size) localStorage.setItem(menuKey(), JSON.stringify([...hidden]));
+                else localStorage.removeItem(menuKey());
+            } catch { toast(text('Меню изменено до перезагрузки страницы.','Menu changed until reload.'),true); }
+            applyMenu();
+            dialog.close();
+        };
+        dialog.onclose = () => {
+            dialog.remove();
+            if (dialog === menuDialog) { menuDialog = null; $('#theme').focus(); }
+        };
+        dialog.showModal();
+    }
     function reset() {
+        menuDialog?.remove();
+        menuButton?.remove();
+        menuDialog = menuButton = null;
+        hidden.clear();
+        $$('#nav .nav-hidden').forEach(el => el.classList.remove('nav-hidden'));
         group?.remove();
         toggle?.remove();
         group = toggle = null;
@@ -35,6 +91,7 @@ const panelFavorites = (() => {
     }
 
     function markCurrent() {
+        applyMenu();
         const selected = items.has(page);
         toggle.setAttribute('aria-pressed', String(selected));
         toggle.setAttribute('aria-label', text('Избранное', 'Favourites') + ' — ' + pages[page]);
@@ -85,6 +142,15 @@ const panelFavorites = (() => {
         if (key === account) return markCurrent();
         reset();
         key = account;
+        readMenu();
+        menuButton = document.createElement('button');
+        menuButton.id = 'menu-customize';
+        menuButton.className = 'text-link';
+        menuButton.type = 'button';
+        menuButton.setAttribute('aria-haspopup','dialog');
+        menuButton.textContent = text('Настроить меню','Customize menu');
+        menuButton.onclick = openMenu;
+        $('#appearance .drawer-links').append(menuButton);
         read();
         toggle = document.createElement('button');
         toggle.type = 'button';
@@ -104,6 +170,7 @@ const panelFavorites = (() => {
     }
 
     window.addEventListener('storage', event => {
+        if (key && (event.key === menuKey() || event.key === null)) { readMenu(); applyMenu(); }
         if (!key || (event.key !== key && event.key !== null)) return;
         const active = group?.contains(document.activeElement);
         read();

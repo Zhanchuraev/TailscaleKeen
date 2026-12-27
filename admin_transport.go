@@ -194,6 +194,10 @@ func (a *App) adminCall(r *http.Request, data M, session *Session) (any, error) 
 		return nil, E("Укажите адрес HTTPS без пути и параметров. Доступны порты 443 и 8443.")
 	}
 	q.Server = origin
+	if session.role == "owner" {
+		q.ownerName = session.user
+		q.ownerRevision = session.rev
+	}
 	q.policyCtx = adminPolicyContext{state: a.state, runtime: &a.policyEditor, session: session.csrf}
 	q.sessionValid = func() bool {
 		_, current := a.current(r)

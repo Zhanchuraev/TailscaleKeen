@@ -151,8 +151,14 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 		http.ServeContent(w, r, path.Base(file), st.ModTime(), f)
 		return
 	}
-	if op == "/api/usb-manager" && gs(p, "action") == "fetch" {
-		result, e := a.startUSBFetch(session, v, p)
+	if op == "/api/usb-manager" && (gs(p, "action") == "fetch" || gs(p, "action") == "archive" || gs(p, "action") == "extract") {
+		var result M
+		var e error
+		if gs(p, "action") == "fetch" {
+			result, e = a.startUSBFetch(session, v, p)
+		} else {
+			result, e = a.startUSBArchive(session, v, p)
+		}
 		if e != nil {
 			fail(e)
 			return
@@ -175,6 +181,21 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 		switch gs(p, "action") {
 		case "send":
 			err = a.sendUSB(ctx, v, p)
+		case "discard-partial":
+			_, err = a.usbCheckpointTrash(ctx, v, session.user, file, p)
+		case "trash-list", "trash", "restore", "purge":
+			short, stop := context.WithTimeout(ctx, 25*time.Second)
+			defer stop()
+			result, e := a.usbTrash(short, v, p)
+			if e == nil && gs(p, "action") == "trash-list" {
+				result["partials"], e = a.usbCheckpointTrash(short, v, session.user, file, nil)
+			}
+			if e != nil {
+				fail(e)
+				return
+			}
+			a.write(w, r, jsonReply(200, result))
+			return
 		case "mkdir", "move":
 			short, stop := context.WithTimeout(ctx, 25*time.Second)
 			defer stop()

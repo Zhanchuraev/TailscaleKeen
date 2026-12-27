@@ -20,6 +20,7 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1440]])test('connection t
  await page.locator('#insight-result h3').waitFor();
  assert.match(await page.innerText('#insight-result'),/HTTP 302/);
  assert.equal(await page.locator('#insight-result img').count(),0);
+ assert.equal(await page.locator('#insight-result [data-site-advice] li').count(),2);
  await page.click('#insight-refresh');
  await page.waitForSelector('#insight-log table');
  assert.equal(await page.locator('.thermal-bars rect').count(),3);

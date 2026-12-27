@@ -30,7 +30,21 @@ const networkAdmin=(()=>{
    (a===198&&(b===18||b===19||(b===51&&c===100)))||(a===203&&b===0&&c===113));
  }
  const view=()=>intro(title(),t('Устройства, маршруты и пользователи Headscale или Tailscale.','Manage devices, routes and users in Headscale or Tailscale.'))+
-  '<div id="admin-shell"></div>';
+  accessNotice(false)+'<div id="admin-shell"></div>';
+ function accessNotice(link){
+  if(session.role!=='owner')return '';
+  return `<div class="note warn" role="alert" id="admin-access-warning"${data.admin_access_warning?'':' hidden'}><strong>${t('Проверьте временный доступ Headscale.','Check temporary Headscale access.')}</strong> ${t('Закрытие не подтверждено. Проверьте права на сервере и при необходимости отзовите доступ вручную.','Closure is unconfirmed. Verify permissions on the server and revoke access manually if needed.')} ${link?`<a href="#admin">${E(title())}</a>`:t('Откройте «Обслуживание Headscale».','Open Headscale maintenance.')}</div>`;
+ }
+ // Use the ordinary authenticated dashboard poll. Do not query the controller
+ // or keep the administration session alive for these notices.
+ function watchNotice(){
+  const el=$('#admin-access-warning');
+  if(!el||session.role!=='owner')return;
+  const timer=setInterval(()=>{
+   if(!el.isConnected||!session.authenticated||session.role!=='owner'){el.hidden=true;clearInterval(timer);return}
+   el.hidden=!data?.admin_access_warning;
+  },5000);
+ }
  const formatDate=s=>s&&Date.parse(s)>0?new Date(s).toLocaleString(panelLocale,{dateStyle:'medium',timeStyle:'short'}):'—';
  const exitRoutes=['0.0.0.0/0','::/0'];
  const exitRoute=cidr=>exitRoutes.includes(cidr);
@@ -168,6 +182,7 @@ const networkAdmin=(()=>{
  function bind(){
   reset();
   const root=$('#admin-shell'),owner=session;
+  watchNotice();
   if(!allowedPanel()){
    root.innerHTML='<p class="note warn">'+E(uiText('Откройте панель по локальному IP-адресу роутера или по HTTPS.'))+'</p>';
    return;
@@ -401,7 +416,7 @@ const networkAdmin=(()=>{
    const hs=login.provider==='headscale';
    root.innerHTML=`<div class="section-heading admin-header">
     <div><h2>${hs?'Headscale':'Tailscale'}</h2><span class="muted" dir="ltr">${E(login.server)}</span></div>
-    <div class="actions">${actionButton('admin-refresh',uiText('Обновить'))}${actionButton('admin-disconnect',uiText('Отключить'))}${login.savedToken&&readSaved()?.savedToken===login.savedToken?actionButton('admin-forget',forgetLabel(),'text-link'):''}</div>
+    <div class="actions">${hs&&owner.role==='owner'&&!stale?actionButton('admin-care',careTitle):''}${actionButton('admin-refresh',uiText('Обновить'))}${actionButton('admin-disconnect',uiText('Отключить'))}${login.savedToken&&readSaved()?.savedToken===login.savedToken?actionButton('admin-forget',forgetLabel(),'text-link'):''}</div>
    </div>
    <p role="status" id="admin-status"></p>
    ${state.warning?`<p class="note warn">${E(panelMessage(state.warning))}</p>`:''}
@@ -421,6 +436,7 @@ const networkAdmin=(()=>{
    dialog.oncancel=e=>{if(flight)e.preventDefault()};
    dialog.onclose=function(){if(!this.open){clear(this);this.replaceChildren()}};
    const canLeave=()=>!policy||policy.draft===policy.policy||window.confirm(t('Сбросить черновик правил доступа?','Discard your access rule draft?'));
+   if($('#admin-care'))$('#admin-care').onclick=showCare;
    $('#admin-disconnect').onclick=()=>{if(canLeave()){pauseSaved();signIn()}};
    if($('#admin-forget'))$('#admin-forget').onclick=()=>{if(canLeave())removeSaved()};
    $('#admin-refresh').onclick=()=>{if(!flight&&canLeave()){policy=null;void refreshList()}};
@@ -1008,6 +1024,16 @@ const networkAdmin=(()=>{
      try{
       const current=roomPlan(p.draft,p.doc);
       roomBox.innerHTML=`<details><summary>${roomTitle}</summary>${roomSummary(current,true)}<p class="note warn">${roomWarning}</p></details>`;
+      const roster=new Map(state.devices.map(d=>[d.id,[...d.ips].sort().join(',')]));
+      const changed=current.peers.filter(d=>roster.get(d.id)!==d.ips.join(','));
+      for(const d of current.peers)roster.delete(d.id);
+      if(changed.length||roster.size){
+       const ids=[...changed.map(d=>d.id),...roster.keys()];
+       roomBox.insertAdjacentHTML('afterbegin',`<p class="note warn" id="room-drift">${t('Изменились адреса или состав групп. Проверьте распределение перед сохранением.','Addresses or group membership changed. Review device assignments before saving.')} ID ${ids.map(E).join(', ')}</p>`);
+      }else if(owner.role==='owner'&&p.mode==='database'&&p.draft===p.policy){
+       roomBox.insertAdjacentHTML('beforeend',actionButton('room-window',t('Временный доступ','Temporary access')));
+       $('#room-window').onclick=()=>scheduleRoom(current,p.revision);
+      }
       roomBox.hidden=false;
      }catch{
       warn.hidden=false;warn.textContent=roomInvalid().message;
@@ -1266,6 +1292,144 @@ const networkAdmin=(()=>{
   function userNameHint(){
    return t('От 2 до 254 знаков. Начните с буквы или цифры. Допустимы также точка, дефис, подчёркивание и один знак @.','Use 2–254 characters. Start with a letter or digit. Periods, hyphens, underscores and a single @ are also allowed.');
   }
+  // No network access on page load. Inspection and arming are separate,
+  // and a task always displays its own controller, target and end time.
+  const careTitle=t('Обслуживание Headscale','Headscale maintenance');
+  const careTime=v=>new Date(v).toLocaleString(panelLanguage==='en'?'en-GB':'ru-RU');
+  async function careRequest(action,fields,done){
+   const curr=dialog;
+   lockEditor();
+   try{
+    const result=await send(action,fields);
+    if(connected()&&dialog===curr&&curr.open)done(result);
+   }catch(e){
+    if(!connected()||dialog!==curr||!curr.open)return;
+    openEditor(careTitle,actionButton('care-refresh',uiText('Обновить')));
+    $('#admin-editor-error').textContent=e.message;
+    $('#care-refresh').onclick=showCare;
+   }
+  }
+  function showCare(){
+   openEditor(careTitle,'');
+   void careRequest('careView',{},careStatus);
+  }
+  function careSummary(job){
+   const windowed=job.kind==='window';
+   return `<p class="muted small">${E(login.server)}</p><h3>${E(job.name)}${windowed?'':' · ID '+E(job.id)}</h3>
+    ${windowed?`<p>${E(careTime(job.start))} — ${E(careTime(job.end))}</p>`:
+     `<details open><summary>${t('Публичные адреса','Public addresses')} · ${job.removed.length}</summary><div class="care-routes" dir="ltr">${job.removed.map(E).join('<br>')}</div></details>`}`;
+  }
+  function careStatus(job){
+   if(!job.kind){
+    const choices=state.devices.filter(d=>d.online&&d.authorized&&!d.expired&&!d.routesUnavailable&&
+     d.approved?.some(s=>s.endsWith('/32')&&!d.advertised?.includes(s)));
+    openEditor(careTitle,`<div class="admin-care"><h3>${t('Очистка одобрений','Approval cleanup')}</h3>
+     <p>${t('Разовая проверка выбранного узла каждый час в течение 7 дней. Если за это время он не объявит указанные публичные IPv4 /32, панель снимет их одобрение и сохранит копию.','One batch, checked hourly for 7 days. The panel backs up and removes approvals for the listed public IPv4 /32s if the selected device never advertises them during checks.')}</p>
+     <p class="muted small">${t('Подсети, Exit Node, адреса с автоодобрением и пересечения с другими узлами исключены. При изменениях или пропуске проверок задание отменяется.','Subnets, exit routes, automatic approvals and overlaps with other nodes are excluded. Changes or missed checks cancel this task.')}</p>
+     ${choices.length?`<label>${t('Устройство','Device')}<select id="care-id">${choices.map(d=>`<option value="${E(d.id)}">${E(deviceName(d))} · ID ${E(d.id)}</option>`).join('')}</select></label>
+       ${actionButton('care-preview',t('Проверить адреса','Check addresses'),'primary')}`:`<p class="muted">${t('Нет подключённых устройств с лишними одобрениями /32.','No online devices with unused /32 approvals.')}</p>`}
+     <h3>${t('Временный доступ','Temporary access')}</h3>
+     <p>${t('Откройте «Правила доступа». В сохранённых изолированных группах выберите направление и время доступа.','Open Access rules to schedule a one-way connection between saved, isolated groups.')}</p></div>`);
+    if($('#care-preview'))$('#care-preview').onclick=()=>{
+     const args={id:$('#care-id').value};
+     void careRequest('carePreview',args,j=>reviewCare(j,args));
+    };
+    return;
+   }
+   const windowed=job.kind==='window',restore=!windowed&&['done','review'].includes(job.phase);
+   const closing=windowed&&!['waiting','closed','cancelled'].includes(job.phase);
+   const phase={
+    waiting:t('Запланировано','Scheduled'),open:t('Доступ открыт','Access open'),closed:t('Доступ закрыт','Access closed'),
+    done:t('Одобрения сняты','Approvals removed'),review:t('Проверьте результат вручную','Check the result manually'),
+    closing:t('Проверьте доступ. Панель повторит попытку закрытия.','Check access. The panel will retry closing.'),
+    cancelled:t('Задание отменено из-за изменения условий или пропуска проверки.','Cancelled after a change or missed check.')
+   };
+   const endLabel=restore?t('Удалить копию','Delete backup'):closing?t('Закрыть доступ','Close access'):
+    job.phase==='waiting'?t('Отменить задание','Cancel task'):t('Убрать запись','Clear record');
+   openEditor(careTitle,`<div class="admin-care">${careSummary(job)}<p role="status"><strong>${E(phase[job.phase]||'—')}</strong></p>
+    ${!windowed?`<p>${t('Срок проверки','Check deadline')} · ${E(careTime(job.end))}</p>`:''}
+    <p class="muted small">${t('Последняя проверка','Last checked')} · ${E(careTime(job.last))}</p>
+    ${restore?`<p>${t('Для восстановления узел должен снова объявить удалённые адреса. При других изменениях восстановление заблокировано.','The same device must re-advertise all removed addresses. Other changes block recovery.')}</p>`:''}
+    ${closing?`<p class="note warn">${t('При ошибке или изменении правил проверьте доступ в Headscale и закройте его вручную.','If the policy changed or an error occurred, verify and close access manually in Headscale.')}</p>`:''}
+    <div class="dialog-actions">${restore?actionButton('care-restore',t('Вернуть одобрения','Restore approvals'),'primary'):''}
+     ${actionButton('care-stop',endLabel,'danger')}${windowed&&job.phase==='review'?actionButton('care-discard',t('Проверено вручную','Reviewed manually')):''}${actionButton('care-refresh',uiText('Обновить'))}</div></div>`);
+   $('#care-refresh').onclick=showCare;
+   const act=(action,label)=>{
+    if(!window.confirm(label+' · '+job.name+'?'))return;
+    void careRequest(action,{expect:job.expect},()=>{
+     dialog.close();policy=null;void refreshList();
+    });
+   };
+   $('#care-stop').onclick=()=>act('careStop',endLabel);
+   if($('#care-discard'))$('#care-discard').onclick=()=>act('careDiscard',t('Права уже проверены и отозваны вручную. Удалить запись задания','Access was reviewed and revoked manually. Delete task record'));
+   if(restore)$('#care-restore').onclick=()=>act('careRestore',t('Вернуть одобрения','Restore approvals'));
+  }
+  function reviewCare(job,args){
+   const windowed=job.kind==='window';
+   openEditor(t('Проверьте задание','Review task'),`<div class="admin-care">${careSummary(job)}
+    <p class="note warn">${windowed?t('Устройства первой группы получат доступ ко всем портам второй. Закрытие выполняет этот роутер с точностью до минуты. Если роутер или сервер недоступен, изменились правила, адреса, пароль или токен, доступ может остаться открытым. Проверьте и закройте его вручную.','The first group gains access to all ports in the second. This router closes access with one-minute precision. Outages, policy, address, password or token changes can leave access open. Verify and revoke manually.'):
+      t('Через 7 дней панель автоматически снимет только перечисленные одобрения, если они всё ещё не используются. Для возврата понадобится повторное объявление адресов.','After 7 days the panel automatically removes only these approvals if still unused. To restore, the device must advertise these addresses again.')}</p>
+    <label class="check-row"><input type="checkbox" id="care-confirm"><span>${t('Разрешаю задание и хранение зашифрованного API-токена на этом роутере до завершения задания. Выход из браузера его не отменяет.','Allow this task and encrypted API token storage on this router until completion. Signing out will not cancel it.')}</span></label>
+    <div class="dialog-actions">${actionButton('care-arm',t('Запланировать','Schedule'),'primary')}${actionButton('care-cancel',uiText('Отмена'))}</div></div>`);
+   const arm=$('#care-arm');arm.disabled=true;
+   $('#care-confirm').onchange=e=>arm.disabled=!e.target.checked;
+   $('#care-cancel').onclick=()=>dialog.close();
+   arm.onclick=()=>void careRequest(windowed?'roomSchedule':'careEnable',{...args,expect:job.expect},careStatus);
+  }
+  function scheduleRoom(plan,revision){
+   const options=plan.groups.map((g,i)=>`<option value="${i}">${E(g)}</option>`).join('');
+   const start=new Date(Date.now()+10*60000);
+   const local=new Date(start.getTime()-start.getTimezoneOffset()*60000).toISOString().slice(0,16);
+   openEditor(t('Временный доступ между группами','Temporary group access'),`<div class="admin-care">
+    <label>${t('Откуда','From')}<select id="window-from">${options}</select></label>
+    <label>${t('Куда','To')}<select id="window-to"></select></label>
+    <label>${t('Начало по местному времени','Start in local time')}<input id="window-at" type="datetime-local" value="${local}"></label>
+    <label>${t('Длительность, мин','Duration in minutes')}<input id="window-duration" type="number" min="5" max="1440" value="60"></label>
+    <p class="muted small">${t('Начало через 1 минуту — 30 дней. Длительность от 5 минут до 24 часов.','Start 1 minute to 30 days from now. Duration from 5 minutes to 24 hours.')}</p>
+    ${actionButton('window-preview',t('Проверить доступ','Check access'),'primary')}</div>`);
+   const src=$('#window-from'),dst=$('#window-to'),button=$('#window-preview');
+   src.onchange=()=>{
+    const from=Number(src.value);
+    dst.replaceChildren(...plan.groups.flatMap((name,i)=>i===from||plan.allow[from].includes(i)?[]:[new Option(name,String(i))]));
+    button.disabled=dst.disabled=!dst.options.length;
+    dst.dispatchEvent(new Event('change',{bubbles:true}));
+   };
+   src.onchange();
+   button.onclick=()=>{
+    const at=$('#window-at'),duration=$('#window-duration');
+    at.required=duration.required=true;
+    if(!at.reportValidity()||!duration.reportValidity()||!dst.value)return;
+    const args={fromRoom:Number(src.value),toRoom:Number(dst.value),minutes:Number(duration.value),startAt:Math.floor(new Date(at.value).getTime()/1000),revision};
+    void careRequest('roomPreview',args,j=>reviewCare(j,args));
+   };
+  }
+  function inviteUser(user){
+   const heading=t('Одноразовое приглашение','One-use invitation');
+   openEditor(heading,`<div class="admin-care"><h3>${E(user.name)}</h3>
+    <p>${t('Ключ позволит одному устройству войти от имени пользователя. Срок относится к регистрации, доступ зарегистрированного устройства продолжится. Настройки подтверждения устройств определяет Headscale.','One device may join as this user. Expiry applies to enrollment only. Joined devices stay enrolled. Headscale controls device approval.')}</p>
+    <label>${t('Срок ключа, мин','Key lifetime in minutes')}<select id="invite-lifetime"><option>5</option><option selected>15</option><option>60</option></select></label>
+    ${actionButton('invite-create',t('Создать ключ','Create key'),'primary')}</div>`);
+   $('#invite-create').onclick=()=>void careRequest('invite',{userId:user.id,previousName:user.name,minutes:Number($('#invite-lifetime').value)},key=>{
+    openEditor(heading,`<div class="admin-care">
+     <p>${E(user.name)} · ${t('Действует до','Valid until')} ${E(careTime(key.expiry))}</p>
+     <p>${t('Ключ показан один раз. Передайте его только получателю. После регистрации отзыв ключа не отключит устройство.','Shown once. Share only with the recipient. Revoking the key after enrollment will not disconnect the device.')}</p>
+     <label>${t('Ключ регистрации','Enrollment key')}<input id="invite-key" readonly autocomplete="off" spellcheck="false" dir="ltr"></label>
+     <div class="dialog-actions">${actionButton('invite-copy',t('Скопировать','Copy'),'primary')}${actionButton('invite-revoke',t('Отозвать ключ','Revoke key'),'danger')}</div></div>`);
+    const input=$('#invite-key'),copy=$('#invite-copy'),id=key.id,expect=key.expect;
+    input.value=key.key;key.key='';
+    copy.onclick=async()=>{
+     input.select();
+     try{
+      if(window.isSecureContext&&navigator.clipboard?.writeText)await navigator.clipboard.writeText(input.value);
+      else if(!document.execCommand('copy'))throw Error();
+      copy.textContent=t('Скопировано','Copied');
+     }catch{input.select();copy.textContent=t('Скопируйте вручную','Copy manually')}
+    };
+    $('#invite-revoke').onclick=()=>void careRequest('inviteRevoke',{id,userId:user.id,expect},()=>{
+     openEditor(heading,`<p>${t('Ключ отозван.','Key revoked.')}</p>`);
+    });
+   });
+  }
   function userDetails(user,warning=''){
    const hs=login.provider==='headscale',local=hs&&user.provider==='local';
    const linked=state.devices.filter(n=>n.userId?n.userId===user.id:
@@ -1284,9 +1448,11 @@ const networkAdmin=(()=>{
     `<h3>${devicesLabel} <span class="pill">${E(count)}</span></h3>${list}
      ${info?`<p class="muted small">${info}</p>`:''}
      ${local?`<div class="dialog-actions">${actionButton('admin-user-edit',t('Изменить профиль','Edit profile'),'primary')}
+       ${owner.role==='owner'?actionButton('admin-invite',t('Пригласить устройство','Invite device')):''}
        ${actionButton('admin-user-delete',t('Удалить пользователя','Delete user'),'danger')}</div>`:''}`);
    for(const button of $$('[data-owner-node]',dialog))button.onclick=()=>details(linked[Number(button.dataset.ownerNode)]);
    if(local){
+    if($('#admin-invite'))$('#admin-invite').onclick=()=>inviteUser(user);
     $('#admin-user-edit').onclick=()=>userEdit(user);
     $('#admin-user-delete').disabled=!!info;
     $('#admin-user-delete').onclick=()=>void reviewUserDelete(user);
@@ -1569,5 +1735,5 @@ const networkAdmin=(()=>{
   if(stored?.auto&&stored.control===activeControl())resume(stored);
   else signIn();
  }
- return {view,bind,reset};
+ return {view,bind,reset,accessNotice,watchNotice};
 })();

@@ -1,0 +1,332 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// All paths stay inside the fake transport, including background jobs.
+type careTest struct {
+	t           *testing.T
+	q           adminRequest
+	a           *adminAPI
+	now         time.Time
+	policy, rev string
+	nodes       []M
+	writes      int
+}
+
+func newCareTest(t *testing.T) *careTest {
+	f := roomFixture(t)
+	c := &careTest{t: t, now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), policy: policyAPIOld, rev: f.revision, q: f.q, nodes: f.roomNodes}
+	c.q.Policy = ""
+	c.q.ID = "42"
+	c.q.ownerName = "fixture"
+	c.q.ownerRevision = "owner-rev"
+	c.a = &adminAPI{client: &http.Client{Transport: adminTestRoundTrip(c.round)}, base: c.q.Server + "/api/headscale/v0", ctx: t.Context(), remaining: adminMaxBytes, token: c.q.Token}
+	for _, n := range c.nodes {
+		n["advertisedRoutes"] = []string{}
+		n["enabledRoutes"] = []string{}
+		n["revision"] = "revision"
+		n["name"] = "device"
+		n["created"] = "2026-01-01T00:00:00Z"
+		n["approved"] = true
+		n["connectedToControl"] = true
+	}
+	c.nodes[0]["enabledRoutes"] = []string{"9.9.9.0/24"}
+	c.nodes[1]["advertisedRoutes"] = []string{"8.8.4.4/32"}
+	c.nodes[2]["enabledRoutes"] = []string{"8.8.8.8/32", "9.9.9.9/32", "8.8.4.4/32", "192.168.3.8/32", "100.64.1.1/32", "10.0.0.0/8", "0.0.0.0/0", "::/0", "2606:4700:4700::1111/128"}
+	return c
+}
+func (c *careTest) round(r *http.Request) (*http.Response, error) {
+	t := c.t
+	header := http.Header{}
+	reply := func(v M) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(bytes.NewReader(jsonBytes(v)))}, nil
+	}
+	check := func(rev string) {
+		if r.Header.Get("If-Match") != "\""+rev+"\"" {
+			t.Fatal("unguarded write")
+		}
+	}
+	if r.Header.Get("Authorization") != "Bearer "+c.q.Token {
+		t.Fatal("unexpected auth")
+	}
+	switch r.Method + " " + r.URL.Path {
+	case "GET " + policyAPIPath:
+		header.Set("ETag", "\""+c.rev+"\"")
+		return reply(M{"mode": "database", "policy": c.policy})
+	case "PUT " + policyAPIPath:
+		check(c.rev)
+		var data struct{ Policy string }
+		if json.NewDecoder(r.Body).Decode(&data) != nil {
+			t.Fatal("missing policy")
+		}
+		if r.URL.Query().Get("dryRun") != "true" {
+			c.policy = data.Policy
+			c.writes++
+			if c.rev == policyAPIRev {
+				c.rev = policyAPINext
+			} else {
+				c.rev = policyAPIRev
+			}
+			header.Set("ETag", "\""+c.rev+"\"")
+		}
+		return reply(M{"mode": "database", "policy": data.Policy})
+	case "GET /api/headscale/v0/nodes":
+		return reply(M{"nodes": c.nodes})
+	case "GET /api/headscale/v0/nodes/42":
+		return reply(c.nodes[2])
+	case "PUT /api/headscale/v0/nodes/42/routes":
+		check("revision")
+		var in struct{ Routes []string }
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Routes == nil {
+			t.Fatal("missing route replacement")
+		}
+		saved := c.read()
+		if saved.Token != "" || saved.Phase != "review" && saved.Phase != "done" || len(saved.Before) == 0 {
+			t.Fatal("no recovery copy before PUT")
+		}
+		c.nodes[2]["enabledRoutes"] = in.Routes
+		c.writes++
+		return reply(M{})
+	case "GET /api/headscale/v0/users/7":
+		return reply(M{"id": "7", "name": "alice", "provider": "local"})
+	case "POST /api/headscale/v0/auth-keys":
+		var in M
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in["userId"] != "7" || in["reusable"] != false || in["preapproved"] != false || in["ephemeral"] != false || in["expiry"] == nil || in["tags"] != nil {
+			t.Fatal("unsafe invitation")
+		}
+		c.writes++
+		in["owner"] = M{"user": M{"id": "7"}}
+		in["key"] = "hskey-auth-demo"
+		in["id"] = "99"
+		return reply(in)
+	case "DELETE /api/headscale/v0/auth-keys/99":
+		c.writes++
+		return reply(M{})
+	}
+	t.Fatal("unexpected method or path", r.Method, r.URL.Path)
+	return nil, nil
+}
+func (c *careTest) read() adminCare {
+	job, e := readAdminPrivate[adminCare](careStore(c.q.policyCtx.state))
+	if e != nil {
+		c.t.Fatal(e)
+	}
+	return job
+}
+func (c *careTest) call(action string) M {
+	c.t.Helper()
+	c.q.Action = action
+	result, e := c.a.care(c.q, c.now)
+	if e != nil {
+		c.t.Fatal(action, e)
+	}
+	m := result.(M)
+	if strings.Contains(string(jsonBytes(m)), c.q.Token) {
+		c.t.Fatal("token leak")
+	}
+	c.q.Expect = gs(m, "expect")
+	return m
+}
+func (c *careTest) tick(now time.Time) {
+	c.a.remaining = adminMaxBytes
+	c.a.advanceCare(c.q.policyCtx, careStore(c.q.policyCtx.state), c.read(), now)
+}
+func TestCareApprovalLifecycle(t *testing.T) {
+	c := newCareTest(t)
+	preview := c.call("carePreview")
+	if !slices.Equal(preview["removed"].([]string), []string{"8.8.8.8/32"}) || c.writes != 0 || c.read().Kind != "" {
+		t.Fatal("scope or preview")
+	}
+	c.call("careEnable")
+	raw, e := os.ReadFile(careStore(c.q.policyCtx.state).path())
+	if e != nil || bytes.Contains(raw, []byte(c.q.Token)) || bytes.Contains(raw, []byte("8.8.8.8")) {
+		t.Fatal("plaintext job")
+	}
+	for hour := 1; hour <= 168; hour++ {
+		if c.writes != 0 {
+			t.Fatal("premature cleanup")
+		}
+		c.tick(c.now.Add(time.Duration(hour) * time.Hour))
+	}
+	if c.writes != 1 || c.read().Phase != "done" || len(c.nodes[2]["enabledRoutes"].([]string)) != 8 {
+		t.Fatal("did not preserve other routes")
+	}
+	c.call("careView")
+	c.q.Action = "careRestore"
+	if _, e := c.a.care(c.q, c.now); e == nil || c.writes != 1 {
+		t.Fatal("restored a withdrawn route")
+	}
+	c.nodes[2]["advertisedRoutes"] = []string{"8.8.8.8/32"}
+	c.call("careRestore")
+	if c.writes != 2 || c.read().Kind != "" || len(c.nodes[2]["enabledRoutes"].([]string)) != 9 {
+		t.Fatal("restore failed")
+	}
+}
+func TestCareRejectsStalePreviewAndFinalNodeChange(t *testing.T) {
+	c := newCareTest(t)
+	c.call("carePreview")
+	c.q.Action = "careEnable"
+	c.nodes[2]["name"] = "renamed"
+	if _, e := c.a.care(c.q, c.now); e != errAdminConflict || c.read().Kind != "" {
+		t.Fatal("enabled a changed plan", e)
+	}
+	job, d, e := c.a.careSnapshot("42")
+	if e != nil {
+		t.Fatal(e)
+	}
+	c.nodes[2]["connectedToControl"] = false
+	e = c.a.update(adminRequest{Action: "revokeUnused", ID: d.ID, Revision: d.Revision, PreviousName: d.Name, Previous: job.Before, Approved: job.After, careIdentity: job.Identity})
+	if e != errAdminConflict || c.writes != 0 {
+		t.Fatal("session changed immediately before write", e)
+	}
+}
+func TestCareSafety(t *testing.T) {
+	for _, change := range []string{"offline", "gap", "identity", "approval", "new-offer", "policy", "standby", "automatic"} {
+		t.Run(change, func(t *testing.T) {
+			c := newCareTest(t)
+			c.call("carePreview")
+			c.call("careEnable")
+			at := c.now.Add(time.Hour)
+			switch change {
+			case "gap":
+				at = at.Add(time.Hour * 4)
+			case "offline":
+				c.nodes[2]["connectedToControl"] = false
+			case "identity":
+				c.nodes[2]["addresses"] = []string{"100.64.1.66"}
+			case "approval":
+				c.nodes[2]["enabledRoutes"] = []string{"8.8.8.8/32"}
+			case "new-offer":
+				c.nodes[2]["advertisedRoutes"] = []string{"8.8.8.0/24"}
+			case "policy":
+				c.rev = policyAPINext
+			case "standby":
+				c.nodes[0]["enabledRoutes"] = []string{"8.8.8.0/24"}
+			case "automatic":
+				c.policy = `{/*ignored*/"autoApprovers":{"routes":{"8.8.8.0/24":["alice@"],},},}`
+			}
+			c.tick(at)
+			if c.writes != 0 || c.read().Phase != "cancelled" || c.read().Token != "" {
+				t.Fatal("unexpected maintenance action")
+			}
+		})
+	}
+	for _, s := range []string{`{"autoApprovers":{"routes":{"x":[]}}}`, `{"autoApprovers":{},"autoApprovers":{}}`, `{/*`, `null`} {
+		if _, e := careProtected(s); e == nil {
+			t.Fatal("ambiguous policy")
+		}
+	}
+}
+func TestCareOwnerAndInvite(t *testing.T) {
+	c := newCareTest(t)
+	q := c.q
+	q.ownerName = ""
+	q.Action = "invite"
+	q.Minutes = 5
+	q.PreviousName = "alice"
+	q.UserID = "7"
+	if _, e := adminProvider(t.Context(), c.a.client, q); e == nil {
+		t.Fatal("non-owner")
+	}
+	q.ownerName = "fixture"
+	result, e := adminProvider(t.Context(), c.a.client, q)
+	if e != nil || gs(result.(M), "key") != "hskey-auth-demo" {
+		t.Fatal("missing invitation", e)
+	}
+	q.Action = "inviteRevoke"
+	q.Expect = gs(result.(M), "expect")
+	if _, e = adminProvider(t.Context(), c.a.client, q); e == nil {
+		t.Fatal("mismatched id")
+	}
+	q.ID = "99"
+	if _, e = adminProvider(t.Context(), c.a.client, q); e != nil || c.writes != 2 {
+		t.Fatal("revocation", e)
+	}
+}
+func TestCareWindow(t *testing.T) {
+	for _, test := range []string{"roundtrip", "conflict", "missed", "drift"} {
+		t.Run(test, func(t *testing.T) {
+			c := newCareTest(t)
+			c.policy = roomDraft
+			c.q.FromRoom = 1
+			c.q.ToRoom = 0
+			c.q.Minutes = 15
+			start := c.now.Add(time.Hour)
+			c.q.StartAt = start.Unix()
+			if _, _, e := addRoomWindow(roomDraft, 0, 1); e == nil {
+				t.Fatal("existing access")
+			}
+			c.call("roomPreview")
+			c.call("roomSchedule")
+			if c.writes != 0 {
+				t.Fatal("early grant")
+			}
+			if test == "missed" {
+				c.tick(start.Add(8 * time.Minute))
+				if c.writes != 0 || c.read().Phase != "cancelled" {
+					t.Fatal("late start")
+				}
+				return
+			}
+			if test == "drift" {
+				c.nodes[0]["addresses"] = []string{"100.64.1.66"}
+				c.tick(start)
+				if c.writes != 0 {
+					t.Fatal("address drift")
+				}
+				return
+			}
+			c.tick(start)
+			p, e := readAdminRooms(c.policy)
+			if e != nil || p == nil || !slices.Equal(p.Allow[1], []int{0}) || c.writes != 1 || c.read().Phase != "open" {
+				t.Fatal("window not activated", e)
+			}
+			if test == "conflict" {
+				c.policy = policyAPINew
+			}
+			c.tick(start.Add(15 * time.Minute))
+			if test == "conflict" {
+				if c.writes != 1 || c.read().Phase != "review" || c.policy != policyAPINew {
+					t.Fatal("overwrote intervening change")
+				}
+				return
+			}
+			if c.policy != roomDraft || c.writes != 2 || c.read().Phase != "closed" || c.read().Token != "" {
+				t.Fatal("did not close")
+			}
+		})
+	}
+}
+
+func TestCarePersistentOwnerNotice(t *testing.T) {
+	c := newCareTest(t)
+	var s adminCareAlert
+	b := careStore(c.q.policyCtx.state)
+	job := adminCare{Kind: "window", Phase: "open", End: c.now.Add(time.Second)}
+	if e := saveAdminPrivate(b, job); e != nil {
+		t.Fatal(e)
+	}
+	if s.due(b.state, "owner", c.now) || !s.due(b.state, "owner", job.End) || s.due(b.state, "admin", job.End) || s.due(b.state, "viewer", job.End) {
+		t.Fatal("wrong deadline or role")
+	}
+	for _, phase := range []string{"closing", "review", "closed", "cancelled", "waiting"} {
+		job.Phase = phase
+		if e := saveAdminPrivate(b, job); e != nil {
+			t.Fatal(e)
+		}
+		c.now = c.now.Add(time.Minute)
+		if s.due(b.state, "owner", c.now) != (phase == "review" || phase == "closing") {
+			t.Fatal("wrong alert", phase)
+		}
+	}
+}

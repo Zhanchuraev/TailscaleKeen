@@ -692,6 +692,9 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.readOperation("profiles", nil)
 	case path == "/api/dashboard":
 		data, err = svc.dashboardView(r.Header.Get("X-Panel-Jobs") == "summary" || current.role == "viewer")
+		if err == nil && a.policyEditor.alert.due(a.state, current.role, time.Now()) {
+			data.(M)["admin_access_warning"] = true
+		}
 		if err == nil && current.role == "viewer" {
 			data = viewerDashboard(data.(M))
 		}

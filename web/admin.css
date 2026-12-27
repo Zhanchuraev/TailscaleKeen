@@ -111,3 +111,12 @@
 
 #admin-prune select {width:min(310px,100%);min-width:0;margin:0}
 .prune-list {max-height:38vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+
+#admin-editor .admin-care{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+#admin-editor .admin-care :is(.outlined-field,h3,p,.dialog-actions){margin:0}
+#admin-editor .admin-care button,#admin-care,#room-window{max-width:100%;height:auto;min-height:36px;white-space:normal;overflow-wrap:anywhere;justify-self:start}
+#admin-editor .care-routes{max-height:min(28vh,240px);overflow:auto;font-variant-numeric:tabular-nums;padding:8px 12px;border-left:2px solid var(--blue);margin-top:8px}
+#admin-editor .admin-care label{min-width:0}
+#admin-editor .admin-care .check-row{align-items:flex-start}
+#room-window{margin-top:10px}
+#admin-access-warning[hidden]{display:none}

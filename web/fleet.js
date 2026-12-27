@@ -18,7 +18,7 @@ const fleetPanel=(()=>{
  function render(){
   return intro(title,'',
    `<button type="button" data-fleet-refresh>${icon('refresh')} ${refreshText}</button>`)+
-   `<div id="fleet-content">${tabs([['routers',t('Роутеры','Routers')],...(typeof panelPerformance!=='undefined'?[['performance',t('Производительность','Performance')]]:[]),['journal',t('Журнал','Journal')],['batch',t('Групповая настройка','Group settings')],['updates',t('Обновления','Updates')],['access',t('Доступ к роутеру','Router access')]],'tab','routers')}
+   `<div id="fleet-content">${tabs([['routers',t('Роутеры','Routers')],...(typeof panelPerformance!=='undefined'?[['performance',t('Производительность','Performance')]]:[]),['review',t('Сверка сети','Network checks')],['journal',t('Журнал','Journal')],['batch',t('Групповая настройка','Group settings')],['updates',t('Обновления','Updates')],['access',t('Доступ к роутеру','Router access')]],'tab','routers')}
     <div data-fleet-status role="status"></div><div data-fleet-body></div></div>`;
  }
  const statusText=r=>({
@@ -134,7 +134,7 @@ const fleetPanel=(()=>{
   const rows=peers.map((r,i)=>{
    const current=grants.get(r.id)||'none';
    const extra=s.access.find(g=>g.id===r.id)?.extras||{};
-   const choices=[['files',t('USB и Taildrop','USB and Taildrop')],['publish',t('Публичные ссылки','Public links')],['services',t('Порты и сервисы','Ports and services')]];
+   const choices=[['files',t('USB и Taildrop','USB and Taildrop')],['publish',t('Публичные ссылки','Public links')],['services',t('Порты и сервисы','Ports and services')],['probe',t('Проверка сайтов (для управления)','Website checks (admin only)')]];
    const more=`<div class="fleet-extra-grants" ${current==='none'?'hidden':''}>${choices.map(([key,text])=>
     `<label class="check-row"><input type="checkbox" data-extra-grant="${key}" ${extra[key]?'checked':''} ${(!s.ready||r.missing)&&!extra[key]?'data-no-grant':''}><span>${text}</span></label>`).join('')}</div>`;
    const canGrant=s.ready&&!r.missing;
@@ -150,7 +150,7 @@ const fleetPanel=(()=>{
     <input type="search" class="search" data-fleet-query placeholder="${t('Имя или IP','Name or IP')}" aria-label="${t('Поиск устройств','Find devices')}"></div>
     ${table([t('Устройство','Device'),t('Состояние','Status'),t('Права','Permissions')],rows,'grants')}
     <p data-fleet-empty hidden>${t('Ничего не найдено','No matches')}</p>
-    <p class="note warn" data-extra-warning hidden>${t('Права получает весь выбранный узел. USB разрешает читать, копировать и менять файлы, отправлять их через Taildrop. Публичные ссылки открывают скачивание из интернета. Управление портами позволяет менять Serve и Services.','Permissions apply to the entire selected node. USB allows reading, copying and changing files and sending via Taildrop. Public links allow internet downloads. Port access allows changing Serve and Services.')}</p>
+    <p class="note warn" data-extra-warning hidden>${t('Права получает весь выбранный узел. USB разрешает читать, копировать и менять файлы, отправлять их через Taildrop. Публичные ссылки открывают скачивание из интернета. Управление портами позволяет менять Serve и Services. Проверка сайтов отправляет запросы HTTPS с этого роутера.','Permissions apply to the entire selected node. USB allows reading, copying and changing files and sending via Taildrop. Public links allow internet downloads. Port access allows changing Serve and Services. Website checks send HTTPS requests from this router.')}</p>
     <p class="note warn" data-fleet-grant-warning hidden>${t('Право на обновление позволит всему выбранному узлу запускать установку панели и официального клиента на этом роутере, в том числе по расписанию. Во время обновления возможен перерыв связи. Разрешайте это только доверенным роутерам.','Update permission lets the entire selected node start panel and official client updates on this router, including scheduled runs. Connectivity can be interrupted. Grant this only to trusted routers.')}</p>
     <p class="note warn" data-fleet-admin-warning hidden>${t('Весь выбранный узел получит права на просмотр журналов, изменение маршрутов, доступа и Exit Node, резервное копирование, восстановление настроек и перезапуск служб. Включает пробуждение, обновления и ручной замер скорости до 8 МиБ в минуту.','The entire selected node can read logs, change routes, access and exit nodes, back up and restore settings and restart services. Includes wake, update and manual speed tests up to 8 MiB per minute.')}</p>
     <div class="form-actions"><button type="submit" class="primary">${t('Проверить изменения','Review changes')}</button><button type="button" data-fleet-reset>${t('Сбросить изменения','Discard changes')}</button></div>
@@ -162,7 +162,7 @@ const fleetPanel=(()=>{
     box.hidden=select.value==='none';
     const files=$('[data-extra-grant=files]',box);
     for(const input of $$('[data-extra-grant]',box)){
-     input.disabled=box.hidden||input.hasAttribute('data-no-grant')||input.dataset.extraGrant==='publish'&&!files.checked;
+     input.disabled=box.hidden||input.dataset.extraGrant==='probe'&&select.value!=='admin'||input.hasAttribute('data-no-grant')||input.dataset.extraGrant==='publish'&&!files.checked;
      if(input.disabled)input.checked=false;
     }
    }
@@ -535,6 +535,98 @@ const fleetPanel=(()=>{
   const result=await api('/api/fleet-extra',{source:r.id,realm:state.s.realm,kind,params},scope.abort.signal);
   check();
   return result;
+ }
+ // The comparison is read-only. Active HTTPS checks are separate and only
+ // run on the routers explicitly selected for this submission.
+ function networkReview(state){
+  const scope=startExtra(state),{body,s}=state;
+  const nodes=peerList(s).filter(r=>r===s.self||canRead(r)&&r.online&&r.role==='admin');
+  const sites=nodes.filter(r=>s.ready&&(r===s.self||r.extras?.probe));
+  const names=[t('Роутер','Router'),'DNS',t('Маршруты','Routes'),'SNAT',t('Фильтрация','Stateful'),t('Рекомендации','Recommendations')];
+  const pending=t('Проверяю…','Checking…'),unknown=t('Нет данных','Unavailable');
+  const btn=t('Проверить сайт','Check website');
+  body.innerHTML='<h2>'+t('Сравнение с этим роутером','Compare with this router')+'</h2>'+
+   '<p class="muted">'+t('Выделены отличия. Разные настройки допустимы.','Differences are highlighted. Different settings can be intentional.')+'</p>'+
+   '<div data-review-matrix aria-live="polite">'+pending+'</div><div class="keyline"></div>'+
+   '<h2>'+t('Путь до сайта','Website path')+'</h2>'+
+   '<p class="muted">'+t('HTTPS-запрос от самого роутера, без перехода по ссылкам. Путь клиентов LAN может отличаться. На удалённом узле нужны роль управления и право «Проверка сайтов».','HTTPS from the router itself, without redirects. LAN clients may take another path. A remote router needs admin and Website checks permission.')+'</p>'+
+   '<form data-review-site><div class="fleet-journal-filter"><label>'+t('Домен','Domain')+'<input name="host" required maxlength="253" placeholder="example.org" autocomplete="off"></label>'+
+   '<label>'+t('Ожидаемый интерфейс (необязательно)','Expected interface (optional)')+'<input name="expected" maxlength="32" placeholder="eth0" autocomplete="off"></label></div>'+
+   sites.map((r,i)=>'<label class="check-row"><input type="checkbox" data-probe-node="'+i+'" '+(r===s.self?'checked':'')+'><span>'+E(label(r))+'</span></label>').join('')+
+   '<div class="form-actions"><button type="submit" class="primary">'+btn+'</button></div></form>'+
+   '<div data-site-results role="status"></div>';
+  const form=$('[data-review-site]',body),result=$('[data-site-results]',body);
+  decorateFields(form);
+  const submit=$('button',form), boxes=$$('[data-probe-node]',form);
+  let busy=false;
+  const reset=()=>{submit.disabled=busy||!boxes.some(x=>x.checked)};
+  form.onchange=reset;reset();
+  async function collect(list,task){
+   const queue=list.slice(),out=new Map();
+   async function worker(){
+    while(scope.alive()&&queue.length){
+     const r=queue.shift();
+     try{out.set(r,await task(r))}catch{out.set(r,null)}
+    }
+   }
+   await Promise.all([worker(),worker()]);
+   return out;
+  }
+  async function compare(){
+   const out=await collect(nodes,async r=>{
+    const v=await api('/api/fleet-control',{source:r.id,realm:s.realm},scope.abort.signal);
+    if(v?.source!==r.id||v.pending!==null||!prefs.every(k=>typeof v.network?.settings?.[k]==='boolean'))return null;
+    return v.network.settings;
+   });
+   if(!scope.alive())return;
+   const self=out.get(s.self);
+   $('[data-review-matrix]',body).innerHTML=table(names,nodes.map(r=>{
+    const v=out.get(r),h=r.report||{},hints=[];
+    if(!v)hints.push(t('Проверьте доступ и незавершённые изменения','Check access and pending changes'));
+    if(h.alerts>0)hints.push(t('Проверьте журнал','Check journal')+' · '+h.alerts);
+    if(h.memory_total>0&&h.memory_available>=0&&h.memory_available/h.memory_total<0.1)hints.push(t('Свободно менее 10% памяти. Проверьте службы.','Under 10% free memory. Review services.'));
+    const history=Array.isArray(h.performance?.slots)?h.performance.slots.slice(-3):[];
+    const tries=history.reduce((a,x)=>a+(Number.isInteger(x?.attempts)?x.attempts:0),0);
+    const answers=history.reduce((a,x)=>a+(Number.isInteger(x?.answers)?x.answers:0),0);
+    if(tries>=3&&answers<tries*0.9)hints.push(t('Есть потери до контрольного узла. Сверьте задержку и тип связи.','Probe loss. Review latency and connection type.'));
+    if(history.at(-1)?.metrics?.CPU>=9000)hints.push(t('Высокая загрузка ЦП. Проверьте фоновые задачи.','High CPU usage. Review background jobs.'));
+    if(h.thermal?.milli_c>=85000)hints.push(t('Проверьте охлаждение','Check cooling'));
+    if(v&&self&&v.accept_routes!==self.accept_routes)hints.push(t('Сверьте приём подсетей','Review subnet acceptance'));
+    return '<tr>'+cell(names[0],E(label(r)))+prefs.map((k,i)=>{
+     const text=v?v[k]?t('Да','Yes'):t('Нет','No'):'—';
+     return cell(names[i+1],self&&v&&self[k]!==v[k]?'<strong class="fleet-warning" data-different="'+k+'">'+text+'</strong>':text)
+    }).join('')+cell(names[5],E(hints.join(' · ')||'—'))+'</tr>';
+   }),'review');
+  }
+  if(s.ready)void compare();else $('[data-review-matrix]',body).textContent=unknown;
+  form.onsubmit=async e=>{
+   e.preventDefault();
+   const selected=sites.filter((r,i)=>boxes[i].checked);
+   if(busy||!scope.alive()||!selected.length)return;
+   const host=form.elements.host.value.trim().toLowerCase(),expected=form.elements.expected.value.trim();
+   if(!/^[a-z0-9.-]+$/.test(host)||!host.includes('.')||!/^[a-zA-Z0-9._:-]*$/.test(expected)){
+    result.textContent=t('Проверьте домен и интерфейс. Укажите домен без https:// и пути.','Check domain and interface. Enter only the domain, without https:// or a path.');return
+   }
+   busy=true;reset();
+   $$('input',form).forEach(b=>b.disabled=true);
+   result.textContent=pending;
+   try{
+    const out=await collect(selected,r=>callExtra(state,scope,r,'probe',{action:'head',host}));
+    if(!scope.alive())return;
+    const heads=[names[0],t('Адрес','Address'),t('Маршрут / источник','Route / source'),t('Задержка, мс','Time, ms'),t('Результат','Result')];
+    const reason={restricted:t('Адрес недоступен для этой проверки','Address excluded'),dns:t('Проверьте DNS','Check DNS'),tcp:t('Проверьте маршрут и порт 443','Check routing and port 443'),tls:t('Проверьте сертификат и часы','Check certificate and clock'),http:t('Сайт не ответил','No HTTP response')};
+    result.innerHTML='<h3>'+E(host)+'</h3>'+table(heads,selected.map(r=>{
+     const v=out.get(r)||{},steps=[['DNS','dns_ms'],['TCP','tcp_ms'],['TLS','tls_ms'],['HTTP','reply_ms']];
+     const times=steps.filter(([,k])=>Number.isSafeInteger(v[k])).map(([n,k])=>n+' '+v[k]).join(' · ');
+     const mismatch=v.source_dev&&(expected||v.route)&&(expected||v.route)!==v.source_dev;
+     let verdict=v.stage==='done'&&Number.isInteger(v.status)?'HTTP '+v.status:Object.hasOwn(reason,v.stage)?reason[v.stage]:unknown;
+     if(mismatch)verdict+=' · '+t('Интерфейс источника отличается. Сверьте политику.','Source interface differs. Review policy.');
+     else if(expected&&!v.source_dev)verdict+=' · '+t('Выход не подтверждён','Egress unconfirmed');
+     const values=[label(r),v.ip||'—',(v.route||'—')+' / '+(v.source_dev||'—'),times||'—',verdict];
+     return '<tr>'+values.map((v,i)=>cell(heads[i],E(String(v)))).join('')+'</tr>';
+    }),'review');
+   }finally{if(scope.alive()){busy=false;$$('input',form).forEach(b=>b.disabled=false);reset()}}
+  };
  }
  async function journal(state){
   const scope=startExtra(state),{body,s}=state;
@@ -985,6 +1077,7 @@ const fleetPanel=(()=>{
     name:label(r),ready:canRead(r),status:statusText(r),performance:canRead(r)&&(r===s.self||r.online)?r.report?.performance:null
    })),index=>quickLinks(routers[index],index===0));
   }
+  else if(tab==='review')networkReview(state);
   else if(tab==='batch'){
    const scope=startExtra(state);
    body.replaceChildren();

@@ -142,11 +142,18 @@ const troublePanel=(function(){
   const ms=n=>n+t(' мс',' ms');
   const stages=[['dns_ms','DNS'],['tcp_ms','TCP'],['tls_ms','TLS'],['reply_ms',t('Ответ','Response')]];
   const delays=stages.filter(([key])=>Number.isFinite(v[key]));
+  const tips=[];
+  if(v.route&&v.source_dev&&v.route!==v.source_dev)tips.push(t('Интерфейс исходного адреса отличается от маршрута. Сверьте политику, VPN и правила переадресации.','Source and route interfaces differ. Review policy, VPN and forwarding rules.'));
+  if(v.stage==='dns'||v.dns_ms>=500)tips.push(t('Сравните ответ DNS на роутере и на устройстве. Проверьте фильтры и доступность DNS.','Compare router and device DNS answers. Check filtering and resolver availability.'));
+  if(v.stage==='tcp'||v.tcp_ms>=500)tips.push(t('Проверьте потери до узла, тип подключения и доступность порта 443.','Check packet loss, connection type and reachability of port 443.'));
+  if(v.stage==='tls'||v.tls_ms>=500)tips.push(t('Сверьте время, цепочку сертификата и MTU пути.','Check the clock, certificate chain and path MTU.'));
+  if(v.reply_ms>=1000||v.status>=500)tips.push(t('Сравните ответ того же сайта через другой роутер в разделе «Мои роутеры → Сверка сети».','Compare this site on another router under My routers → Network checks.'));
   const slow=delays.filter(([k])=>v[k]>=(k==='reply_ms'?1000:500));
   return `<div class="tr-result">
    <h3>${E(labels[v.stage]||'—')}</h3>
    <p>${[v.source_dev,v.ip].filter(Boolean).map(E).join(' → ')}${v.route?' · '+t('Таблица маршрутов','Route lookup')+' '+E(v.route):''}</p>
    <dl>${delays.map(([key,title])=>`<div><dt>${title}</dt><dd>${E(ms(v[key]))}</dd></div>`).join('')}</dl>
+   ${tips.length?'<ul data-site-advice>'+tips.map(item=>'<li>'+E(item)+'</li>').join('')+'</ul>':''}
    ${slow.length?`<p class="note warn">${t('Долгое ожидание','Slow stages')} · ${slow.map(([,label])=>label).join(', ')}</p>`:''}
    <p class="muted small">${t('Интерфейс определён по исходному адресу. Прозрачный прокси может изменить дальнейший путь. Задержка ответа не измеряет скорость загрузки.','The source address identifies the interface. A transparent proxy may change the onward path. Response time does not measure download speed.')}</p></div>`;
  }

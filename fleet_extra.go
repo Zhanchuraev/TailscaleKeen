@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"strings"
 	"time"
 )
@@ -10,6 +11,7 @@ import (
 // Extra permissions never follow from a network role. omitzero on the grant
 // keeps a legacy access file and its revision unchanged until explicitly edited.
 type fleetExtras struct {
+	Probe    bool `json:"probe,omitempty"`
 	Files    bool `json:"files,omitempty"`
 	Publish  bool `json:"publish,omitempty"`
 	Services bool `json:"services,omitempty"`
@@ -29,11 +31,11 @@ func fleetExtraLogName(name string) bool {
 	return false
 }
 
-var fleetLocalExtras = fleetExtras{Files: true, Publish: true, Services: true}
+var fleetLocalExtras = fleetExtras{Probe: true, Files: true, Publish: true, Services: true}
 
 func (x fleetExtras) valid() bool { return !x.Publish || x.Files }
 func (x fleetExtras) covers(next fleetExtras) bool {
-	return (!next.Files || x.Files) && (!next.Publish || x.Publish) && (!next.Services || x.Services)
+	return (!next.Probe || x.Probe) && (!next.Files || x.Files) && (!next.Publish || x.Publish) && (!next.Services || x.Services)
 }
 func (x fleetExtras) label() string {
 	var names []string
@@ -45,6 +47,9 @@ func (x fleetExtras) label() string {
 	}
 	if x.Services {
 		names = append(names, "Порты и сервисы")
+	}
+	if x.Probe {
+		names = append(names, "Проверка сайтов")
 	}
 	if len(names) == 0 {
 		return ""
@@ -66,6 +71,8 @@ func (x fleetExtras) allows(kind, role string) bool {
 	switch kind {
 	case "files":
 		return x.Files
+	case "probe":
+		return role == "admin" && x.Probe
 	case "services":
 		return x.Services
 	case "journal", "route-sync":
@@ -94,7 +101,7 @@ func (v fleetExtraResult) valid() bool {
 }
 func (c fleetExtraCommand) timeout() time.Duration {
 	switch c.Kind {
-	case "journal", "route-sync":
+	case "journal", "route-sync", "probe":
 		return 12 * time.Second
 	case "services":
 		return 70 * time.Second
@@ -107,6 +114,9 @@ func (c fleetExtraCommand) valid() bool {
 		return false
 	}
 	switch c.Kind {
+	case "probe":
+		host := gs(c.Params, "host")
+		return len(c.Params) == 2 && gs(c.Params, "action") == "head" && host != "" && len(host) <= 253 && siteDomain(host) == host && proxyWebName(host) == host
 	case "files", "services", "route-sync":
 		return true // Dedicated dispatchers enforce per-action schemas.
 	case "journal":
@@ -137,6 +147,11 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 			return &fleetExtraResult{Error: "denied"}
 		}
 		data, err = s.fleetServicesAction(context.WithValue(ctx, fleetServicesSource{}, [2]string{lanPeerRealm(snap), source}), c.Params)
+	case "probe":
+		if !rights.Probe {
+			return &fleetExtraResult{Error: "denied"}
+		}
+		data = siteHandshake(ctx, gs(c.Params, "host"), net.DefaultResolver.LookupNetIP)
 	case "route-sync":
 		data, err = s.acceptRouteExchange(snap, source, c.Params)
 	case "journal":

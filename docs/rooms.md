@@ -23,3 +23,26 @@ The editor generates [Headscale network grants](https://headscale.net/stable/ref
 A HuJSON comment records membership and permitted directions. The panel checks node IDs and addresses with the server at review and again before writing. If membership changes, reopen Device isolation and review the assignments. The editor keeps membership only if the ID and all IPs match. There is no automatic monitoring after a save. Removing the comment manually leaves the grants in force but loses the group labels and membership model.
 
 Limits are 2–32 groups, up to 4096 devices and a 256 KiB policy. The draft keeps groups, hosts, tagOwners, autoApprovers and tests. Original comments are removed. Extra sections and application grants block visual conversion. Review them in the HuJSON editor. Saving requires a Headscale version supporting policy validation and a non-empty database policy.
+
+## Headscale maintenance
+
+Tasks default to off. The panel owner can schedule one task per router. Check the controller address and keep an independent login. Only after explicit confirmation does the panel retain an encrypted API token on the router to run this task. Signing out or forgetting the browser credential does not cancel it. Use **Network administration → Headscale maintenance** to cancel. The router removes the token from the task when it finishes. If you rotate the token, reconnect as the same owner to the same controller with policy read permission.
+
+### One-time approval cleanup
+
+1. Select an online device, then **Check addresses**. Only approved public IPv4 /32s no longer advertised by that device are considered. LAN, wider networks, IPv6, exit routes, overlapping advertisements and approvals on other devices, and autoApprovers ranges are protected. Ambiguous policy data stops the check.
+2. Review all candidates, acknowledge token storage and click **Schedule**. The batch cannot grow. The panel checks hourly for seven days. It can miss brief advertisements between polls. Address changes, policy or approval changes, offline devices at a check, or gaps exceeding two hours cancel the task.
+3. Before writing, the panel stores an encrypted recovery copy. It checks the node revision and reads back the result. A lost response never causes an automatic replay. Verify the controller state.
+4. To recover, advertise **all** removed addresses again from that same device, then select **Restore approvals**. If the remaining approval set changed, review manually. Deleting the backup releases the task slot.
+
+### Temporary access
+
+Refresh **Access rules** and choose **Temporary access** for a saved, database-backed group policy. A change to device IDs or addresses triggers a warning and blocks scheduling. Pick a direction between groups, local start time within 30 days and duration from 5 minutes to 24 hours. All ports and protocols are granted in one direction. The router checks membership at scheduling and at policy changes. Opening and closing use the existing server dry run, revision check and policy backup.
+
+**The router closes access** with about one-minute precision. It skips starts missed by more than two minutes. Choose **Close access** to revoke early. Outages, password, permission, token, membership or policy changes can leave access open. Verify access independently and revoke it manually on Headscale if necessary. The panel never overwrites an intervening policy edit. Use **Reviewed manually** to clear a conflict only after verifying the result.
+
+If closure is overdue, fails or cannot be verified, the system dashboard and network administration show a persistent owner-only warning. The notice contains no group names, server addresses or credentials.
+
+### Single-device invitation
+
+Under **Users**, open a local user and choose **Invite device**. Pick 5, 15 or 60 minutes. The key can only be viewed, copied or revoked in the creation dialog. It is single-use, untagged and does not request automatic approval. Expiry applies only to enrollment. Revoking the key does not disconnect an enrolled device. Assign the device to a group if needed.

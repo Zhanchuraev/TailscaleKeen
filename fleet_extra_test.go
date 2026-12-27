@@ -26,7 +26,7 @@ func TestFleetExtraGrants(t *testing.T) {
 	if _, _, e := s.fleetChange(p, snap); e == nil {
 		t.Fatal("links require file access")
 	}
-	next["extras"] = M{"services": true, "files": true, "publish": true}
+	next["extras"] = M{"services": true, "files": true, "publish": true, "probe": true}
 	_, updated, e := s.fleetChange(p, snap)
 	if e != nil || prior.revision() == updated.revision() || updated.extras(g.ID) != fleetLocalExtras {
 		t.Fatal("explicit grant", e)
@@ -134,5 +134,31 @@ func TestFleetExtraIdentity(t *testing.T) {
 	}
 	if _, e := s.fleetExtraView(t.Context(), M{"source": "123", "realm": "old", "kind": "journal", "params": M{"action": "recent"}}); e == nil {
 		t.Fatal("wrong realm")
+	}
+}
+
+func TestFleetProbeScope(t *testing.T) {
+	old := fleetExtras{Files: true, Publish: true, Services: true}
+	x := fleetExtras{Probe: true}
+	if old.covers(x) || old.allows("probe", "admin") || !x.allows("probe", "admin") || x.allows("probe", "view") || x.allows("probe", "manage") || x.allows("services", "admin") {
+		t.Fatal("probe permission boundary")
+	}
+	c := fleetExtraCommand{"probe", M{"action": "head", "host": "www.example.org"}}
+	if !c.valid() {
+		t.Fatal("valid probe rejected")
+	}
+	if v := NewService(t.TempDir()).runFleetExtra(t.Context(), M{}, "node9", c, old); v.Error != "denied" {
+		t.Fatal("missing explicit grant")
+	}
+	for _, bad := range []string{"localhost", "192.168.1.1", "https://example.org", "example.org:443", "example.org/a", "box.local", "EXAMPLE.ORG", "user@example.org"} {
+		c.Params["host"] = bad
+		if c.valid() {
+			t.Fatal(bad)
+		}
+	}
+	c.Params["host"] = "example.org"
+	c.Params["url"] = "/"
+	if c.valid() {
+		t.Fatal("extra command fields allowed")
 	}
 }

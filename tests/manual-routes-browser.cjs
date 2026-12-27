@@ -397,3 +397,11 @@ test('ninth filtered source is detected across devices before planning',async t=
  assert.match(await page.innerText(dlg),/8 источников для всех устройств/);
  assert.equal(state.plans.length,0);
 });
+
+for(const [width,lang] of [[320,'ru'],[1440,'en']])test('shared addresses and DNS attribution '+width,async t=>{
+ const {page,state}=await fixture(t,{...catalog,width,lang,overrides:{enabled:true,entries:['old.example.org','8.8.8.8/32'],owned:['8.8.8.8/32'],dns_addresses:{'one.example.org':['8.8.8.8'],'two.example.org':['8.8.8.8'],'other.example.org':['1.1.1.1']}}});
+ await page.waitForSelector('#pub-live [data-shared-count="1"]');
+ const txt=await page.innerText('#pub-live');
+ assert.match(txt,/one.example.org/);assert.match(txt,/two.example.org/);assert.doesNotMatch(txt,/other.example/);
+ assert.deepEqual(state.plans,[]);await fits(page);
+});

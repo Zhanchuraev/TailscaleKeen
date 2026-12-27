@@ -272,3 +272,103 @@ for(const lang of ['ru','en'])test('USB HTTPS and peer pull · '+lang,async t=>{
  await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
  assert.deepEqual(s.writes.at(-1),{action:'fetch',confirm:true,name:file.name,volume,path:'',peer:{source,realm,volume,path:file.name,stamp:file.stamp,size:file.size}});
 });
+
+test('USB manager · ZIP, local trash and explicit purge confirmation',async t=>{
+ const {page,s}=await open(t,'ru',{files:[folder,{...file,name:'Данные.zip'}]});
+ await page.setViewportSize({width:320,height:780});
+ await page.route('**/api/usb-manager',async r=>{
+  const q=r.request().postDataJSON();
+  if(!['archive','extract','trash-list','restore','purge','trash'].includes(q.action))return r.fallback();
+  assert.equal(r.request().headers()['x-csrf-token'],'test');
+  s.writes.push(q);
+  if(q.action==='trash-list')return r.fulfill({json:{entries:[{...file,id:'trash-id'}]}});
+  if(['archive','extract'].includes(q.action))return r.fulfill({json:{id:'job',phase:'done',queued:0,total:-1}});
+  return r.fulfill({json:{ok:true}});
+ });
+ for(const action of ['archive','extract']){
+  await page.locator(fm('more')).nth(action==='archive'?0:1).click();
+  await page.click(fm(action));
+  assert.equal(await page.inputValue(fm('name')),action==='archive'?'Документы.zip':'Данные');
+  await page.click(submit);
+  await page.waitForSelector(fm('clear'));
+  assert.equal(s.writes.at(-1).action,action);
+  assert.equal(s.writes.at(-1).confirm,true);
+ }
+ await page.locator(fm('more')).first().click();
+ await page.click(fm('trash'));await page.click(submit);
+ await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
+ assert.deepEqual(s.writes.at(-1),{action:'trash',path:folder.name,stamp:folder.stamp,volume,confirm:true});
+ await page.click(fm('bin'));await page.waitForSelector(fm('purge'));
+ assert.equal(await page.locator('#usb-manager dialog em').count(),0);
+ page.once('dialog',d=>d.dismiss());
+ await page.click(fm('purge'));
+ assert.equal(s.writes.at(-1).action,'trash-list');
+ await page.click(fm('restore'));await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
+ assert.deepEqual(s.writes.at(-1),{action:'restore',id:'trash-id',volume,path:'',stamp:file.stamp,confirm:true});
+ await page.click(fm('bin'));
+ page.once('dialog',d=>d.accept());
+ await page.click(fm('purge'));await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
+ assert.equal(s.writes.at(-1).action,'purge');
+});
+
+test('USB manager · folder pull, opt-in checkpoints and clear waiting jobs',async t=>{
+ const {page,s}=await open(t,'en');
+ const realm='d'.repeat(64), source='peer';
+ await page.route('**/api/fleet',r=>r.fulfill({json:{realm,ready:true,self:{id:'local'},peers:[
+  {id:source,name:'NAS',ip:'100.64.0.2',status:'ready',online:true,extras:{files:true}}
+ ]}}));
+ await page.route('**/api/fleet-extra',r=>r.fulfill({json:{volumes:[drive],path:'',entries:[folder]}}));
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(!q.action.startsWith('fetch'))return r.fallback();
+  s.writes.push(q);
+  return r.fulfill({json:{id:'m',phase:'running',total:-1,queued:q.action==='fetch-empty'?0:1}});
+ });
+ await page.click(fm('fetch-peer'));
+ await page.waitForFunction(()=>document.querySelector('[data-fm=router]').options.length===2);
+ await page.selectOption(fm('router'),source);
+ await page.click(fm('peer-drive'));await page.click(fm('peer-directory'));
+ assert.equal(await page.isVisible(fm('restart')),false);
+ await page.click(submit);await page.waitForSelector(fm('empty'));
+ assert.deepEqual(s.writes[0],{action:'fetch',volume,path:'',name:folder.name,confirm:true,peer:{realm,source,volume,path:folder.name,stamp:folder.stamp,directory:true}});
+ await page.click(fm('fetch-url'));
+ await page.fill(fm('url'),'https://example.org/export.zip?ticket=tmp');
+ await page.check(fm('restart'));await page.click(submit);
+ await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
+ assert.equal(s.writes.find(q=>q.url).restart,true);
+ page.once('dialog',d=>d.accept());
+ await page.click(fm('empty'));await page.waitForSelector(fm('empty'),{state:'detached'});
+ assert.ok(s.writes.some(q=>q.action==='fetch-empty'&&q.id==='m'));
+});
+
+test('USB manager · queue ordering, cancellation, discard partial download',async t=>{
+ const {page,s}=await open(t,'en');
+ const queue=[{id:'one',kind:'https'},{id:'two',kind:'folder'}];
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(q.action==='list')return r.fallback();
+  s.writes.push(q);
+  if(q.action==='trash-list')return r.fulfill({json:{entries:[],partials:[{id:'unfinished',stamp:'version',partial:true,size:300}]}})
+  if(q.action==='discard-partial')return r.fulfill({json:{ok:true}});
+  if(q.action==='fetch-first')queue.reverse();
+  if(q.action==='fetch-remove')queue.shift();
+  return r.fulfill({json:{id:'m',kind:'https',phase:'running',total:-1,queued:queue.length,queue}});
+ });
+ await page.click(fm('fetch-url'));
+ await page.fill(fm('url'),'https://example.org/export.zip?ticket=tmp');
+ await page.click(submit);
+ await page.click(fm('jobs')+' summary');
+ await page.click(fm('first'));
+ await page.waitForFunction(()=>document.querySelector('[data-fm=jobs] div').textContent.includes('two'));
+ page.once('dialog',d=>d.accept());
+ await page.locator(fm('remove')).first().click();
+ await page.waitForFunction(()=>document.querySelectorAll('[data-fm=remove]').length===1);
+ assert.deepEqual(s.writes.find(q=>q.action==='fetch-first'),{action:'fetch-first',id:'m',pending:'two'});
+ assert.deepEqual(s.writes.find(q=>q.action==='fetch-remove'),{action:'fetch-remove',id:'m',pending:'two'});
+ await page.click(fm('bin'));await page.waitForSelector(fm('purge'));
+ assert.equal(await page.locator(fm('restore')).count(),0);
+ page.once('dialog',d=>d.accept());
+ await page.click(fm('purge'));
+ await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
+ assert.deepEqual(s.writes.find(q=>q.action==='discard-partial'),{action:'discard-partial',id:'unfinished',stamp:'version',path:'',volume,confirm:true});
+});

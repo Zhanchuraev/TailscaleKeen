@@ -81,7 +81,12 @@ func (s *Service) listReply(ctx context.Context, realm string, remote net.Addr, 
 		return net.DefaultResolver.LookupNetIP(ctx, "ip4", d)
 	}, func(k, d string) {
 		if !slices.ContainsFunc(lists, func(l peerfeed.List) bool { return l.Key == k && slices.Contains(l.Domains, d) }) {
-			s.sharing.discovered.Learn(scope, k, d)
+			if s.sharing.discovered.Learn(scope, k, d) {
+				select {
+				case s.publicWake <- struct{}{}:
+				default:
+				}
+			}
 		}
 	})
 	if e != nil || ctx.Err() != nil {

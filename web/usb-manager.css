@@ -46,3 +46,13 @@
 #usb-manager [data-fm=peer-file][aria-pressed=true] {background:var(--table-head);font-weight:600}
 #usb-manager [data-fm=peer-file] bdi {overflow-wrap:anywhere;min-width:0}
 #usb-manager [data-fm=peer-drive] {height:auto;white-space:normal;min-height:40px}
+#usb-manager .fm-trash {max-height:52dvh;overflow-y:auto}
+#usb-manager .fm-trash [role=listitem] {padding-block:12px;border-bottom:1px solid var(--line)}
+#usb-manager .fm-trash .actions {display:flex;gap:12px;margin:6px 0 0 34px}
+#usb-manager .fm-resume {display:flex;align-items:center;gap:8px;line-height:20px;margin-top:12px}
+#usb-manager .fm-resume input {flex:none;width:18px;height:18px;accent-color:var(--blue)}
+#usb-manager [data-fm=peer-directory] {min-height:36px;height:auto;white-space:normal;flex:none;margin-inline-start:24px}
+#usb-manager [data-fm=peer-directory][aria-pressed=true] {background:var(--table-head);font-weight:600}
+#usb-manager [data-fm=jobs] {flex-basis:100%;min-width:0}
+#usb-manager [data-fm=jobs] summary {color:var(--blue);cursor:pointer}
+#usb-manager [data-fm=jobs] .actions {display:flex;align-items:center;gap:8px 18px;margin-block:8px}

@@ -1,5 +1,23 @@
 # Изменения
 
+## 4.0.0
+
+**Русский**
+
+- Публикации учитывают TTL DNS. Временный список поддоменов вырос до 1024 имён. Таблица показывает домены и общие IP.
+- Сверка роутеров, исключения при групповой настройке, проверка HTTPS с выбранных узлов по отдельному разрешению и рекомендации по этапам соединения.
+- Очередь из восьми заданий, возобновление отдельных передач, папки между панелями, ZIP и корзина USB.
+- Одноразовые приглашения Headscale, сверка адресов групп, временный доступ и выборочная очистка одобрений после семи дней наблюдения. Закрытие доступа зависит от работающей панели и доступности сервера.
+- Настраиваемое меню и быстрые переходы с системного монитора. Обновление сохраняет права и не включает новые задания.
+
+**English**
+
+- TTL-aware DNS refresh, up to 1024 learned subdomains, DNS attribution and warnings for shared addresses.
+- Compare routers, preserve selected per-router settings in group trials, compare HTTPS paths with explicit permission and review connection-stage advice.
+- Eight USB jobs, resumable individual transfers, router-to-router folder copies, ZIP and trash.
+- One-use Headscale invitations, group address drift checks, timed access and opt-in cleanup after seven days of observation. Closing access requires a running panel and a reachable server.
+- Customizable navigation and dashboard shortcuts. Upgrading preserves grants and leaves new jobs disabled.
+
 ## 3.0.1
 
 **Русский**

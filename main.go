@@ -130,6 +130,7 @@ func main() {
 	go svc.watchMonitor(exitCtx)
 	go svc.watchRouteSync(exitCtx)
 	go svc.watchBackupSchedule(exitCtx)
+	go app.watchAdminMaintenance(exitCtx)
 	exitDone := make(chan struct{})
 	go func() { defer close(exitDone); svc.watchExit(exitCtx) }()
 	stop := make(chan struct{})

@@ -46,7 +46,7 @@ const fleetBatch=(()=>{
   const abort=new AbortController(),realm=state.realm;
   const nodes=state.peers.filter(node=>state.ready&&node.id!==state.self.id&&eligible(node));
   let phase='edit',clock,current,rows=[],work=[];
-  const selected=new Set(),values={};
+  const selected=new Set(),values={},excluded=new Map(nodes.map(node=>[node,new Set()]));
   const key='tsk-templates-v1:'+JSON.stringify([session.user,realm,state.self.id]);
   const sources=[state.self,...nodes];
   const get=key=>root.querySelector('[data-batch="'+key+'"]');
@@ -87,7 +87,9 @@ const fleetBatch=(()=>{
      [['',unchanged],['on',flag(true)],['off',flag(false)]].map(([value,title])=>
        '<option value="'+value+'"'+(value&&values[k]===(value==='on')?' selected':'')+'>'+E(title)+'</option>').join('')+'</select></label>').join('')+
     '<p class="muted">'+t('Изменятся только выбранные параметры. Опубликованные маршруты и Exit Node сохранятся.','Only selected settings will change. Published routes and Exit Node will stay as configured.')+'</p>'+
-    '<details><summary>'+t('Сохранить как шаблон','Save as template')+'</summary><div class="form-actions"><label>'+
+    '<details data-batch-exclusions><summary>'+t('Исключения по роутерам','Per-router exceptions')+'</summary><p class="muted">'+t('Отметьте параметры, которые нужно оставить без изменений на каждом роутере. Исключения действуют только для этой операции.','Check settings to preserve on each router. Exceptions apply only to this operation.')+'</p>'+
+    nodes.map((node,i)=>'<div data-preserve="'+i+'"><strong>'+E(label(node))+'</strong>'+fields.map(k=>'<label class="check-row"><input type="checkbox" data-preserve-field="'+k+'" '+(excluded.get(node).has(k)?'checked':'')+'><span>'+E(labels[k])+'</span></label>').join('')+'</div>').join('')+'</details>'+
+    '<details data-batch-template><summary>'+t('Сохранить как шаблон','Save as template')+'</summary><div class="form-actions"><label>'+
      t('Название шаблона','Template name')+'<input data-template-name maxlength="48"></label>'+button('save',t('Сохранить в браузере','Save in browser'))+'</div></details>'+
     '<div class="form-actions">'+button('review',t('Проверить изменения','Review changes'),true)+'</div>':
     '<p class="note">'+t('Нет доступных роутеров. На нужном роутере откройте «Доступ к роутеру» и проверьте роль этой панели.','No eligible routers. Open Router access on the destination and check the role granted to this panel.')+'</p>')+'</section>';
@@ -96,8 +98,15 @@ const fleetBatch=(()=>{
    const source=root.querySelector('[data-template-source]');
    const note=root.querySelector('[data-template-note]');
    const template=()=>source.value.startsWith('t')?saved[Number(source.value.slice(1))]:null;
+   const rules=[...root.querySelectorAll('[data-preserve]')];
+   rules.forEach((box,i)=>box.onchange=event=>{
+    const key=event.target.dataset.preserveField;
+    if(fields.includes(key)){const keys=excluded.get(nodes[i]);if(event.target.checked)keys.add(key);else keys.delete(key);update()}
+   });
    function update(){
-    get('review').disabled=!selected.size||!Object.keys(values).length;
+    root.querySelector('[data-batch-exclusions]').hidden=!selected.size;
+    rules.forEach((box,i)=>{box.hidden=!selected.has(nodes[i])});
+    get('review').disabled=!Array.from(selected).some(node=>Object.keys(values).some(k=>!excluded.get(node).has(k)));
     get('remove').hidden=!template();
     get('save').disabled=!Object.keys(values).length;
    }
@@ -194,7 +203,7 @@ const fleetBatch=(()=>{
      if(view.pending)throw Error(busy);
      row.revision=view.revision;
      row.before=view.network.settings;
-     row.patch=Object.fromEntries(Object.entries(values).filter(([k,v])=>row.before[k]!==v));
+     row.patch=Object.fromEntries(Object.entries(values).filter(([k,v])=>!excluded.get(row.node).has(k)&&row.before[k]!==v));
      row.desired={...row.before,...row.patch};
      if(!Object.keys(row.patch).length)row.status=t('Без изменений','Unchanged');
     }

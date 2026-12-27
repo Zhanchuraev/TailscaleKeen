@@ -208,10 +208,25 @@ func (s *Service) learnedCatalog(cfg M, scope string) ([]any, bool) {
 		row, _ := raw.(M)
 		if gb(row, "enabled") && gs(row, "kind") == "list" {
 			roots := strList(row["entries"])
+			learned := s.sharing.discovered.For(scope, peerfeed.Key(gs(row, "name")))
+			if len(learned) == 0 {
+				out = append(out, row)
+				continue
+			}
+			// Walk label boundaries rather than testing every learned name
+			// against every configured domain in a large publication.
+			set := routeSet(roots)
 			merged := slices.Clone(roots)
-			for _, host := range s.sharing.discovered.For(scope, peerfeed.Key(gs(row, "name"))) {
-				if listDomain(host) && !slices.Contains(merged, host) && slices.ContainsFunc(roots, func(d string) bool { return listDomain(d) && peerfeed.Under(host, d) }) {
-					merged = append(merged, host)
+			for _, host := range learned {
+				if !listDomain(host) || set[host] {
+					continue
+				}
+				for parent := host; parent != ""; {
+					_, parent, _ = strings.Cut(parent, ".")
+					if set[parent] && listDomain(parent) {
+						merged = append(merged, host)
+						break
+					}
 				}
 			}
 			if len(merged) > len(roots) {

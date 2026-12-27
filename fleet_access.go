@@ -55,7 +55,7 @@ func (c fleetAccess) valid(self string) bool {
 		return false
 	}
 	for i, g := range c.Grants {
-		if !lanPeerID.MatchString(g.ID) || g.ID == self || !fleetRole(g.Role) || !g.Extras.valid() || i > 0 && c.Grants[i-1].ID >= g.ID {
+		if !lanPeerID.MatchString(g.ID) || g.ID == self || !fleetRole(g.Role) || !g.Extras.valid() || g.Extras.Probe && g.Role != "admin" || i > 0 && c.Grants[i-1].ID >= g.ID {
 			return false
 		}
 	}

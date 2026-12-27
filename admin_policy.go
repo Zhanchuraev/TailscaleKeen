@@ -39,6 +39,8 @@ type adminPolicyContext struct {
 	runtime        *adminPolicyRuntime
 }
 type adminPolicyRuntime struct {
+	alert   adminCareAlert
+	careMu  sync.Mutex
 	mu      sync.Mutex
 	tickets map[string]adminPolicyTicket
 }
@@ -226,6 +228,9 @@ func (b adminPolicyStore) path() string {
 	return filepath.Join(b.state, "admin-policy-"+b.scope+".private.json")
 }
 func (b adminPolicyStore) read() (hist adminPolicyHistory, err error) {
+	return readAdminPrivate[adminPolicyHistory](b)
+}
+func readAdminPrivate[T any](b adminPolicyStore) (hist T, err error) {
 	f, e := os.OpenFile(b.path(), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if os.IsNotExist(e) {
 		return hist, nil
@@ -249,7 +254,8 @@ func (b adminPolicyStore) read() (hist adminPolicyHistory, err error) {
 	buf, e := box.Open(nil, nil, cipherText, []byte(b.scope))
 	defer clear(buf)
 	if e != nil || json.Unmarshal(buf, &hist) != nil {
-		return adminPolicyHistory{}, errPolicyBackup
+		var empty T
+		return empty, errPolicyBackup
 	}
 	return hist, nil
 }
@@ -271,6 +277,9 @@ func (b adminPolicyStore) save(hist adminPolicyHistory) error {
 			return errPolicyBackup
 		}
 	}
+	return saveAdminPrivate(b, hist)
+}
+func saveAdminPrivate[T any](b adminPolicyStore, hist T) error {
 	box, e := adminCipher(b.state, true)
 	if e != nil {
 		return errPolicyBackup
@@ -280,7 +289,7 @@ func (b adminPolicyStore) save(hist adminPolicyHistory) error {
 	if writeJSON(b.path(), box.Seal(nil, nil, raw, []byte(b.scope))) != nil {
 		return errPolicyBackup
 	}
-	check, e := b.read()
+	check, e := readAdminPrivate[T](b)
 	if e != nil || !bytes.Equal(jsonBytes(check), raw) {
 		return errPolicyBackup
 	}

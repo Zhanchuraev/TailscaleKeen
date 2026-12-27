@@ -405,10 +405,51 @@ const publicationPanel=(()=>{
  function showLive(state){
   const live=new Set(state.live),routes=state.owned.filter(v=>live.has(v));
   const root=$('#pub-live');
+  const byIP=new Map(),index=new Map(),groups=new Map(),sources=new Map();
+  // Attribute each DNS answer to the most specific published network.
+  // Never label unrelated addresses in the same subnet as shared hosting.
+  const bits=ip=>ip.split('.').reduce((n,v)=>(n<<8)|Number(v),0)>>>0;
+  for(const key of routes){
+   const [ip,len]=key.split('/');
+   if(!index.has(+len))index.set(+len,new Map());
+   index.get(+len).set(bits(ip),key);
+  }
+  for(const [name,ips] of Object.entries(state.dns_addresses||{})){
+   if(!Array.isArray(ips))continue;
+   for(const ip of ips){
+    if(!byIP.has(ip))byIP.set(ip,new Set());
+    byIP.get(ip).add(name);
+   }
+  }
+  const masks=[...index.keys()].sort((a,b)=>b-a);
+  let shared=0;
+  for(const [ip,names] of byIP){
+   const n=bits(ip);
+   for(const len of masks){
+    const key=index.get(len).get((n&(-1<<(32-len)))>>>0);
+    if(!key)continue;
+    if(names.size>1)shared++;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push({ip,names:[...names].sort()});
+    break;
+   }
+  }
+  for(const [k,g] of groups)sources.set(k,g.map(x=>x.ip+' '+x.names.join(' ')).join(' '));
+  function describe(v){
+   const g=groups.get(v);
+   if(!g)return '—';
+   const cells=g.map(x=>`<div>${v===x.ip+'/32'?'':'<strong>'+E(x.ip)+'</strong> '}${x.names.length>1?'<span class="note warn">'+t('Общий IP','Shared IP')+'</span> ':''}${x.names.map(E).join(', ')}</div>`).join('');
+   return g.length>3||sources.get(v).length>160?`<details><summary>${t('Показать имена','Show names')} · ${g.reduce((n,x)=>n+x.names.length,0)}</summary>${cells}</details>`:cells;
+  }
   routePages(root,routes,(results,rows)=>{
-   results.innerHTML=table(['Сеть назначения','Интерфейс'],rows.map(v=>
-    `<tr><td>${E(v)}</td><td>Tailscale</td></tr>`).join(''),routes.length?'Совпадений нет. Попробуйте другое имя или адрес.':'Нет действующих маршрутов');
-  });
+   results.innerHTML=table(['Сеть назначения','Интерфейс',t('Домены по DNS','DNS names')],rows.map(v=>
+    `<tr><td>${E(v)}</td><td>Tailscale</td><td class="pub-origin">${describe(v)}</td></tr>`).join(''),routes.length?'Совпадений нет. Попробуйте другое имя или адрес.':'Нет действующих маршрутов');
+  },sources);
+  if(shared){
+   const p=document.createElement('p');p.className='note warn';p.dataset.sharedCount=String(shared);
+   p.textContent=t('Адресов с несколькими доменами','Addresses shared by multiple domains')+' · '+shared+'. '+t('Правило действует для всех сайтов на таком IP.','A route affects all sites on the same address.');
+   root.prepend(p);
+  }
   if(!routes.length)return;
   const note=document.createElement('p');
   note.className='muted small';

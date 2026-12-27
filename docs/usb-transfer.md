@@ -6,7 +6,7 @@ On the **receiving router**, open **Files → File manager** and choose a drive 
 
 1. Select **Download from URL** and paste a direct HTTPS file link such as `https://example.org/archive.zip`. Use a secure connection to the panel for signed links.
 2. Check the destination and file name. Edit the name if needed, then select **Download**.
-3. After **File saved**, refresh the folder and check the size. If the panel loses the acknowledgement, check the file before trying again.
+3. After **Done**, refresh the folder and check the size. If the panel loses the acknowledgement, check the file before trying again.
 
 The server must use HTTPS on port 443, a valid certificate and a known Content-Length. Redirects, embedded credentials, local and special-use addresses, directly connected networks and encoded responses are rejected. Login and preview pages may return an HTML page instead of the intended file. The panel does not persist the source URL in settings or logs.
 
@@ -16,12 +16,22 @@ The server must use HTTPS on port 443, a valid certificate and a known Content-L
 2. On the receiving panel, choose a destination folder and select **From another router**. Choose the source, drive, folder and file. Check the name and select **Copy**.
 3. The routers stream data over Tailscale on panel port 8092. Copying leaves the original in place and creates no public link. A source change or revoked permission interrupts the transfer.
 
-## Pause, resume and stop
+Update both panels to copy a folder. Select **Copy folder** under its name and choose a new destination name. Only visible files and subfolders are copied. The manager skips hidden items, protected files and links. The whole tree is limited to 512 items and 2 GiB. If the operation fails, no partial destination folder is published.
 
-One transfer runs at a time, up to 2 GiB and 30 minutes per file including pauses. The panel stages data in a temporary file and never overwrites an existing name. Other USB writes may be unavailable until the transfer ends.
+## Queue and resume
 
-Router copies support **Pause** and **Resume**. HTTPS requires a stable strong ETag and byte ranges (Accept-Ranges). After an interruption select **Resume** in the same login session. Start again if the source changed or the server cannot confirm the requested byte range. **Stop** cancels the transfer and discards incomplete data.
+One job runs at a time and seven more can wait. The queue handles HTTPS downloads, router copies and ZIP operations. Expand **Jobs** to see job types and numbers, move a job to the top or remove it. **Clear queue** keeps the current job running. Each job has a 2 GiB limit and 30 minutes from submission, including waiting and pauses. The panel stages data in a temporary file and never overwrites an existing name. Other USB writes may be unavailable until the transfer ends.
 
-You can close the tab and return to the file manager within the same login session. Signing out, expiry or a panel restart stops the transfer. Resume is unavailable after a restart.
+Individual router file copies support **Pause** and **Resume**. HTTPS requires a stable strong ETag and byte ranges (Accept-Ranges). After an interruption select **Resume** in the same login session. Start again if the source changed or the server cannot confirm the requested byte range. **Stop** cancels the transfer and discards incomplete data.
+
+You can close the tab and return to the file manager within the same login session. Signing out, expiry or a panel restart stops the transfer. Re-add pending jobs after a restart.
+
+For an individual file, select **Keep progress across restarts** before downloading. Sign back in with the same account and Tailscale profile. Select the same source, destination drive, folder, name and option again. Use the same source file or the exact live URL with a strong ETag and byte ranges. The panel verifies the source and SHA-256 of the saved prefix. It saves the first checkpoint at about 1 MiB, then every 8 MiB. Partial downloads take up space until removed via **Trash** in the destination folder. Folder and ZIP jobs cannot resume.
 
 A working Tailscale profile is required. Downloads and pauses leave automatic recovery available. Switching profiles in the panel cancels active transfers, including paused ones. The panel also checks for external network changes periodically and before saving. Start a new download after a switch.
+
+## ZIP and trash
+
+- Select **Actions → Create ZIP** on a file or folder. Choose **Extract ZIP** on an archive and enter a new folder name to unpack it. The original stays in place. Regular ZIP without a password or archive comment supports Store and Deflate. Limits are 512 items including directories, 2 GiB for both input and output and 1 MiB for the central directory. Unsafe paths, links, hidden or protected files stop the operation.
+- **Move to trash** keeps the data on the same drive. Open **Trash** in the original folder and choose **Restore** or **Delete permanently**. Permanent deletion requires confirmation and includes folder contents. Rename any conflicting item before restoring. Up to 128 trash entries per folder and 512 objects in one moved tree. Panel administrators can access this trash.
+- The manager, inter-router transfers and public panel links reject direct access to private staging paths. Check the settings of any other software sharing the drive separately.

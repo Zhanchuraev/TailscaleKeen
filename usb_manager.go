@@ -56,6 +56,9 @@ func usbManagerList(volumes []usbVolume, p M) (M, error) {
 		row.Size = st.Size
 		entries = append(entries, usbManagerItem{row, v.managerStamp(path.Join(dir, row.Name), st), st.Mtim.Sec})
 	}
+	if st, ok := v.safeFD(fd); ok {
+		data["directory_stamp"] = v.managerStamp(dir, st)
+	}
 	data["entries"] = entries
 	return data, nil
 }

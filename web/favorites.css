@@ -6,3 +6,18 @@
     #nav-favorites .favorite-current { border-inline-start: 3px solid Highlight; }
     #favorite-toggle[aria-pressed="true"] { color: Highlight; }
 }
+
+#nav .nav-hidden { display:none !important; }
+#appearance #menu-customize { text-align:left; justify-content:flex-start; margin:0; padding:0; }
+#menu-layout { width:min(580px,calc(100vw - 24px)); max-height:calc(100dvh - 28px); overscroll-behavior:contain; }
+#menu-layout[open] { display:flex; flex-direction:column; }
+#menu-layout .menu-choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(204px,100%),1fr)); gap:0 12px; min-height:80px; overflow:auto; padding:4px; }
+#menu-layout .menu-choices label { min-height:40px; margin:0; overflow-wrap:anywhere; }
+#menu-layout .dialog-actions { margin-top:16px; flex-wrap:wrap; gap:8px; }
+.dash-shortcuts { display:flex; flex-wrap:wrap; column-gap:20px; margin:0 0 16px; }
+.dash-shortcuts a { display:inline-flex; align-items:center; min-height:36px; overflow-wrap:anywhere; }
+@media (max-width: 600px) {
+ .dash-shortcuts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 12px; }
+ .dash-shortcuts a { min-height:44px; font-size:13px; }
+ #menu-layout .menu-choices label { min-height:44px; }
+}

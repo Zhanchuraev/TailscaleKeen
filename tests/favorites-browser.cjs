@@ -163,3 +163,24 @@ test('favourites sync across tabs without discarding the active editor', async t
     assert.equal(await dns.isChecked(),true);
     assert.equal(await editor.locator('#dns-form .draft-actions').isVisible(),true);
 });
+
+for (const width of [320,1280]) test('custom menu, recovery, shortcuts and profile isolation '+width,async t=>{
+ const {page,state}=await fixture(t,width,width===320?'ru':'en');
+ const open=async()=>{await page.click('#theme');await page.click('#menu-customize')};
+ assert.equal(await page.locator('.dash-shortcuts a').count(),4);
+ await open();
+ await page.uncheck('[data-show-page=routes]');
+ await page.click('#menu-layout [data-save]');
+ const hidden=page.locator('#nav a.nav-hidden[data-page=routes]');
+ assert.equal(await hidden.count(),1);
+ await page.reload();await hidden.waitFor({state:'attached'});
+ await page.evaluate(()=>location.hash='routes');
+ await page.waitForSelector('#nav a[data-page=routes]:not(.nav-hidden)[aria-current=page]',{state:'attached'});
+ await page.evaluate(()=>location.hash='overview');
+ await hidden.waitFor({state:'attached'});
+ state.user='two';await page.reload();await page.waitForSelector('#favorite-toggle');
+ assert.equal(await hidden.count(),0);
+ state.user='one';await page.reload();await hidden.waitFor({state:'attached'});
+ await open();await page.click('#menu-layout [data-reset]');await page.click('#menu-layout [data-save]');
+ assert.equal(await hidden.count(),0);
+});

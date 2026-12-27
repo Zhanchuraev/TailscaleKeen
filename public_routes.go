@@ -438,18 +438,28 @@ func (s *Service) watchPublic(ctx context.Context) {
 	timer := time.NewTimer(15 * time.Second)
 	defer timer.Stop()
 	lastFailed := false
+	var last time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+		case <-s.publicWake:
+			if wait := 15*time.Second - time.Since(last); wait > 0 {
+				timer.Reset(wait)
+				continue
+			}
 		}
+		last = time.Now()
 		timer.Reset(time.Minute)
 		files, _ := filepath.Glob(filepath.Join(s.state, "routes-*.json"))
 		if len(files) == 0 || s.updateActive() {
 			continue
 		}
 		err := s.refreshPublic(ctx)
+		if err == nil {
+			timer.Reset(s.publicLeases.next(time.Now()))
+		}
 		if err != nil && !lastFailed {
 			s.event("public_routes_check_failed", nil)
 		}
@@ -481,16 +491,18 @@ func (s *Service) refreshPublic(ctx context.Context) error {
 	degraded := false
 	deadline, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	lookup := func(_ context.Context, network, name string) ([]netip.Addr, error) {
-		return net.DefaultResolver.LookupNetIP(deadline, network, name)
-	}
+	scope := listScope(cfg, s.listReaders(snap))
+	leased := s.publicLeases.bind(policyRevision(M{"scope": scope, "entries": entries, "network": monitorEpoch(snap)}), time.Now, lookupTTL)
+	lookup := routeLookup(func(_ context.Context, network, name string) ([]netip.Addr, error) {
+		return leased(deadline, network, name)
+	})
 	// DNS failures withdraw only the affected names. A manually withdrawn
 	// advertisement, a different account, or an unfinished save stops automation.
 	answers := publicAnswers{}
 	mixed := hasLists(cfg["catalog"])
 	var resolution listResolution
 	if mixed {
-		catalog, expanded := s.learnedCatalog(cfg, listScope(cfg, s.listReaders(snap)))
+		catalog, expanded := s.learnedCatalog(cfg, scope)
 		resolution, err = resolveLists(deadline, catalog, lookup, true)
 		// Optional discoveries must not evict configured lists or bypass limits.
 		if expanded && err == nil {
@@ -544,6 +556,9 @@ func (s *Service) refreshPublic(ctx context.Context) error {
 		return err
 	}
 	if mixed {
+		if scope != listScope(cfg, s.listReaders(snap)) {
+			return E(publicStale, 409)
+		}
 		resolution.bind(r, nil)
 	}
 	if !netEqual(gm(r, "route_before"), cfg) {
@@ -565,6 +580,9 @@ func (s *Service) refreshPublic(ctx context.Context) error {
 	return withOpLock(s.state, func() error {
 		if ctx.Err() != nil || s.fleetTrialActive() || s.updateActive() || s.awgPending() || s.checkReboot("public_routes", false) != nil || fileExists(filepath.Join(s.state, "lan-access-pending.json")) {
 			return nil
+		}
+		if mixed && scope != listScope(cfg, s.listReaders(snap)) {
+			return E(publicStale, 409)
 		}
 		if unchanged {
 			// Check the rules after a router firewall reload, without rewriting

@@ -224,7 +224,7 @@ test('copy and template · copies only the four portable flags before group revi
  await page.waitForFunction(()=>document.querySelector('[data-template-note]').textContent.includes('Loaded'));
  assert.equal(await page.inputValue(setting('accept_routes')),'on');
  await page.selectOption(setting('accept_dns'),'');
- await page.click('.fleet-control details summary');
+ await page.click('[data-batch-template] summary');
  await page.fill('[data-template-name]','Office template');
  await click(page,'save');
  const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('tsk-templates-v1:')))));
@@ -235,4 +235,34 @@ test('copy and template · copies only the four portable flags before group revi
  assert.equal(await page.inputValue(setting('accept_dns')),'');
  assert.deepEqual(plans,[]);
  assert.equal(reads.length,1);
+});
+
+test('per-router exclusions survive preview and never enter a ticket',async t=>{
+ const {page,plans}=await setup(t);
+ for(const i of [0,1])await page.check(checkbox(i));
+ await page.selectOption(setting('accept_dns'),'on');
+ await page.click('[data-batch-exclusions] summary');
+ await page.check('[data-preserve="0"] [data-preserve-field=accept_dns]');
+ await click(page,'review');await page.waitForSelector(control('start'));await click(page,'back');
+ assert.equal(await page.isChecked('[data-preserve="0"] [data-preserve-field=accept_dns]'),true);
+ await click(page,'review');await click(page,'start');await page.waitForSelector(control('keep'));
+ assert.deepEqual(plans.map(p=>p.params.source),['shop']);
+});
+test('network checks use only explicit permission and never save settings',async t=>{
+ const {page,plans,views}=await setup(t,{shop:{accept_dns:true}});
+ views.self1={...views.office,source:'self1'};
+ const calls=[];
+ await page.route('**/api/fleet-extra',r=>{calls.push(r.request().postDataJSON());return r.fulfill({json:{stage:'done',route:'tun0',source_dev:'eth0',status:200,tls_ms:9}})});
+ await page.click('[data-fleet-tab=review]');
+ await page.waitForSelector('[data-different=accept_dns]');
+ assert.equal(await page.locator('[data-probe-node]').count(),1);
+ assert.deepEqual(calls,[]);
+ await page.fill('[data-review-site] [name=host]','www.example.org');
+ await page.click('[data-review-site] [type=submit]');
+ await page.waitForSelector('[data-site-results] tbody');
+ assert.match(await page.innerText('[data-site-results]'),/Source interface differs/);
+ assert.deepEqual(calls,[{realm:'scope1',source:'self1',kind:'probe',params:{action:'head',host:'www.example.org'}}]);
+ await page.setViewportSize({width:320,height:780});
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+ assert.deepEqual(plans,[]);
 });

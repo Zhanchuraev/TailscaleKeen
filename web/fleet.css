@@ -110,11 +110,11 @@
  #fleet-content .fleet-routers .fleet-quick div{justify-content:flex-start}
  #fleet-content .fleet-quick :is(button.text-link,summary){min-height:42px}
  #fleet-content .fleet-quick summary{padding-block:11px}
- #fleet-content .fleet-routers :is(thead,tbody,tr,td),#fleet-content .fleet-clients :is(thead,tbody,tr,td){display:block;width:100%}
- #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients) thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
- #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients) tr{border-top:1px solid var(--line);padding-block:12px}
- #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients) tr td{width:100%;padding:4px 0;min-height:0;text-align:left;border:none}
- #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients) tr td[data-label]{display:grid;grid-template-columns:42% 1fr;gap:0 10px}
+ #fleet-content .fleet-routers :is(thead,tbody,tr,td),#fleet-content .fleet-clients :is(thead,tbody,tr,td),#fleet-content .fleet-review :is(thead,tbody,tr,td){display:block;width:100%}
+ #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients,.fleet-review) thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients,.fleet-review) tr{border-top:1px solid var(--line);padding-block:12px}
+ #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients,.fleet-review) tr td{width:100%;padding:4px 0;min-height:0;text-align:left;border:none}
+ #fleet-content .fleet-table:is(.fleet-routers,.fleet-clients,.fleet-review) tr td[data-label]{display:grid;grid-template-columns:42% 1fr;gap:0 10px}
  #fleet-content .fleet-table td[data-label]::before{content:attr(data-label);color:var(--muted);grid-row:span 2}
  #fleet-content .fleet-table tr td:last-child:empty{display:none}
 }
@@ -149,3 +149,8 @@
 @container fleet (max-width:340px){
  #fleet-content .serve-tabs button{font-size:13px;padding-inline:4px}
 }
+
+#fleet-content .fleet-review :is(td,th):last-child{width:26%}
+#fleet-content [data-preserve]{margin-block:16px;overflow-wrap:anywhere}
+#fleet-content [data-review-site]{margin-bottom:20px}
+@media(max-width:820px){#fleet-content .fleet-review tr td:last-child{width:100%}}

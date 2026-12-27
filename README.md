@@ -6,6 +6,14 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 4.0.0
+
+- **My routers → Network checks** compares DNS, route acceptance, SNAT and filtering against this router. For website checks on another router, its owner must grant Website checks to the admin node. The socket source interface is a diagnostic hint. Transparent proxies and LAN policy may change the actual path.
+- **Group settings → Per-router exceptions** preserves the checked settings. Review and confirm one router at a time. If you lose connectivity, wait for the trial to revert. Confirmed routers keep their changes. Migrate with a [portable backup](docs/portable.md) and [list exchange](docs/route-sync.md).
+- **Route publication** maps DNS names to active routes and flags shared IPs. Background resolution observes A and CNAME TTLs. Short TTLs may expire before the next check. Approval and acceptance are still required.
+- **Files** adds [queues, resume, ZIP, folder transfer and trash](docs/usb-transfer.md). **Network management** adds [invitations, group address checks, temporary access and approval maintenance](docs/rooms.md). Scheduled changes require explicit setup. If the router cannot close temporary access, check server rules manually.
+- Choose **Customize menu** under the gear. Layout is specific to the current account and browser. Dashboard shortcuts open routers, publication, diagnostics and backups.
+
 ## TailscaleKeen 3.0.0
 
 - [Route list exchange](docs/route-sync.md) with multi-list transfers, a scheduled inbox and HTTPS text imports. Review changes before publishing. Dynamic LAN groups include only clients already granted device access.
@@ -346,7 +354,7 @@ Open **Network rules → Route publishing**. A home router and an office router 
 
 Grant trusted nodes **List access** on the publisher. This exposes all active IPv4 lists and DNS for their suffixes over TCP 42587 inside Tailscale. No WAN port forwarding is required. In [ZHeadscale 0.22.0](https://github.com/Zhanchuraev/ZHeadscale/releases/tag/v0.22.0) use the source's list selector. In a receiving panel, pick LAN clients and sources. Turn off **All routes from this device**, select lists per source, review and apply. Named filters support up to eight sources. Selections persist across pages and searches. Failed lookups do not switch a filter to all routes.
 
-The optional LAN DNS listener accepts only selected IP/MAC pairs on their bridge. Configure conditional forwarding for those suffixes on the client to the router LAN address on port 42588 (UDP or TCP). Port 53 and DHCP are unchanged. ZHeadscale handles system DNS directly without this step. Newly seen subdomains expire after ten idle minutes (128 temporary names) and may need another refresh and Headscale approval. Until then, ordinary routing can apply. Apps using their own DNS may bypass split DNS. Use tailnet policy for network access enforcement.
+The optional LAN DNS listener accepts only selected IP/MAC pairs on their bridge. Configure conditional forwarding for those suffixes on the client to the router LAN address on port 42588 (UDP or TCP). Port 53 and DHCP are unchanged. ZHeadscale handles system DNS directly without this step. Newly seen subdomains expire after ten idle minutes (up to 1024 temporary names) and may need another refresh and Headscale approval. Until then, ordinary routing can apply. Apps using their own DNS may bypass split DNS. Use tailnet policy for network access enforcement.
 
 **List exchange in 1.36.2.** Two updated panels can exchange up to 2,048 active named lists in pages of 256 within a 1 MiB catalog. Earlier readers cannot load catalogs larger than 256 lists. Upgrade both panels or keep at most 256 lists active. These limits are independent of the number of IP routes advertised. List access does not grant route access.
 

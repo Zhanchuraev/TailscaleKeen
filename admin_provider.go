@@ -13,35 +13,42 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Neither the browser nor an API response can supply an endpoint or HTTP verb.
 // The authenticated handler validates the configured origin and pins its dialer.
 type adminRequest struct {
-	Policy              string `json:"policy"`
-	Ticket              string `json:"ticket"`
-	policyCtx           adminPolicyContext
-	sessionValid        func() bool
-	Provider            string   `json:"provider"`
-	Server              string   `json:"server"`
-	Token               string   `json:"token"`
-	Action              string   `json:"action"`
-	ID                  string   `json:"id"`
-	Revision            string   `json:"revision"`
-	Name                string   `json:"name"`
-	PreviousName        string   `json:"previousName"`
-	Approved            []string `json:"approved"`
-	Previous            []string `json:"previous"`
-	Authorized          *bool    `json:"authorized"`
-	AuthID              string   `json:"authId"`
-	UserID              string   `json:"userId"`
-	Email               *string  `json:"email"`
-	DisplayName         *string  `json:"displayName"`
-	PreviousEmail       *string  `json:"previousEmail"`
-	PreviousDisplayName *string  `json:"previousDisplayName"`
-	Expect              string   `json:"expect"`
-	Tags                []string `json:"tags"`
-	PreviousTags        []string `json:"previousTags"`
+	Minutes                  int   `json:"minutes"`
+	StartAt                  int64 `json:"startAt"`
+	FromRoom                 int   `json:"fromRoom"`
+	ToRoom                   int   `json:"toRoom"`
+	ownerName, ownerRevision string
+	careIdentity             string
+	Policy                   string `json:"policy"`
+	Ticket                   string `json:"ticket"`
+	policyCtx                adminPolicyContext
+	sessionValid             func() bool
+	Provider                 string   `json:"provider"`
+	Server                   string   `json:"server"`
+	Token                    string   `json:"token"`
+	Action                   string   `json:"action"`
+	ID                       string   `json:"id"`
+	Revision                 string   `json:"revision"`
+	Name                     string   `json:"name"`
+	PreviousName             string   `json:"previousName"`
+	Approved                 []string `json:"approved"`
+	Previous                 []string `json:"previous"`
+	Authorized               *bool    `json:"authorized"`
+	AuthID                   string   `json:"authId"`
+	UserID                   string   `json:"userId"`
+	Email                    *string  `json:"email"`
+	DisplayName              *string  `json:"displayName"`
+	PreviousEmail            *string  `json:"previousEmail"`
+	PreviousDisplayName      *string  `json:"previousDisplayName"`
+	Expect                   string   `json:"expect"`
+	Tags                     []string `json:"tags"`
+	PreviousTags             []string `json:"previousTags"`
 }
 
 // Only these fields may be returned to the browser. Do not proxy raw device
@@ -254,6 +261,14 @@ func adminProvider(ctx context.Context, client *http.Client, req adminRequest) (
 		return nil, errAdminRequest
 	}
 	switch req.Action {
+	case "careView", "carePreview", "careEnable", "careStop", "careRestore", "careDiscard", "roomPreview", "roomSchedule", "invite", "inviteRevoke":
+		if a.cloud || req.ownerName == "" || req.ownerRevision == "" || req.policyCtx.runtime == nil || req.policyCtx.state == "" {
+			return nil, errAdminRequest
+		}
+		if req.Action == "invite" || req.Action == "inviteRevoke" {
+			return a.invitation(req)
+		}
+		return a.care(req, time.Now().UTC())
 	case "getPolicy", "getPolicyBackup", "checkPolicy", "applyPolicy":
 		if a.cloud {
 			return nil, errAdminRequest
@@ -503,6 +518,11 @@ func (a *adminAPI) update(req adminRequest) error {
 	}
 	d := n.public(a.cloud)
 	if d.ID != req.ID || (!a.cloud && (d.Revision == "" || d.Revision != req.Revision)) {
+		return errAdminConflict
+	}
+	// A Headscale revision does not cover session status or IP changes.
+	// Recheck these too on the final read before a scheduled write or undo.
+	if req.careIdentity != "" && (careIdentity(d) != req.careIdentity || !d.Online || d.Authorized == nil || !*d.Authorized || d.Expired) {
 		return errAdminConflict
 	}
 	if req.Action != "routes" && d.Name != req.PreviousName {

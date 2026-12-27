@@ -302,6 +302,8 @@ func Serve(ctx context.Context, ln net.Listener, handle Handler, domain DomainCh
 	}
 }
 
+const MaxDiscoveries = 1024
+
 // A discovery lease is a bounded, volatile extension of an enabled list.
 // It never edits the user's text, increases the prefix limit or grants approval.
 type Discoveries struct {
@@ -325,7 +327,7 @@ func (d *Discoveries) Learn(scope, key, host string) bool {
 	}
 	k := key + ":" + host
 	_, found := d.learned[k]
-	if !found && len(d.learned) >= 128 {
+	if !found && len(d.learned) >= MaxDiscoveries {
 		return false
 	}
 	d.learned[k] = now.Add(10 * time.Minute)

@@ -45,6 +45,8 @@ type Service struct {
 	panelReleases   releaseCache
 	clientReleases  releaseCache
 	publicDNS       publicationDNS
+	publicLeases    publicationLeases
+	publicWake      chan struct{}
 	sharing         listSharing
 	lanRelay        lanServiceRelay
 	domains         serviceDomains
@@ -77,13 +79,14 @@ func NewService(state string) *Service {
 	return &Service{
 		state: state, config: cfg, tun: tun, ts: ts,
 
-		devices:   NewDevices(state, ts),
-		jobs:      NewJobs(state),
-		hooks:     newPolicyHookFiles("/opt", state),
-		exit:      exitMonitor{wake: make(chan struct{}, 1)},
-		lanChecks: make(chan struct{}, 2),
-		plans:     map[string]*Plan{},
-		audit:     filepath.Join(state, "audit.jsonl"),
+		devices:    NewDevices(state, ts),
+		jobs:       NewJobs(state),
+		hooks:      newPolicyHookFiles("/opt", state),
+		publicWake: make(chan struct{}, 1),
+		exit:       exitMonitor{wake: make(chan struct{}, 1)},
+		lanChecks:  make(chan struct{}, 2),
+		plans:      map[string]*Plan{},
+		audit:      filepath.Join(state, "audit.jsonl"),
 	}
 }
 

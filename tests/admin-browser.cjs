@@ -12,7 +12,7 @@ let browser;
 before(async()=>{browser=await chromium.launch({channel:process.env.TSK_CHROMIUM_CHANNEL})});
 after(async()=>{await browser?.close()});
 
-async function fixture(t,{width=1280,origin='http://127.0.0.1:18092',lang='en',server='https://hs.example.org',saving=false}={}){
+async function fixture(t,{width=1280,origin='http://127.0.0.1:18092',lang='en',server='https://hs.example.org',saving=false,role}={}){
  const page=await browser.newPage({viewport:{width,height:840},colorScheme:width<480?'dark':'light'});
  const data={devices:[{...sample}],users:[{id:'7',name:'user-7',email:'owner@example.org'}]};
  const app={page,data,calls:[],signedIn:true,origin,server};
@@ -29,8 +29,8 @@ async function fixture(t,{width=1280,origin='http://127.0.0.1:18092',lang='en',s
   if(p==='/')return r.fulfill({path:path.join(web,'index.html')});
   if(p.startsWith('/static/'))return r.fulfill({path:path.join(web,p.slice(8))});
   const send=(json,status=200)=>r.fulfill({json,status});
-  if(p==='/api/session')return send({authenticated:app.signedIn,configured:true,version:'1.26.0',csrf:'csrf-fixture'});
-  if(p==='/api/dashboard')return send({panel_version:'1.26.0',config:{},system:{},jobs:[],devices:{},tailscale:{online:true,
+  if(p==='/api/session')return send({authenticated:app.signedIn,role,configured:true,version:'1.26.0',csrf:'csrf-fixture'});
+  if(p==='/api/dashboard')return send({admin_access_warning:app.warning,panel_version:'1.26.0',config:{},system:{},jobs:[],devices:{},tailscale:{online:true,
    backend_state:'Running',prefs:{ControlURL:app.server},version:'1.106.6',self:{ID:'42',HostName:'local-router'},health:[],peers:[]}});
   if(p==='/api/logout'){app.signedIn=false;return send({})}
   if(p==='/api/admin'){
@@ -851,4 +851,75 @@ test('Bulk cleanup only submits a reviewed subset for one Headscale device',asyn
  assert.equal(calls[1].action,'revokeUnused');
  assert.deepEqual(calls[1].approved,keep);
  assert.deepEqual(calls[1].previous,keep.concat(spare));
+});
+
+test('Owner reviews exact addresses, explicitly arms and can cancel the one-shot cleanup',async t=>{
+ const app=await fixture(t,{width:320,lang:'ru',role:'owner'}),{page,data,calls}=app;
+ data.devices[0].approved=['8.8.8.8/32'];
+ const task={kind:'cleanup',name:'router <img>',removed:['8.8.8.8/32'],id:'42',expect:'batch-1'};
+ app.guard=async(body,r,send)=>{
+  if(body.action==='list')return false;
+  await send(body.action==='carePreview'?task:body.action==='careEnable'?{...task,phase:'waiting',expect:'job-2',last:new Date(),end:new Date()}:{kind:''});
+  return true;
+ };
+ await connect(app);
+ assert.deepEqual(calls.map(c=>c.action),['list']);
+ await page.click('#admin-care');await page.click('#care-preview');
+ assert.equal(await page.isDisabled('#care-arm'),true);
+ assert.equal(await page.locator('#admin-editor img').count(),0);
+ await fits(page);await page.check('#care-confirm');await page.click('#care-arm');await page.waitForSelector('#care-stop');
+ assert.equal(calls.at(-1).expect,'batch-1');
+ await fits(page);page.once('dialog',d=>d.accept());await page.click('#care-stop');
+ await page.waitForSelector('#admin-editor[open]',{state:'detached'});
+ assert.equal(calls.find(c=>c.action==='careStop').expect,'job-2');
+});
+test('Invitation is explicit, revoke refers to its proof, secret is absent from storage and DOM after closing',async t=>{
+ const app=await fixture(t,{width:360,role:'owner'}),{page,data,calls}=app;
+ data.users[0].provider='local';const key='hskey-auth-placeholder-test';
+ app.guard=async(body,r,send)=>{
+  if(body.action!=='invite')return false;
+  await send({key,id:'62',expect:'permit',expiry:new Date()});return true;
+ };
+ await connect(app);await page.click('#admin-users');await page.click('[data-admin-user]');await page.click('#admin-invite');
+ await page.selectOption('#invite-lifetime','5');await page.click('#invite-create');
+ assert.equal(await page.inputValue('#invite-key'),key);
+ assert.equal(calls.at(-1).minutes,5);await fits(page);
+ assert.equal(await page.evaluate(k=>JSON.stringify([localStorage,sessionStorage]).includes(k),key),false);
+ await page.click('#invite-revoke');await page.waitForSelector('#invite-key',{state:'detached'});
+ assert.equal(calls.at(-1).expect,'permit');
+ assert.ok(!JSON.stringify(calls).includes(key));
+});
+test('Scheduled access is one-way, previewed, and blocked on room drift',async t=>{
+ const app=await fixture(t,{role:'owner',width:360}),{page,data,calls}=app;
+ data.devices[0].ips=['100.64.1.1'];data.devices.push({...sample,id:'88',ips:['100.64.1.2']});
+ const peers=data.devices.map((d,i)=>({id:d.id,ips:d.ips,room:i}));
+ const policy='// TailscaleKeen rooms v1 '+JSON.stringify({peers,groups:['A','B'],allow:[[],[]]})+'\n'+JSON.stringify({grants:peers.map(p=>({src:[p.ips[0]+'/32'],dst:[p.ips[0]+'/32'],ip:['*']}))});
+ app.guard=async(body,r,send)=>{
+  if(body.action==='getPolicy')await send({mode:'database',revision:'rev',policy});
+  else if(body.action==='roomPreview')await send({kind:'window',name:'A → B',start:new Date(),end:new Date(),expect:'proof'});
+  else return false;
+  return true;
+ };
+ await connect(app);await page.click('#admin-policy');await page.click('#room-window');await fits(page);
+ await page.click('#window-preview');await page.waitForSelector('#care-confirm');await fits(page);
+ assert.equal(calls.at(-1).fromRoom,0);assert.equal(calls.at(-1).toRoom,1);assert.equal(await page.isDisabled('#care-arm'),true);
+ await page.click('#care-cancel');data.devices[1].ips=['100.64.1.6'];await page.click('#admin-refresh');
+ await page.waitForSelector('#room-drift');assert.equal(await page.locator('#room-window').count(),0);
+ assert.ok(!calls.some(c=>c.action==='roomSchedule'));
+});
+
+test('Persistent temporary access warning on both screens only for the owner',async t=>{
+ for(const role of ['owner','admin']){
+  const app=await fixture(t,{role,width:360}),{page}=app;
+  app.warning=true;
+  await page.reload();await page.waitForSelector('#admin-shell');
+  assert.equal(await page.isVisible('#admin-access-warning'),role==='owner');
+  await page.evaluate(()=>location.hash='overview');await page.waitForSelector('#dashboard-edit');
+  assert.equal(await page.isVisible('#admin-access-warning'),role==='owner');
+  if(role==='owner'){
+   await page.click('#admin-access-warning a');await page.waitForSelector('#admin-shell');
+   assert.ok(await page.isVisible('#admin-access-warning'));
+  }
+  assert.equal(app.calls.length,0);
+ }
 });

@@ -3181,7 +3181,7 @@ $$('.nav-group-title').forEach(title=>{
   if(isNavRail()){
    collapseMenu(false);
    setNavFold(group,false);
-   (group.querySelector('a[aria-current="page"]')||links[0]).focus();
+   (group.querySelector('a[aria-current="page"]')||links.find(a=>!a.classList.contains('nav-hidden')))?.focus();
   }else setNavFold(group,!group.classList.contains('folded'));
   localStorage.setItem(key,group.classList.contains('folded')?'closed':'open');
  };

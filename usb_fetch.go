@@ -17,14 +17,19 @@ import (
 // deadline. URLs, paths and external credentials are never saved in a job
 // snapshot, audit event, browser storage or the service configuration.
 type usbFetchState struct {
-	mu  sync.Mutex
-	job *usbFetchJob
+	mu      sync.Mutex
+	job     *usbFetchJob
+	waiting []*usbFetchJob
+	recent  []M
 }
 type usbFetchJob struct {
 	mu                        sync.Mutex
 	id, owner, phase, failure string
+	kind                      string
 	received, total           int64
 	canResume                 bool
+	run                       func() error
+	release                   func()
 	wake                      chan struct{}
 	cancel, interrupt         context.CancelFunc
 }
@@ -37,7 +42,21 @@ func (j *usbFetchJob) active() bool {
 	return false
 }
 func (j *usbFetchJob) snapshot() M {
-	return M{"id": j.id, "phase": j.phase, "error": j.failure, "received": j.received, "total": j.total, "resumable": j.canResume}
+	return M{"id": j.id, "kind": j.kind, "phase": j.phase, "error": j.failure, "received": j.received, "total": j.total, "resumable": j.canResume}
+}
+
+// Only the owning login sees pending work. Keep controls tied to the exact
+// active job even when a poll crosses the boundary between two transfers.
+func (f *usbFetchState) view() M {
+	v := f.job.snapshot()
+	v["queued"] = len(f.waiting)
+	queue := make([]M, 0, len(f.waiting))
+	for _, q := range f.waiting {
+		queue = append(queue, M{"id": q.id, "kind": q.kind})
+	}
+	v["queue"] = queue
+	v["recent"] = append([]M{}, f.recent...)
+	return v
 }
 
 func (f *usbFetchState) state(owner string, query M) (M, error) {
@@ -53,7 +72,32 @@ func (f *usbFetchState) state(owner string, query M) (M, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if query == nil {
-		return j.snapshot(), nil
+		return f.view(), nil
+	}
+	if len(query) == 2 && gs(query, "action") == "fetch-state" && gs(query, "id") != j.id {
+		for _, r := range f.recent {
+			if gs(r, "id") == gs(query, "id") {
+				return f.view(), nil
+			}
+		}
+	}
+	if len(query) == 3 && gs(query, "id") == j.id && (gs(query, "action") == "fetch-remove" || gs(query, "action") == "fetch-first") {
+		for i, q := range f.waiting {
+			if q.id != gs(query, "pending") {
+				continue
+			}
+			if gs(query, "action") == "fetch-remove" {
+				q.release()
+				copy(f.waiting[i:], f.waiting[i+1:])
+				f.waiting[len(f.waiting)-1] = nil
+				f.waiting = f.waiting[:len(f.waiting)-1]
+			} else {
+				copy(f.waiting[1:], f.waiting[:i])
+				f.waiting[0] = q
+			}
+			return f.view(), nil
+		}
+		return nil, E("usb_changed", 409)
 	}
 	if len(query) != 2 || gs(query, "id") != j.id {
 		return nil, E("usb_changed", 409)
@@ -81,16 +125,22 @@ func (f *usbFetchState) state(owner string, query M) (M, error) {
 		}
 		j.phase = "stopping"
 		j.cancel()
+	case "fetch-empty":
+		for _, q := range f.waiting {
+			q.release()
+		}
+		f.waiting = nil
 	case "fetch-clear":
 		if j.active() {
 			return nil, E("usb_changed", 409)
 		}
 		f.job = nil
+		f.recent = nil
 		return M{"ok": true}, nil
 	default:
 		return nil, E("usb_invalid")
 	}
-	return j.snapshot(), nil
+	return f.view(), nil
 }
 
 // A source must bind resumed reads to the exact same object. The first
@@ -254,6 +304,13 @@ func (a *App) startUSBFetch(session *Session, v usbVolume, p M) (M, error) {
 	if p["confirm"] != true || !usbComponent(name) || !dropName(name) || !v.allows(dir) || !v.allows(path.Join(dir, name)) {
 		return nil, E("usb_invalid")
 	}
+	restart := p["restart"] == true
+	if restart {
+		delete(p, "restart")
+	}
+	if peer := gm(p, "peer"); len(p) == 6 && len(peer) == 6 && peer["directory"] == true && !restart {
+		return a.startUSBFolder(session, v, p)
+	}
 	var open usbFetchOpen
 	switch {
 	case len(p) == 6 && publicDownloadURL(gs(p, "url")):
@@ -264,35 +321,26 @@ func (a *App) startUSBFetch(session *Session, v usbVolume, p M) (M, error) {
 	if open == nil || session.publicID == "" {
 		return nil, E("usb_invalid")
 	}
-	state := &a.usbFetch
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if old := state.job; old != nil {
-		old.mu.Lock()
-		busy := old.active()
-		old.mu.Unlock()
-		if busy {
-			return nil, E(dropUSBBusy, 429)
+	realm := a.svc.usbRealm()
+	if realm == "" {
+		return nil, E("usb_source", 409)
+	}
+	kind := "https"
+	if p["peer"] != nil {
+		kind = "peer"
+	}
+	return a.enqueueUSB(session, kind, func(ctx context.Context, job *usbFetchJob) error {
+		if a.svc.usbRealm() != realm {
+			return errUSBSource
 		}
-	}
-	ctx, cancel := context.WithDeadline(session.lifetime, session.expires)
-	ctx, stop, err := a.svc.usbSubscribe(ctx)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	job := &usbFetchJob{owner: session.publicID, id: randHex(16), phase: "connecting", total: -1, wake: make(chan struct{}, 1), cancel: stop}
-	state.job = job
-	result := job.snapshot()
-	go func() {
-		defer cancel()
-		defer stop()
-		realm := a.svc.usbRealm()
 		body := &usbFetchBody{ctx: ctx, job: job, open: open, verify: func() bool { return ctx.Err() == nil && a.svc.usbRealm() == realm && ctx.Err() == nil }}
 		defer body.close()
 		err := errUSBSource
 		if realm != "" && ctx.Err() == nil && (p["peer"] == nil || gs(gm(p, "peer"), "realm") == realm) {
-			go watchUSBRealm(ctx, realm, a.svc.usbRealm, cancel, 10*time.Second)
+			go watchUSBRealm(ctx, realm, a.svc.usbRealm, job.cancel, 10*time.Second)
+			if restart {
+				return a.usbResumeFile(v, dir, name, session.user, realm, p, body)
+			}
 			err = body.connect()
 		}
 		if err == nil {
@@ -313,8 +361,63 @@ func (a *App) startUSBFetch(session *Session, v usbVolume, p M) (M, error) {
 				a.svc.profileGate.RUnlock()
 			}
 		}
+
+		return err
+	})
+}
+
+// Queued work has the same absolute deadline, owner and profile cancellation
+// as an active transfer. Unstarted URLs never leave the closure.
+func (a *App) enqueueUSB(session *Session, kind string, run func(context.Context, *usbFetchJob) error) (M, error) {
+	if session.publicID == "" || session.lifetime == nil {
+		return nil, E("usb_invalid")
+	}
+	f := &a.usbFetch
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	busy := false
+	if old := f.job; old != nil {
+		old.mu.Lock()
+		busy = old.active()
+		old.mu.Unlock()
+		if busy && (old.owner != session.publicID || len(f.waiting) >= 7) {
+			return nil, E(dropUSBBusy, 429)
+		}
+	}
+	ctx, cancel := context.WithDeadline(session.lifetime, session.expires)
+	ctx, stop, err := a.svc.usbSubscribe(ctx)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	job := &usbFetchJob{owner: session.publicID, kind: kind, id: randHex(16), phase: "connecting", total: -1, wake: make(chan struct{}, 1), cancel: cancel}
+	job.release = func() { stop(); cancel() }
+	job.run = func() error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return run(ctx, job)
+	}
+	if busy {
+		f.waiting = append(f.waiting, job)
+		f.job.mu.Lock()
+		defer f.job.mu.Unlock()
+		return f.view(), nil
+	}
+	f.recent = nil
+	f.job = job
+	result := f.view()
+	go f.drain(job)
+	return result, nil
+}
+
+func (f *usbFetchState) drain(job *usbFetchJob) {
+	for {
+		err := job.run()
+		job.release()
+		f.mu.Lock()
 		job.mu.Lock()
-		defer job.mu.Unlock()
+		job.run, job.release = nil, nil
 		job.interrupt = nil
 		job.cancel = nil
 		switch {
@@ -327,6 +430,8 @@ func (a *App) startUSBFetch(session *Session, v usbVolume, p M) (M, error) {
 			job.failure = "usb_source"
 			if e, ok := asError(err); ok {
 				switch e.Msg {
+				case "usb_archive", "usb_conflict", "usb_changed", "usb_pending", "usb_exists", "usb_checkpoint":
+					job.failure = e.Msg
 				case dropUSBExists:
 					job.failure = "usb_exists"
 				case dropUSBPrivate:
@@ -342,6 +447,20 @@ func (a *App) startUSBFetch(session *Session, v usbVolume, p M) (M, error) {
 				}
 			}
 		}
-	}()
-	return result, nil
+		if len(f.waiting) == 0 {
+			job.mu.Unlock()
+			f.mu.Unlock()
+			return
+		}
+		f.recent = append(f.recent, job.snapshot())
+		if len(f.recent) > 8 {
+			f.recent = f.recent[1:]
+		}
+		job.mu.Unlock()
+		job = f.waiting[0]
+		f.job = job
+		f.waiting[0] = nil
+		f.waiting = f.waiting[1:]
+		f.mu.Unlock()
+	}
 }
