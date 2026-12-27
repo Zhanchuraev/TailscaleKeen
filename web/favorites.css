@@ -1,0 +1,8 @@
+#favorite-toggle[aria-pressed="true"] .icon { fill: currentColor; }
+#favorite-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+#nav-favorites { border-bottom: 1px solid var(--line); }
+#nav-favorites .favorite-current { background: var(--raised); box-shadow: inset 3px 0 var(--blue); }
+@media (forced-colors: active) {
+    #nav-favorites .favorite-current { border-inline-start: 3px solid Highlight; }
+    #favorite-toggle[aria-pressed="true"] { color: Highlight; }
+}

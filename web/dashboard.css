@@ -1,0 +1,129 @@
+/* The monitor uses the native panel's two columns, 24 px insets and
+   six-dot grips. Other sections retain their full-width workspace. */
+#main.page-overview {
+ --dash-bg: #121926;
+ background: var(--dash-bg);
+ min-height: calc(100dvh - 64px);
+ padding: 24px 32px 36px 24px;
+ container: dashboard / inline-size;
+}
+:root[data-theme=light] #main.page-overview { --dash-bg: #eceeef; }
+.page-overview .page-intro { align-items:center; gap:12px 20px; margin-bottom:20px; }
+.page-overview .title-row, .page-overview .page-intro h1 { margin:0; }
+.page-overview .page-intro .actions { gap:8px; padding:0; }
+.page-overview .page-intro .icon { width:20px; height:20px; }
+.page-overview .page-intro button:not(.primary):not(.quiet):not(.icon-button) { background:var(--surface); }
+.page-overview .page-intro button:hover { border-color:var(--link); }
+.page-overview #mon-summary, .page-overview .dash-card {
+ margin:0;
+ background:var(--surface);
+ border:0;
+ border-radius:8px;
+}
+.page-overview #mon-summary { margin-bottom:24px; padding:14px 24px; }
+.page-overview #mon-summary:hover { box-shadow:inset 0 0 0 1px var(--blue); }
+.dash-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px 12px; }
+.page-overview .dash-card {
+ padding:24px;
+ position:relative;
+ container:network-card / inline-size;
+ overflow-wrap:anywhere;
+}
+.dash-card.dash-wide { grid-column:1 / -1; }
+.page-overview .dash-card > .section-heading {
+ display:flex; align-items:center; justify-content:flex-start; gap:4px 12px;
+ margin:0 0 18px; padding-right:34px;
+}
+.page-overview .dash-card > .section-heading h2 {
+ line-height:24px; letter-spacing:.04em; font-weight:700; margin-right:auto;
+}
+.page-overview .dash-card .network-head { flex-wrap:wrap; }
+.page-overview .dash-card .stat-row { border-bottom:none; padding-bottom:0; margin-bottom:0; }
+.dash-card .definition dd { min-width:0; overflow-wrap:anywhere; }
+.dash-card .job-link { text-align:left; overflow-wrap:anywhere; }
+.dash-grip.icon-button {
+ position:absolute; top:14px; right:10px;
+ width:44px; height:44px; min-width:44px;
+ color:var(--muted); cursor:grab; touch-action:none;
+ user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
+}
+.dash-grip:hover, .dash-grip:focus-visible { color:var(--link); }
+.dash-source .dash-grip { cursor:grabbing; }
+.dash-card.dash-source { opacity:.62; }
+.dash-card.dash-drop {
+ box-shadow:inset 0 0 0 2px var(--blue);
+ background:color-mix(in srgb,var(--blue) 8%,var(--surface));
+}
+.dash-marker {
+ pointer-events:none; position:fixed; z-index:90; left:0; top:0;
+ background:var(--action); color:#fff; font-weight:500;
+ padding:7px 12px; border-radius:4px; box-shadow:var(--shadow);
+ max-width:calc(100vw - 16px); overflow-wrap:anywhere;
+}
+#dashboard-layout { width:min(520px,calc(100vw - 24px)); max-height:calc(100dvh - 32px); overscroll-behavior:contain; }
+#dashboard-layout .dialog-head .icon-button { flex:none; }
+.dash-list { padding:0; margin:18px 0 12px; list-style:none; border-top:1px solid var(--line); }
+.dash-list li { display:flex; align-items:center; gap:4px; border-bottom:1px solid var(--line); }
+#dashboard-layout .dash-list label {
+ flex:1; display:flex; flex-direction:row; align-items:center; min-height:52px;
+ gap:12px; font-size:14px; line-height:20px; color:var(--text); margin:0; padding:6px 0;
+ overflow-wrap:anywhere; cursor:pointer;
+}
+#dashboard-layout .dash-list input {
+ width:17px; height:17px; margin:0; appearance:auto; flex:none;
+ accent-color:var(--blue); cursor:pointer;
+}
+#dashboard-layout .dash-list input::after { content:none; }
+.dash-list button { flex:none; min-width:44px; min-height:44px; }
+#dashboard-layout .dash-info, #dashboard-layout .dash-message { font-size:13px; margin-bottom:8px; }
+.dash-message:empty { display:none; }
+#dashboard-layout .dialog-actions { margin-top:20px; flex-wrap:wrap; gap:8px; }
+#dashboard-layout [data-defaults] { margin-left:auto; }
+/* Keep both series together below the time range on a narrow chart. */
+@container network-card (max-width:620px) {
+ .dash-card #traffic-chart figcaption {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 10px;
+ }
+ .dash-card #traffic-chart figcaption > time { justify-self:end; }
+ .dash-card #traffic-chart figcaption > strong { min-width:0; }
+ .dash-card #traffic-chart .traffic-rx { grid-column:1; }
+ .dash-card #traffic-chart .traffic-tx { justify-self:end; justify-content:end; }
+}
+@container network-card (max-width:355px) {
+ .dash-card #traffic-chart figcaption { display:flex; }
+ .dash-card #traffic-chart figcaption > strong { flex-basis:100%; }
+ .dash-card #traffic-chart figcaption > time { flex-basis:100%; }
+ .dash-card #traffic-chart .traffic-tx { justify-content:start; }
+}
+@container dashboard (max-width:825px) {
+ .dash-grid { grid-template-columns:minmax(0,1fr); gap:16px; }
+ .page-overview #mon-summary { margin-bottom:16px; }
+}
+@media (max-width:760px) {
+ #main.page-overview {
+  padding:20px max(12px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));
+ }
+ .page-overview .page-intro { margin:0 4px 16px 8px; gap:8px; }
+ .page-overview .title-row { gap:4px; }
+ .page-overview .title-row h1 { font-size:22px; line-height:28px; }
+ .page-overview .title-row #refresh { min-width:44px; height:44px; }
+ .page-overview .page-intro .actions { gap:4px; flex:1 1 100%; }
+ .page-overview .page-intro .actions button { padding:6px 8px; flex:1 1 auto; min-height:44px; }
+ .page-overview .page-intro .actions .icon { display:none; }
+ .page-overview #mon-summary { gap:6px 14px; padding:14px 16px; }
+ .page-overview #mon-summary .mon-counts { order:3; flex-basis:100%; gap:4px 14px; }
+ .page-overview .dash-card { padding:20px 16px; }
+ .page-overview .dash-card > .section-heading { padding-right:30px; margin-bottom:14px; }
+ .dash-grip.icon-button { top:10px; right:4px; }
+ #dashboard-layout { padding:20px; }
+ #dashboard-layout .dialog-actions button { min-height:44px; }
+ #dashboard-layout [data-defaults] { margin-left:0; }
+}
+@media (max-width:374px) {
+ .page-overview .title-row h1 { font-size:20px; }
+ .page-overview .page-intro .actions button { font-size:13px; padding-inline:4px; }
+ .page-overview .dash-card { padding-inline:14px; }
+ #dashboard-layout { padding:16px; }
+ #dashboard-layout .dash-list label { gap:8px; }
+ .dash-list li { gap:0; }
+}

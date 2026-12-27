@@ -2,7 +2,7 @@
 
 [User guide](../../README.md) · [Скриншоты на русском](README.ru.md)
 
-The network map shows TailscaleKeen 1.11.1. Ports and services shows TailscaleKeen 1.10.0 in Chrome. The other screens show 1.3.1. Device names, domains, addresses and log entries are fictional. Client versions and check results are illustrative. Select an image to open it at full size.
+The system monitor and its layout controls show version 2.6.0. The network map shows TailscaleKeen 1.11.1. Ports and services shows TailscaleKeen 1.10.0 in Chrome. The other screens show 1.3.1. Device names, domains, addresses and log entries are fictional. Client versions and check results are illustrative. Select an image to open it at full size.
 
 - [Monitor and devices](#monitor)
 - [Subnet routes, DNS and device access](#routing)
@@ -28,6 +28,8 @@ The monitor shows tunnel status and recent operations. Open a device card to set
 **System monitor**
 
 [![System monitor](en/overview.png)](en/overview.png)
+
+[Customize tiles on a phone](en/layout.png)
 
 **Network map in TailscaleKeen 1.11.1**
 

@@ -1,0 +1,78 @@
+/* Keep the drawer and toolbar aligned with each other, even on a short phone. */
+@media (max-width:760px) {
+  :root {
+    --phone-edge: 12px;
+    --phone-gutter: 20px;
+    --phone-top: calc(64px + env(safe-area-inset-top, 0px));
+    --phone-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  html { scroll-padding-top: calc(var(--phone-top) + 10px); }
+  .topbar {
+    height: var(--phone-top);
+    padding: env(safe-area-inset-top, 0px) max(var(--phone-edge), env(safe-area-inset-right, 0px)) 0 max(var(--phone-edge), env(safe-area-inset-left, 0px));
+  }
+  .top-actions, .drawer-tools { gap: 2px; }
+  .topbar .icon-button, .drawer-tools .icon-button, .dialog-head .icon-button {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+  }
+  .workspace { padding-top: var(--phone-top); }
+  .sidebar, .menu-scrim:not([hidden]) { top: var(--phone-top); }
+  .sidebar { height: calc(100dvh - var(--phone-top)); }
+  #nav {
+    overscroll-behavior: contain;
+    padding: 0 0 max(12px, var(--phone-bottom)) env(safe-area-inset-left, 0px);
+    scroll-padding-bottom: max(12px, var(--phone-bottom));
+  }
+  #nav a { min-height: 44px; }
+  .settings-drawer {
+    padding: 0 max(22px, env(safe-area-inset-right, 0px)) max(24px, var(--phone-bottom)) max(22px, env(safe-area-inset-left, 0px));
+    overscroll-behavior: contain;
+    scroll-padding-top: var(--phone-top);
+  }
+  .drawer-tools {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    height: var(--phone-top);
+    padding-top: env(safe-area-inset-top, 0px);
+    margin: 0 calc(var(--phone-edge) - 22px) 20px 0;
+    background: var(--bg);
+  }
+  .drawer-links { gap: 0; }
+  .drawer-links a { display: flex; align-items: center; min-height: 44px; }
+  .settings-bottom button, dialog .dialog-actions > button,
+  dialog .form-actions > :is(button,.button) { min-height: 44px; }
+  #toasts { bottom: max(15px, var(--phone-bottom)); }
+
+  /* Do not resize a page when the virtual keyboard focuses a small text field. */
+  :is(#main,dialog,.login-box) :is(input:not([type=checkbox],[type=radio],[type=file],[type=range],[type=color]),textarea) {
+    font-size: 16px;
+    scroll-margin-bottom: 16px;
+  }
+  #main:not(.page-overview) {
+    padding-left: max(var(--phone-gutter), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--phone-gutter), env(safe-area-inset-right, 0px));
+    padding-bottom: max(32px, var(--phone-bottom));
+  }
+  #main:not(.page-overview) :is(form,.surface,.node-choice,.lan-state,#serve-content) > button,
+  #main:not(.page-overview) :is(.actions,.form-actions) > a,
+  #main:not(.page-overview) .section-heading > .icon-button {
+    min-height: 44px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  #main:not(.page-overview) :is(.actions,.form-actions) > a { display: inline-flex; align-items: center; }
+  #main:not(.page-overview) .section-heading > .icon-button { min-width: 44px; }
+  #main .peer-table button.copy-address { width: 44px; min-width: 44px; height: 44px; }
+  #main .peer-table .address-line > span { overflow-wrap: anywhere; }
+  #main .table-wrap { overscroll-behavior-inline: contain; scroll-padding-inline: 8px; }
+}
+@media (max-width:380px) {
+  :root { --phone-edge: 8px; --phone-gutter: 16px; }
+  #device-dialog { padding: 16px; }
+  .dialog-head { gap: 8px; }
+  .dialog-head h2 { padding-right: 0; }
+}

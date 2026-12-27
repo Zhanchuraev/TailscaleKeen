@@ -6,7 +6,19 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
-## TailscaleKeen 2.0.0
+## TailscaleKeen 2.6.0
+
+Open **Status → System monitor** and select **Customize**. Choose the tiles you want, use the arrows to change the order, then select **Save**. Choose **Restore defaults → Save** to bring all five tiles back. Network health and warnings stay visible.
+
+- Drag the six dots at the top right of a tile onto another tile. Dropping saves the order immediately. Press Escape before dropping to cancel. A tap opens the layout dialog with that tile selected.
+- Use Tab to focus a handle, then press Alt + ↑ or Alt + ↓ to move the tile. On a phone, swipe outside the handle to scroll.
+- Select the star next to search to pin the current section at the top of the menu. Select it again to remove the shortcut from **Favourites**.
+
+Layout and favourites are local to the current browser, panel origin and login. Clearing site data resets them. Tailscale settings and routes remain unchanged.
+
+[System monitor](docs/screenshots/en/overview.png) · [Mobile layout controls](docs/screenshots/en/layout.png)
+
+## Features introduced in 2.0
 
 Upgrading the panel preserves the Tailscale client, existing routes and access policies. All new actions are opt-in. Start by inspecting the map and overlapping routes.
 

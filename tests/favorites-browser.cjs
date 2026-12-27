@@ -1,0 +1,165 @@
+const {before, after, test} = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const {chromium} = require('playwright');
+
+const web = path.resolve(__dirname, '../web');
+const origin = 'http://favorites.test';
+let browser;
+before(async () => { browser = await chromium.launch({channel:process.env.TSK_CHROMIUM_CHANNEL}); });
+after(async () => { await browser?.close(); });
+
+async function fixture(t, width = 1280, lang = 'ru') {
+    const context = await browser.newContext({viewport:{width,height:720}, colorScheme:lang === 'ru' ? 'dark' : 'light'});
+    const page = await context.newPage();
+    const errors = [];
+    const state = {user:'one'};
+    page.setDefaultTimeout(5000);
+    context.on('weberror', err => errors.push(err.error().message));
+    t.after(async () => {
+        await context.close();
+        assert.deepEqual(errors, []);
+    });
+    await context.route('**/*', route => {
+        const request = route.request(), url = new URL(request.url());
+        if (url.origin !== origin || request.method() !== 'GET') {
+            errors.push(request.url());
+            return route.abort();
+        }
+        if (url.pathname === '/') return route.fulfill({path:path.join(web, 'index.html')});
+        if (url.pathname.startsWith('/static/')) return route.fulfill({path:path.join(web,url.pathname.slice(8))});
+        const send = json => route.fulfill({json});
+        switch (url.pathname) {
+            case '/api/session': return send({configured:true, authenticated:true, user:state.user, csrf:'sample', version:'2.6.0'});
+            case '/api/dashboard': return send({
+                panel_version:'2.6.0', config:{auth_source:'Local', port:8092}, system:{},
+                tailscale:{backend_state:'Running', online:true, version:'1.106.6', health:[], prefs:{},
+                    self:{ID:'self', HostName:'Router'}, peers:[]},
+                devices:{}, jobs:[],
+            });
+            case '/api/update-notices': return send({client:{status:'ok'}, panel:{status:'ok'}});
+            case '/api/egress': return send({choices:[],current:{target:'system',label:'System'}});
+            case '/api/public-routes': return send({lists:[],rules:[],active:[]});
+            case '/api/panel-update-status': return send({});
+            default: errors.push(url.pathname); return route.fulfill({status:404,json:{}});
+        }
+    });
+    await page.goto(origin + '/?lang=' + lang + '#overview');
+    const toggle = page.locator('#favorite-toggle');
+    await toggle.waitFor();
+    return {page, state, toggle, shortcuts:page.locator('#favorite-links a')};
+}
+
+for (const [width, lang] of [[320,'ru'], [390,'en']]) {
+    test('mobile favourites fit the toolbar and preserve menu focus at ' + width, async t => {
+        const {page, toggle, shortcuts} = await fixture(t,width,lang);
+        assert.match(await toggle.getAttribute('aria-label'), lang === 'ru' ? /Избранное/ : /Favourites/);
+        await page.evaluate(() => document.fonts.ready);
+        const rects = await page.locator('.brand,.top-actions button').evaluateAll(nodes =>
+            nodes.map(el => el.getBoundingClientRect()));
+        for (let i=1;i<rects.length;i++) {
+            assert.ok(rects[i-1].right <= rects[i].left && rects[i].right <= width);
+        }
+        await toggle.press('Enter');
+        assert.equal(await toggle.getAttribute('aria-pressed'),'true');
+        await page.locator('#menu').click();
+        await shortcuts.click();
+        assert.equal(await page.locator('#menu').getAttribute('aria-expanded'), 'false');
+        assert.equal(await page.evaluate(() => document.activeElement.id), 'main');
+        await page.locator('#menu').click();
+        await page.locator('#nav a[data-page=routes]').click();
+        await page.locator('#dns-form').waitFor();
+        assert.equal(await toggle.getAttribute('aria-pressed'),'false');
+        await page.locator('#menu').click();
+        await shortcuts.click();
+        await page.locator('#overview-state').waitFor();
+        assert.equal(await page.locator('#menu').getAttribute('aria-expanded'), 'false');
+        assert.equal(await page.locator('#nav [aria-current=page]').count(),1);
+        await toggle.press('Space');
+        assert.equal(await page.locator('#nav-favorites').count(),0);
+    });
+}
+
+test('favourites survive reload, user and language changes, and collapsed navigation', async t => {
+    const {page, state, toggle, shortcuts} = await fixture(t);
+    await toggle.click();
+    await page.locator('#nav a[data-page=routes]').click();
+    await page.locator('#dns-form').waitFor();
+    await toggle.click();
+    assert.deepEqual(await shortcuts.allTextContents(), ['Системный монитор','Подсети и DNS']);
+    const fold = page.locator('#nav-favorites .rail-group');
+    await fold.click();
+    await page.reload();
+    await fold.waitFor();
+    assert.equal(await fold.getAttribute('aria-expanded'),'false');
+    await page.locator('#collapse-menu').click();
+    await fold.press('Enter');
+    assert.equal(await shortcuts.last().evaluate(a => document.activeElement === a),true);
+    assert.equal(await fold.getAttribute('aria-expanded'),'true');
+    state.user = 'two';
+    await page.reload();
+    await toggle.waitFor();
+    assert.equal(await shortcuts.count(),0);
+    state.user = 'one';
+    await page.goto(origin+'/?lang=en#routes');
+    await shortcuts.first().waitFor();
+    assert.equal(await shortcuts.last().innerText(),'Subnets and DNS');
+    await toggle.click();
+    assert.equal(await shortcuts.count(),1);
+    assert.equal(await shortcuts.getAttribute('href'),'#overview');
+});
+
+test('navigation through favourites respects unsaved DNS settings', async t => {
+    const {page, toggle, shortcuts} = await fixture(t);
+    await toggle.click();
+    await page.locator('#nav a[data-page=routes]').click();
+    const dns = page.locator('#dns-form [name=accept_dns]');
+    await dns.check();
+    await page.locator('#dns-form .draft-actions').waitFor();
+    const dismissed = new Promise(resolve => page.once('dialog', async d => {
+        await d.dismiss();
+        resolve(d.type());
+    }));
+    await shortcuts.click();
+    assert.equal(await dismissed,'confirm');
+    await page.waitForURL(/#routes$/);
+    assert.equal(await dns.isChecked(),true);
+    page.once('dialog', d => d.accept());
+    await shortcuts.click();
+    await page.locator('#overview-state').waitFor();
+});
+
+test('only known section names can create links in favourites', async t => {
+    const {page, toggle, shortcuts} = await fixture(t);
+    await page.evaluate(() => localStorage.setItem('ts-panel-favorites-v1:one', JSON.stringify({
+        items:['overview', 'overview', ['routes'], '__proto__', '"><img src=x>', 'removed', null],
+    })));
+    await page.reload();
+    await toggle.waitFor();
+    assert.equal(await shortcuts.count(),1);
+    assert.equal(await shortcuts.getAttribute('href'),'#overview');
+    await page.evaluate(() => localStorage.setItem('ts-panel-favorites-v1:one','{'));
+    await page.reload();
+    await toggle.waitFor();
+    assert.equal(await shortcuts.count(),0);
+    await toggle.click();
+    assert.equal(await shortcuts.count(),1);
+});
+
+test('favourites sync across tabs without discarding the active editor', async t => {
+    const {page, toggle, shortcuts} = await fixture(t);
+    const editor = await page.context().newPage();
+    editor.setDefaultTimeout(5000);
+    await editor.goto(origin+'/?lang=en#routes');
+    const dns = editor.locator('#dns-form [name=accept_dns]');
+    await dns.check();
+    await toggle.click();
+    await editor.locator('#favorite-links a[href="#overview"]').waitFor();
+    await editor.locator('#favorite-toggle').click();
+    await shortcuts.nth(1).waitFor();
+    assert.deepEqual(await shortcuts.allTextContents(),['Системный монитор','Подсети и DNS']);
+    await toggle.click();
+    await editor.locator('#favorite-links a[href="#overview"]').waitFor({state:'detached'});
+    assert.equal(await dns.isChecked(),true);
+    assert.equal(await editor.locator('#dns-form .draft-actions').isVisible(),true);
+});

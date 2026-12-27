@@ -72,6 +72,7 @@ function initSettingsSearch(){
   ['monitor','[data-mon="events"]','События сети','журнал сбои оповещения предупреждения alerts failures'],
   ['monitor','[data-mon="recovery"]','Восстановление','автовосстановление перезапуск маршрутов dns температура automatic recovery restart alerts'],
   ['monitor','h1','Состояние сети','мониторинг задержка потери доступность latency loss'],
+  ['overview','#dashboard-edit','Настройка монитора','блоки виджеты плитки переместить порядок скрыть перетащить dashboard layout customize tiles widgets reorder'],
   ['overview','h1','Системный монитор','обзор статус трафик скорость температура датчик cpu soc temperature traffic status dashboard'],
   ['topology','#page-title','Карта сети','устройства связь скорость задержка топология network topology map connections devices speed ping direct derp peer relay'],
   ['path-choice','#page-title','Приоритет сетей','конфликты подсетей пути приоритеты zerotier overlaps network priority'],

@@ -713,6 +713,7 @@ const enMessages = {
     "Получатель недоступен. Обновите список устройств.": "The recipient is unavailable. Refresh the device list.",
     "К содержимому": "Skip to content",
     "Системный монитор": "System monitor",
+    "Настройка монитора": "Customize monitor",
     "Выход в интернет": "Internet access",
     "Клиенты": "Devices",
     "Подсети и DNS": "Subnets and DNS",

@@ -1,5 +1,21 @@
 # Изменения
 
+## 2.6.0
+
+**Русский**
+
+- В системном мониторе можно менять порядок пяти блоков и скрывать ненужные. Потяните блок за шесть точек или нажмите **Настроить**. Доступны стрелки, сочетания Alt + ↑ / ↓ и возврат к исходному виду. Сводка сети и предупреждения всегда видны.
+- Звезда рядом с поиском закрепляет раздел в **Избранном**. Избранное и раскладка сохраняются в браузере отдельно для каждого адреса панели и пользователя.
+- Обновлены светлое и тёмное оформление, размещение блоков и легенда графика. На телефоне стало проще открыть меню, скопировать IP и нажать кнопки в диалогах.
+- Обновляется только панель. Версия клиента, публикации, разрешения и маршруты сохраняются.
+
+**English**
+
+- Reorder or hide five system monitor tiles. Drag a six-dot handle or select **Customize** to use the arrows, choose visible tiles and restore defaults. Focus a handle and press Alt + ↑ / ↓ to reorder by keyboard. Network health and warnings stay visible.
+- Use the star next to search to pin a section to **Favourites**. Layout and shortcuts are stored in the browser per panel origin and user.
+- Updated light and dark layouts and chart legends. Larger tap targets make mobile navigation, address copying and dialogs easier to use.
+- This panel update preserves the client, published routes and access settings.
+
 ## 2.0.1
 
 **Русский**
