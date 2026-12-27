@@ -198,6 +198,14 @@ func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error),
 	origins := []M{}
 	byKey := map[string]M{}
 	for _, r := range rows {
+		// Inbound file requests are issued and managed only in the local
+		// panel. A remote publishing grant covers download links only.
+		if _, upload := nativeInteger(r["uploadMiB"], 1, 2048); upload {
+			if (op == "copy" || op == "revoke") && gs(p, "id") == gs(r, "id") {
+				return nil, E(fleetStale, 409)
+			}
+			continue
+		}
 		l := M{}
 		for _, k := range []string{"id", "name", "domain", "folder", "active", "available", "protected", "expires", "downloads", "limit", "exhausted", "setup"} {
 			l[k] = r[k]

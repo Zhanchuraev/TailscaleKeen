@@ -405,3 +405,18 @@ for(const [width,lang] of [[320,'ru'],[1440,'en']])test('shared addresses and DN
  assert.match(txt,/one.example.org/);assert.match(txt,/two.example.org/);assert.doesNotMatch(txt,/other.example/);
  assert.deepEqual(state.plans,[]);await fits(page);
 });
+test('exact aggregation is opt in and survives re-editing a draft',async t=>{
+ const {page,state}=await fixture(t,{...catalog,width:390});
+ await page.click('#panel-dns [data-import]');
+ await page.fill(dlg+' [name=labelText]','Pair');
+ await page.fill(dlg+' textarea','1.1.1.2\n1.1.1.3');
+ const field=page.locator(dlg+' [name=compact]');
+ assert.equal(await field.isChecked(),false);
+ await field.check();await page.click(save);
+ await page.click('[data-edit]');
+ assert.equal(await field.isChecked(),true);
+ await page.click(save);await page.click(submit);
+ await review(page);
+ assert.equal(state.plans.at(-1).params.catalog.at(-1).compact,true);
+ assert.equal(state.applies.length,0);
+});

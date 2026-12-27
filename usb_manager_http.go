@@ -12,7 +12,7 @@ import (
 )
 
 // Listing, uploading and sending never use host paths supplied by the
-// browser. Downloads only serve a previously selected file as an attachment.
+// browser. Downloads default to an attachment and require an exact file stamp.
 func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func() ([]usbVolume, error)) {
 	fail := func(err error) { a.write(w, r, errReply(err, "usb_invalid")) }
 	op := r.URL.Path
@@ -118,7 +118,8 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 		return
 	}
 	if download {
-		if len(p) != 3 || r.ContentLength != 0 || len(r.Header.Values("Range")) > 1 || strings.Contains(r.Header.Get("Range"), ",") {
+		preview := len(p) == 4 && gs(p, "preview") == "1"
+		if !preview && len(p) != 3 || r.ContentLength != 0 || len(r.Header.Values("Range")) > 1 || strings.Contains(r.Header.Get("Range"), ",") {
 			fail(E("usb_invalid"))
 			return
 		}
@@ -145,6 +146,10 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 		securityHeaders(h)
 		h.Set("Cache-Control", "no-store")
 		h.Set("Content-Security-Policy", "default-src 'none'; sandbox; frame-ancestors 'none'")
+		if preview {
+			serveUSBPreview(w, r, f, file, st)
+			return
+		}
 		h.Set("Content-Type", "application/octet-stream")
 		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(file)}))
 		h.Set("ETag", "\""+stamp+"\"")

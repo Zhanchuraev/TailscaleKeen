@@ -55,7 +55,7 @@ func lanNormalize(p M) (M, error) {
 		bkey = "bridges"
 	}
 	for key := range p {
-		if key != bkey && key != "mode" && key != "devices" && key != "subnets" && key != "grants" && key != "public_groups" && key != "public_sources" && key != "public_lists" && key != "public_dns" && key != "peer_grants" && key != "device_modes" && key != "limits" {
+		if key != bkey && key != "mode" && key != "devices" && key != "subnets" && key != "grants" && key != "public_groups" && key != "public_sources" && key != "public_lists" && key != "public_primary" && key != "public_dns" && key != "peer_grants" && key != "device_modes" && key != "limits" {
 			return nil, E("Укажите режим, сегменты LAN, устройства и подсети")
 		}
 	}
@@ -200,6 +200,11 @@ func lanNormalize(p M) (M, error) {
 		// lanApplyGroups validates saved groups as well as the final rows.
 		m["public_groups"] = raw
 		if err := lanApplyGroups(m); err != nil {
+			return nil, err
+		}
+	}
+	if raw, present := p["public_primary"]; present {
+		if err := lanPreferences(m, raw, true); err != nil {
 			return nil, err
 		}
 	}
@@ -388,6 +393,11 @@ func (n *networkRuntime) lanWanted(params, snap, prior M) (M, error) {
 	if _, ok := params["public_groups"]; !ok && prior["public_groups"] != nil {
 		return nil, E(lanGroupsStale, 409)
 	}
+	if _, present := params["public_primary"]; !present && gs(c, "mode") == "selected" && prior["public_primary"] != nil {
+		if err := lanPreferences(c, prior["public_primary"], false); err != nil {
+			return nil, err
+		}
+	}
 	base := lanGroupBase(prior)
 	if c["bridges"] == nil && prior["bridges"] != nil {
 		return nil, E("Обновите страницу и проверьте выбранные сегменты", 409)
@@ -545,6 +555,9 @@ func (n *networkRuntime) lanPreview(params M) (M, error) {
 		add("Через Tailscale из остальных сегментов", "По системным правилам", "Закрыто к указанным подсетям")
 	}
 	lanGroupPreview(prior, wanted, snap, add)
+	for _, k := range netUnique(append(netSorted(gm(prior, "public_primary")), netSorted(gm(wanted, "public_primary"))...)) {
+		add("Приоритет списка · "+k, gs(gm(prior, "public_primary"), k), gs(gm(wanted, "public_primary"), k))
+	}
 	before, after := lanGrants(prior), lanGrants(wanted)
 	for _, row := range netUnique(append(netSorted(before), netSorted(after)...)) {
 		add("Режим доступа · "+row, lanModeName(prior, row), lanModeName(wanted, row))

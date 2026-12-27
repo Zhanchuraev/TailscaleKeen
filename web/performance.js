@@ -161,9 +161,13 @@ const panelPerformance=(()=>{
   const latency=s=>s.answers>0&&Number.isFinite(s.rtt)?s.rtt:null;
   const peak=Math.max(0,...series.flatMap(slots=>slots?.map(latency)||[]));
   const scale=Math.max(1,Math.ceil(peak));
+  const reports=[],traces=[];
+  const samples=series.flatMap(list=>list?.map(s=>value(s.metrics,f[2]))||[]).filter(Number.isFinite);
+  const low=Math.min(0,...samples),high=Math.max(100,...samples);
   const rows=routers.map((r,index)=>{
    const slots=series[index],links=actions(index);
    if(!slots){
+    reports.push([r.name,r.ready?t('Нет данных','No data'):r.status]);
     const name=`<th scope="row">${E(r.name)}${links}</th>`;
     return `<tr>${name}<td colspan="7">${E(!r.ready?r.status:t('Нет замеров за час. Нужна панель 1.49 или новее.','No hourly data. Requires panel 1.49 or later.'))}</td></tr>`;
    }
@@ -174,6 +178,15 @@ const panelPerformance=(()=>{
    const metrics=slots.at(-1).metrics;
    const warn=indicators(metrics,loss);
    if(online<100)warn.push(t('Были отключения','Disconnects observed'));
+   const values=slots.map((s,i)=>[i,value(s.metrics,f[2])]);
+   const temps=values.map(pair=>pair[1]).filter(Number.isFinite);
+   const max=temps.length?Math.max(...temps):null;
+   if(max>=85)warn.push(t('Высокая температура. Проверьте охлаждение','High temperature. Check cooling'));
+   if(ms>=150)warn.push(t('Высокая задержка. Сравните Direct и DERP','High latency. Compare Direct and DERP'));
+   if(attempts>=3&&loss>10)warn.push(t('Проверьте потери до узла и MTU пути','Check peer packet loss and path MTU'));
+   const readings=f.map(field=>fmt(value(metrics,field),field[3]));
+   reports.push([r.name,date(r.performance.at),health+' '+fmt(online,'%'),rtt+' '+fmt(ms,' ms'),lossText+' '+fmt(loss,'%'),...readings.map((n,i)=>f[i][1]+' '+n),t('Пик температуры','Peak temperature')+' '+fmt(max,' °C'),...warn]);
+   if(temps.length)traces.push('<div class="fleet-trace"><strong>'+E(r.name)+'</strong><span>'+t('Пик','Peak')+' '+fmt(max,' °C')+'</span>'+plot(values,1,0,11,low,high,r.name+' · '+headers[6]+' · '+fmt(max,' °C'))+'</div>');
    const graph=(getter,n,unit,limit,title)=>{
     const values=slots.map((s,i)=>[i,getter(s)]);
     return fmt(n,unit)+plot(values,1,0,11,0,limit,r.name+' · '+title+' · '+fmt(n,unit));
@@ -189,8 +202,17 @@ const panelPerformance=(()=>{
   root.innerHTML=`<h2>${t('Последний час','Last hour')}</h2>
    <p class="mon-note">${t('Графики по пять минут. «В сети» — доля успешных замеров состояния Tailscale. Задержка и потери относятся к первому узлу проверки каждого роутера. Пропуски не учитываются.','Five-minute intervals. Online is the fraction of samples with Tailscale connected. Latency and loss use each router’s first probe target. Gaps are excluded.')}</p>
    ${peak?`<p class="mon-note" data-latency-scale>${t('Общая шкала задержки','Shared latency scale')} · 0–${fmt(scale,t(' мс',' ms'))}</p>`:''}
+   <div class="form-actions"><button type="button" data-report>${t('Скачать отчёт','Download report')}</button></div>
    <table class="perf-compare"><thead><tr>${headers.map(x=>`<th scope="col">${x}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>
-   <p class="mon-note">${t('Ресурсы за последние пять минут. В столбце Tailscale указаны доля процессора и физическая память клиента.','Resources over the last five minutes. Tailscale shows the client’s CPU share and resident memory.')}</p>`;
+   <p class="mon-note">${t('Ресурсы за последние пять минут. В столбце Tailscale указаны доля процессора и физическая память клиента.','Resources over the last five minutes. Tailscale shows the client’s CPU share and resident memory.')}</p>
+   ${traces.length?'<h3>'+headers[6]+' · '+fmt(low,'')+'…'+fmt(high,' °C')+'</h3><div class="fleet-traces">'+traces.join('')+'</div>':''}`;
+  const report=['TailscaleKeen · '+t('Последний час','Last hour'),...reports.map(line=>line.join(' · '))].join('\n');
+  $('[data-report]',root).onclick=()=>{
+   const a=document.createElement('a');
+   a.href=URL.createObjectURL(new Blob([report+'\n'],{type:'text/plain;charset=utf-8'}));
+   a.download='TailscaleKeen-'+new Date().toISOString().slice(0,10)+'.txt';
+   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  };
  }
  return {history,fleet};
 })();

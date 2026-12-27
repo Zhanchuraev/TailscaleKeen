@@ -29,6 +29,7 @@ type publicLinkRuntime struct {
 	connections  chan struct{}
 }
 type linkGrant struct {
+	upload  uploadThrottle
 	link    publicLink
 	count   *atomic.Int64
 	traffic *atomic.Int64

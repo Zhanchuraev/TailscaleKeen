@@ -53,12 +53,43 @@ func lanDNSRows(c M, raw any) error {
 }
 func clientTable(c, snap M, row string, lists map[string][]peerfeed.List) *sitedns.Table {
 	table := &sitedns.Table{Until: time.Now().Add(60 * time.Second)}
+	choices := chosenLists(c, row)
+	// A domain-only list can start without any granted IPs. Select one
+	// catalog for DNS learning, but give it no additional address grants.
+	if len(gm(c, "public_primary")) > 0 {
+		selected := gm(gm(c, "public_lists"), row)
+		candidates := map[string]string{}
+		for id, raw := range selected {
+			if !listPeer(snap, id).IsValid() {
+				continue
+			}
+			have := map[string]bool{}
+			for _, l := range lists[id] {
+				have[l.Key] = true
+			}
+			for _, k := range strList(raw) {
+				want := gs(gm(c, "public_primary"), k)
+				if want == "" || choices[k] != "" || !have[k] || !slices.Contains(strList(selected[want]), k) {
+					continue
+				}
+				if old := candidates[k]; old == "" || id == want || old != want && id < old {
+					candidates[k] = id
+				}
+			}
+		}
+		for k, id := range candidates {
+			choices[k] = id
+		}
+	}
 	for id, raw := range gm(gm(c, "public_lists"), row) {
+		keys := slices.DeleteFunc(slices.Clone(strList(raw)), func(k string) bool { return choices[k] != "" && choices[k] != id })
+		if len(keys) == 0 {
+			continue
+		}
 		ip := listPeer(snap, id)
 		if !ip.IsValid() {
 			return nil
 		}
-		keys := strList(raw)
 		found := 0
 		for _, l := range lists[id] {
 			if !slices.Contains(keys, l.Key) {

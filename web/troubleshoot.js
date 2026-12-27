@@ -143,6 +143,11 @@ const troublePanel=(function(){
   const stages=[['dns_ms','DNS'],['tcp_ms','TCP'],['tls_ms','TLS'],['reply_ms',t('Ответ','Response')]];
   const delays=stages.filter(([key])=>Number.isFinite(v[key]));
   const tips=[];
+  if(v.attempts===2)tips.push(t('Повтор после сбоя на этапе ','Retried after a failure at ')+String(v.first_stage||'').toUpperCase()+'.');
+  if(v.certificate_error)tips.push(t('Сертификат не прошёл проверку.','Certificate verification failed.'));
+  if(v.provider)tips.push(t('Подключение по таблице маршрутов','Connection via route lookup')+' · '+v.provider);
+  if(v.primary)tips.push(t('Активный маршрут Tailscale по данным клиента','Active route reported by Tailscale')+' · '+v.primary+' · '+v.prefix);
+  if(v.ambiguous)tips.push(t('Несколько узлов сообщают об одном маршруте.','Multiple peers report the same route.'));
   if(v.route&&v.source_dev&&v.route!==v.source_dev)tips.push(t('Интерфейс исходного адреса отличается от маршрута. Сверьте политику, VPN и правила переадресации.','Source and route interfaces differ. Review policy, VPN and forwarding rules.'));
   if(v.stage==='dns'||v.dns_ms>=500)tips.push(t('Сравните ответ DNS на роутере и на устройстве. Проверьте фильтры и доступность DNS.','Compare router and device DNS answers. Check filtering and resolver availability.'));
   if(v.stage==='tcp'||v.tcp_ms>=500)tips.push(t('Проверьте потери до узла, тип подключения и доступность порта 443.','Check packet loss, connection type and reachability of port 443.'));
@@ -156,6 +161,25 @@ const troublePanel=(function(){
    ${tips.length?'<ul data-site-advice>'+tips.map(item=>'<li>'+E(item)+'</li>').join('')+'</ul>':''}
    ${slow.length?`<p class="note warn">${t('Долгое ожидание','Slow stages')} · ${slow.map(([,label])=>label).join(', ')}</p>`:''}
    <p class="muted small">${t('Интерфейс определён по исходному адресу. Прозрачный прокси может изменить дальнейший путь. Задержка ответа не измеряет скорость загрузки.','The source address identifies the interface. A transparent proxy may change the onward path. Response time does not measure download speed.')}</p></div>`;
+ }
+ function continuity(x){
+  const u=x.outages,j=x.continuity,a=x.archive;
+  if(!j||!u)return '';
+  const path=k=>({direct:'Direct',derp:'DERP',relay:'Peer Relay'})[k]||'—';
+  const lines=[
+   u.samples?t('Минутных замеров вне сети','Offline samples')+' · '+u.offline+' / '+u.samples:t('Пока нет замеров связи','No connectivity samples yet'),
+   t('Переходы в офлайн','Offline transitions')+' · '+u.drops+(u.last?' · '+date(u.last):''),
+   t('Пропуски / ошибки чтения клиента','Gaps / client read errors')+' · '+u.gaps+' / '+u.invalid
+  ];
+  if(a?.enabled)lines.push(t('Из архива восстановлено замеров','Samples recovered from archive')+' · '+a.restored+' · '+t('Пропущено блоков','Skipped blocks')+' · '+a.skipped);
+  if(a?.error)lines.push(t('Ошибка архива. Проверьте накопитель.','History archive error. Check storage.'));
+  if(u.drops||u.invalid)lines.push(u.invalid?t('Проверьте журнал службы tailscaled и свободную память. Ошибка чтения сама по себе не подтверждает обрыв VPN.','Check the tailscaled log and free memory. A read error alone does not establish a VPN outage.'):t('Сопоставьте время обрыва с состоянием провайдера и журналом Tailscale.','Compare the outage time with provider status and the Tailscale log.'));
+  const providers=j.providers.map(r=>'<li>'+E(r.name)+' · '+t('Подключено','Connected')+' '+r.connected+' / '+r.samples+' · '+t('Обрывы','Drops')+' '+r.drops+(r.changed?' · '+t('Смена состояния','State changed')+' '+E(date(r.changed)):'')+'</li>').join('');
+  const events=j.changes.map(r=>'<li>'+E(date(r.at))+' · '+E(r.name)+' · '+path(r.from)+' → '+path(r.to)+'</li>').join('');
+  return '<section data-continuity><h3>'+t('Связь Tailscale','Tailscale connectivity')+'</h3><ul>'+lines.map(s=>'<li>'+E(s)+'</li>').join('')+'</ul>'+
+   '<h3>'+t('Внешние подключения','Uplinks')+'</h3><p class="muted small">'+t('Состояние интерфейсов по данным роутера с запуска панели. Доступность интернета проверьте запросом к сайту.','Interface state reported by the router since panel startup. Check internet reachability with a website test.')+'</p>'+
+   (providers?'<ul>'+providers+'</ul>':t('Нет данных','No data'))+
+   '<h3>'+t('Смена пути к узлам','Peer path changes')+' · '+j.changes.length+'</h3><p class="muted small">'+t('До 96 переходов между соседними минутными замерами активной связи с запуска панели.','Up to 96 changes between consecutive active samples one minute apart since startup.')+'</p>'+(events?'<ul>'+events+'</ul>':'')+'</section>';
  }
  function insights(x){
   const r=x.resources,h=x.rules,deg=n=>Number.isFinite(n)?(n/10).toLocaleString(panelLanguage)+' °C':'—';
@@ -176,6 +200,7 @@ const troublePanel=(function(){
    ${r.hints.length?'<ul>'+r.hints.map(k=>'<li>'+E(hints[k])+'</li>').join('')+'</ul>':`<p>${r.samples?t('По доступным замерам признаков перегрузки нет.','No overload indicated by the available samples.'):t('Пока нет замеров.','No samples yet.')}</p>`}
    ${r.attempts?`<p>${t('Ответы узла','Peer replies')} · ${r.answers} / ${r.attempts}</p>`:''}
    <h3>${title}</h3>${chart}
+   ${continuity(x)}
    <h3>${t('Изменения правил','Rule changes')} · ${recent.length}</h3>
    <p class="muted small">${h.at?t('Последняя проверка','Last sample')+' '+E(date(h.at)):t('Ожидание первой проверки','Waiting for the first check')} · ${t('До 64 изменений с запуска панели. Интервал 5 минут. Краткие изменения могут не попасть в журнал.','Up to 64 changes since startup, sampled every 5 minutes. Brief changes may be missed.')}</p>
    ${recent.length?`<div class="table-wrap"><table class="table"><thead><tr><th>${t('Время','Time')}</th><th>${t('Таблица','Table')}</th><th>${t('Строки','Lines')}</th></tr></thead><tbody>${recent.map(row=>`<tr><td>${E(date(row.at))}</td><td>${E(row.table.replace(/^rules/,t('Правила','Rules')).replace(/-([46])$/,' IPv$1'))}</td><td>${row.from===row.to?t('Изменилось содержимое','Content changed'):E(row.from)+' → '+E(row.to)}</td></tr>`).join('')}</tbody></table></div>`:''}

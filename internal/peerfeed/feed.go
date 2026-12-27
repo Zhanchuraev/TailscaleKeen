@@ -320,18 +320,27 @@ func (d *Discoveries) Learn(scope, key, host string) bool {
 		d.learned = map[string]time.Time{}
 	}
 	now := time.Now()
+	k := key + ":" + host
+	if end, ok := d.learned[k]; ok && now.Before(end) {
+		d.learned[k] = now.Add(10 * time.Minute)
+		return false
+	}
 	for k, end := range d.learned {
 		if now.After(end) {
 			delete(d.learned, k)
 		}
 	}
-	k := key + ":" + host
 	_, found := d.learned[k]
 	if !found && len(d.learned) >= MaxDiscoveries {
 		return false
 	}
 	d.learned[k] = now.Add(10 * time.Minute)
 	return !found
+}
+func (d *Discoveries) Has(scope, key, host string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.scope == scope && time.Now().Before(d.learned[key+":"+host])
 }
 func (d *Discoveries) For(scope, key string) []string {
 	d.mu.Lock()
@@ -340,8 +349,9 @@ func (d *Discoveries) For(scope, key string) []string {
 		return nil
 	}
 	out := []string{}
+	now := time.Now()
 	for s, end := range d.learned {
-		if strings.HasPrefix(s, key+":") && time.Now().Before(end) {
+		if strings.HasPrefix(s, key+":") && now.Before(end) {
 			out = append(out, strings.TrimPrefix(s, key+":"))
 		}
 	}

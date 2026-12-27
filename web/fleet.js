@@ -622,6 +622,10 @@ const fleetPanel=(()=>{
      let verdict=v.stage==='done'&&Number.isInteger(v.status)?'HTTP '+v.status:Object.hasOwn(reason,v.stage)?reason[v.stage]:unknown;
      if(mismatch)verdict+=' · '+t('Интерфейс источника отличается. Сверьте политику.','Source interface differs. Review policy.');
      else if(expected&&!v.source_dev)verdict+=' · '+t('Выход не подтверждён','Egress unconfirmed');
+     if(v.attempts===2)verdict+=' · '+t('Повтор после ','Retried after ')+String(v.first_stage||'').toUpperCase();
+     if(v.provider)verdict+=' · '+v.provider;
+     if(v.primary)verdict+=' · '+v.primary+' · '+v.prefix;
+     if(v.certificate_error)verdict+=' · '+t('Ошибка сертификата','Certificate error');
      const values=[label(r),v.ip||'—',(v.route||'—')+' / '+(v.source_dev||'—'),times||'—',verdict];
      return '<tr>'+values.map((v,i)=>cell(heads[i],E(String(v)))).join('')+'</tr>';
     }),'review');

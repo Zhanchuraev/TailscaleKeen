@@ -112,7 +112,7 @@ const publicationPanel=(()=>{
   return Array.isArray(actual)&&actual.length===expected.length&&actual.every((r,i)=>{
    const a=expected[i];
    return r&&Object.keys(r).length===Object.keys(a).length&&r.name===a.name&&r.kind===a.kind&&r.enabled===a.enabled&&
-    r.policy===a.policy&&JSON.stringify(r.entries)===JSON.stringify(a.entries);
+    r.compact===a.compact&&r.policy===a.policy&&JSON.stringify(r.entries)===JSON.stringify(a.entries);
   });
  }
  function active(list){
@@ -168,7 +168,7 @@ const publicationPanel=(()=>{
   if(bytes>catalogBytes)return tooLarge;
   const keys=new Set();
   for(const [index,r] of list.entries()){
-   if(!r||Object.keys(r).length!==(r.kind==='list'?5:4)||typeof r.enabled!=='boolean'||typeof r.name!=='string'||
+   if(!r||Object.keys(r).length!==(r.kind==='list'?(r.compact===true?6:5):4)||typeof r.enabled!=='boolean'||typeof r.name!=='string'||
     r.name!==r.name.trim()||[...r.name].length>64||/[\p{Cc}\p{Cf}]/u.test(r.name)||
     !Array.isArray(r.entries)||!r.entries.length||!r.entries.every(s=>typeof s==='string'))return invalid;
    if(r.kind==='ipv4'){
@@ -304,7 +304,7 @@ const publicationPanel=(()=>{
  function widePublic(prefix){
   return typeof prefix==='string'&&/^[\d.]+\/(1[4-9]|2[0-3])$/.test(prefix)&&!!entry(prefix);
  }
- function sourceMenus(form,available,chosen){
+ function sourceMenus(form,available,chosen,labels){
   function activate(el){
    const id=available[Number(el.dataset.named)],box=$('[data-choices]',el);
    const all=$('[name=allRoutes]',el),refresh=$('button',el);
@@ -354,6 +354,7 @@ const publicationPanel=(()=>{
     try{
      const reply=await api('/api/peer-lists',{source:id,realm:data.list_realm});
      rows=reply.lists||[];
+     for(const r of rows)labels.set(r.key,r.name);
     }catch(e){error=e.message;rows=[]}
     finally{loading=false;refresh.disabled=false;if(el.isConnected)show()}
    }
@@ -511,16 +512,26 @@ const publicationPanel=(()=>{
     <div class="pub-box-title"><strong id="list-contents">${tr('Доменные имена, IPv4/IPv6-адреса')}</strong>
     <button type="button" class="pub-clear">${tr('Очистить')}</button></div>
     <textarea aria-labelledby="list-contents" name="domains" rows="12" autocapitalize="off" spellcheck="false" required placeholder="example.org&#10;video.example.org&#10;1.1.1.1&#10;8.8.8.0/24&#10;2001:4860::/32">${E(row?.entries.join('\n')||'')}</textarea>
+    <label class="check-row"><input type="checkbox" name="compact" ${row?.compact?'checked':''}><span>${t('Объединять соседние IPv4 без добавления адресов','Merge adjacent IPv4 routes without adding addresses')}</span></label>
+    <p class="muted small">${t('Включает ответы DNS. Для новых подсетей может потребоваться одобрение на сервере.','Includes DNS answers. New subnets may require server approval.')}</p>
     <div class="pub-line-count muted small"></div>`,form=>{
      const {values,error}=parseMixed(form.elements.domains.value,parse);
      if(error)return error;
      const item={kind:'list',name:form.elements.labelText.value.trim(),entries:values,enabled:row?.enabled||false,policy:row?policyOf(row):''};
+     if(form.elements.compact.checked)item.compact=true;
      const next=list.slice();
      next[i<0?list.length:i]=item;
      return replace(next);
    });
    const text=f.elements.domains;
-   const update=()=>$('.pub-line-count',f).textContent=tr('Записей')+' · '+text.value.split(/[\n,]/).filter(s=>s.trim()).length;
+   const existing=new Map();
+   list.forEach((v,n)=>{if(n!==i)for(const e of v.entries)existing.set(e,titleOf(v))});
+   const update=()=>{
+    const entries=text.value.split(/[\n,]/).map(s=>s.trim().toLowerCase().replaceAll('\\.','.')).filter(Boolean);
+    const repeated=entries.length-new Set(entries).size;
+    const overlaps=[...new Set(entries.map(s=>existing.get(s)||existing.get(s+'/32')).filter(Boolean))];
+    $('.pub-line-count',f).textContent=[tr('Записей')+' · '+entries.length,repeated?t('Повторов','Repeated')+' · '+repeated:'',overlaps.length?t('Также в списках','Also listed in')+' · '+overlaps.slice(0,5).join(', ')+(overlaps.length>5?'…':''):''].filter(Boolean).join(' · ');
+   };
    text.oninput=update;update();
    $('.pub-clear',f).onclick=()=>{text.value='';update();text.focus()};
    if(!upload)return;
@@ -687,7 +698,8 @@ const publicationPanel=(()=>{
   const draft=new Map(Object.entries(state.public_sources||{}));
   const filters=new Map(Object.entries(state.public_lists||{})),dns=new Set(state.public_dns||[]);
   const order=map=>[...map].sort(([a],[b])=>a.localeCompare(b));
-  const snapshot=()=>JSON.stringify([order(draft),order(filters),[...dns].sort(),rules]);
+  const priorities=new Map(Object.entries(state.public_primary||{})),labels=new Map();
+  const snapshot=()=>JSON.stringify([order(draft),order(filters),[...dns].sort(),rules,order(priorities)]);
   let initial=snapshot();
   root.innerHTML=`<form id="receiver-form">
    ${supported?`<div id="pub-groups" role="region" aria-labelledby="pub-groups-title">
@@ -701,7 +713,7 @@ const publicationPanel=(()=>{
     <button type="button" class="${supported?'':'primary'}" id="pub-assign">${tr('Выбрать устройства')}</button></div>
    <p class="muted small">${supported?t('Настройки действуют вне групп. Выберите одно или несколько устройств из текущего списка.','Settings apply outside groups. Select one or more devices from the current list.'):tr('Выбор применяется к устройствам из «Доступа устройств» на момент сохранения. Публикация и доступ к локальным сетям сохраняются.')}</p>
    <div id="pub-receivers"></div>
-   </div><p role="alert" id="pub-group-error" class="error"></p>
+   </div><section id="pub-reserve" hidden></section><p role="alert" id="pub-group-error" class="error"></p>
    <div class="form-actions"><button type="submit" class="primary">${tr('Сохранить приём')}</button>
    <button type="button" class="text-link" id="receiver-reset">${tr('Отменить изменения')}</button></div></form>`;
   const form=$('#receiver-form');
@@ -756,7 +768,66 @@ const publicationPanel=(()=>{
     });
    });
   }
+  function paintReserve(){
+   const sets=new Map();
+   for(const filtersForRow of [...filters.values(),...rules.map(g=>g.lists)]){
+    const peersFor=new Map();
+    for(const [id,keys] of Object.entries(filtersForRow||{}))for(const k of keys){
+     if(!peersFor.has(k))peersFor.set(k,new Set());
+     peersFor.get(k).add(id);
+    }
+    for(const [k,ids] of peersFor)if(ids.size>1){
+     if(!sets.has(k))sets.set(k,new Set());
+     for(const id of ids)sets.get(k).add(id);
+    }
+   }
+   for(const [k,id] of priorities)if(!sets.get(k)?.has(id))priorities.delete(k);
+   const area=$('#pub-reserve',form);
+   area.hidden=!sets.size;
+   if(!sets.size){area.replaceChildren();return}
+   area.innerHTML='<h3>'+t('Резервирование списков','List failover')+'</h3><p class="muted small">'+t('Выберите основной источник для одинаковых имён. Если его маршруты исчезнут, включится один из остальных выбранных источников. Настройка общая для групп и устройств, где выбран этот источник.','Choose a preferred source for matching names. If its routes disappear, one other selected source takes over. Applies to devices and groups that selected this source.')+'</p><div data-reserve-rows></div>';
+   const keys=[...sets.keys()];
+   const missing=keys.filter(k=>!labels.has(k));
+   if(missing.length&&data.list_realm){
+    const fetchNames=document.createElement('button');
+    fetchNames.type='button';
+    fetchNames.textContent=t('Загрузить названия списков','Load list names');
+    fetchNames.onclick=async()=>{
+     fetchNames.disabled=true;
+     for(const id of new Set(missing.flatMap(k=>[...sets.get(k)]))){
+      if(!fetchNames.isConnected)break;
+      try{
+       const reply=await api('/api/peer-lists',{source:id,realm:data.list_realm});
+       if(!fetchNames.isConnected)return;
+       for(const entry of reply.lists||[])if(sets.has(entry.key))labels.set(entry.key,entry.name);
+      }catch{}
+     }
+     if(!fetchNames.isConnected)return;
+     if(missing.some(k=>labels.has(k)))paintReserve();
+     else{fetchNames.textContent=t('Списки недоступны. Повторить','Lists unavailable. Retry');fetchNames.disabled=false}
+    };
+    area.insertBefore(fetchNames,$('[data-reserve-rows]',area));
+   }
+   routePages($('[data-reserve-rows]',area),keys,(out,pageKeys)=>{
+    out.replaceChildren();
+    for(const k of pageKeys){
+     const label=document.createElement('label'),select=document.createElement('select');
+     label.textContent=(labels.get(k)||t('Список','List'))+' · '+k.slice(0,8);
+     select.add(new Option(t('Все выбранные источники','All selected sources'),''));
+     for(const id of [...sets.get(k)].sort())select.add(new Option(name(id),id));
+     select.value=priorities.get(k)||'';
+     select.onchange=()=>{
+      if(select.value)priorities.set(k,select.value);else priorities.delete(k);
+      $('[type=submit]',form).disabled=!changed()||!!budget(groupAssignments(devices,rules),filters,rules).error;
+      $('#receiver-reset').hidden=!changed();
+     };
+     label.append(select);out.append(label);
+    }
+    decorateFields(out);
+   },labels);
+  }
   function paint(){
+   paintReserve();
    const assignments=groupAssignments(devices,rules);
    if(supported)paintGroups(assignments);
    const rows=devices.map((row,i)=>{
@@ -843,7 +914,7 @@ const publicationPanel=(()=>{
     }
     paint();return '';
    });
-   sourceMenus(f,available,chosen);
+   sourceMenus(f,available,chosen,labels);
    const mode=f.elements.source,scope=f.elements.scope;
    if(original)scope.value=original.scope;
    if(single)scope.onchange=()=>{mode.value=''};
@@ -894,7 +965,8 @@ const publicationPanel=(()=>{
   if(supported)$('#pub-add-group',form).onclick=()=>assign(null,rules.length);
   $('#receiver-reset').onclick=()=>{
    draft.clear();filters.clear();
-   const [original,selections,clients,savedRules]=JSON.parse(initial);
+   const [original,selections,clients,savedRules,savedPriorities]=JSON.parse(initial);
+   priorities.clear();for(const [k,id] of savedPriorities)priorities.set(k,id);
    rules=savedRules;
    dns.clear();for(const row of clients)dns.add(row);
    for(const [row,ids] of original)draft.set(row,ids);
@@ -909,6 +981,7 @@ const publicationPanel=(()=>{
    if(filters.size||state.public_lists)params.public_lists=Object.fromEntries(filters);
    if(dns.size||state.public_dns)params.public_dns=[...dns].sort();
    if(supported)params.public_groups=rules;
+   if(priorities.size||state.public_primary)params.public_primary=Object.fromEntries(priorities);
    if(changed()&&!$('[type=submit]',form).disabled)plan('lan_access',params,revision,editor);
   };
   paint();

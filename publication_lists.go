@@ -145,6 +145,10 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 		if policy == "" {
 			policy = "system"
 		}
+		var adjacent map[netip.Prefix]bool
+		if gb(row, "compact") {
+			adjacent = map[netip.Prefix]bool{}
+		}
 		anyValid := false
 		for _, entry := range strList(row["entries"]) {
 			if strings.Contains(entry, ":") {
@@ -159,11 +163,25 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 				}
 			}
 			for _, p := range ips {
+				if adjacent != nil {
+					adjacent[p] = true
+					anyValid = true
+					continue
+				}
 				if prior, ok := pool[p]; ok && prior != policy {
 					return r, E(listOverlap, 409)
 				}
 				pool[p] = policy
 				anyValid = true
+			}
+		}
+		if adjacent != nil {
+			compactIPv4(adjacent)
+			for p := range adjacent {
+				if prior, ok := pool[p]; ok && prior != policy {
+					return r, E(listOverlap, 409)
+				}
+				pool[p] = policy
 			}
 		}
 		if !refresh && !anyValid {
@@ -206,6 +224,69 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 		}
 	}
 	return r, nil
+}
+
+// Only combine two complete sibling prefixes within the same list.
+// Never bridge holes, list boundaries or excluded address space.
+func compactIPv4(set map[netip.Prefix]bool) {
+	var levels [33][]netip.Prefix
+	for p := range set {
+		if p.Addr().Is4() && p.Bits() > 14 {
+			levels[p.Bits()] = append(levels[p.Bits()], p)
+		}
+	}
+	for b := 32; b > 14; b-- {
+		for _, p := range levels[b] {
+			if !set[p] {
+				continue
+			}
+			raw := p.Addr().As4()
+			raw[(b-1)/8] ^= 1 << (7 - (b-1)%8)
+			sibling := netip.PrefixFrom(netip.AddrFrom4(raw), b)
+			if !set[sibling] {
+				continue
+			}
+			parent := netip.PrefixFrom(p.Addr(), b-1).Masked()
+			if !listPrefix(parent) {
+				continue
+			}
+			delete(set, p)
+			delete(set, sibling)
+			if !set[parent] {
+				set[parent] = true
+				levels[b-1] = append(levels[b-1], parent)
+			}
+		}
+	}
+}
+
+// Export the same exact union to list consumers, without merging
+// different lists or expanding a child to an entire owned parent.
+func compactListRoutes(routes []string) []string {
+	set := map[netip.Prefix]bool{}
+	for _, v := range routes {
+		p, err := netip.ParsePrefix(v)
+		if err != nil || !listPrefix(p) {
+			return routes
+		}
+		set[p] = true
+	}
+	compactIPv4(set)
+	out := make([]string, 0, len(set))
+	for p := range set {
+		covered := false
+		for i := p.Bits() - 1; i >= 14; i-- {
+			if set[netip.PrefixFrom(p.Addr(), i).Masked()] {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, p.String())
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (r listResolution) bind(record, preview M) {

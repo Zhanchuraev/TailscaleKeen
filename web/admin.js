@@ -412,7 +412,7 @@ const networkAdmin=(()=>{
   }
 
   const devicesLabel=t('Устройства','Devices'),usersLabel=t('Пользователи','Users'),routesLabel=t('Маршруты','Routes');
-  function dashboard(){
+  function dashboard(loadedPolicy=null){
    const hs=login.provider==='headscale';
    root.innerHTML=`<div class="section-heading admin-header">
     <div><h2>${hs?'Headscale':'Tailscale'}</h2><span class="muted" dir="ltr">${E(login.server)}</span></div>
@@ -428,7 +428,7 @@ const networkAdmin=(()=>{
    </div>
    ${section==='policy'||section==='health'?'':`<div class="section-heading admin-tools">
     <input id="admin-filter" class="search" type="search" autocomplete="off" placeholder="${t('Имя, адрес или пользователь','Name, address or user')}" aria-label="${t('Поиск в списке','Search this list')}" maxlength="160">
-    ${hs&&!stale?`<div class="actions">${actionButton('admin-new-user',t('Добавить пользователя','Add user'),section==='users'?'primary':'')}${state.users.length?actionButton('admin-register',t('Зарегистрировать устройство','Register device'),section==='devices'?'primary':''):''}</div>`:''}
+    ${hs&&!stale?`<div class="actions">${owner.role==='owner'?actionButton('admin-batch',section==='users'?t('Изменить имена','Edit names'):t('Переименовать','Rename devices')):''}${actionButton('admin-new-user',t('Добавить пользователя','Add user'),section==='users'?'primary':'')}${state.users.length?actionButton('admin-register',t('Зарегистрировать устройство','Register device'),section==='devices'?'primary':''):''}</div>`:''}
    </div>`}
    <div id="admin-results"></div>
    <dialog id="admin-editor" aria-labelledby="admin-title"></dialog>`;
@@ -437,6 +437,7 @@ const networkAdmin=(()=>{
    dialog.onclose=function(){if(!this.open){clear(this);this.replaceChildren()}};
    const canLeave=()=>!policy||policy.draft===policy.policy||window.confirm(t('Сбросить черновик правил доступа?','Discard your access rule draft?'));
    if($('#admin-care'))$('#admin-care').onclick=showCare;
+   if($('#admin-batch'))$('#admin-batch').onclick=editBatch;
    $('#admin-disconnect').onclick=()=>{if(canLeave()){pauseSaved();signIn()}};
    if($('#admin-forget'))$('#admin-forget').onclick=()=>{if(canLeave())removeSaved()};
    $('#admin-refresh').onclick=()=>{if(!flight&&canLeave()){policy=null;void refreshList()}};
@@ -446,7 +447,8 @@ const networkAdmin=(()=>{
     section=tab;query='';dashboard();$('#admin-'+tab).focus();
    };
    if(section==='policy'){
-    if(!stale)void readPolicy();
+    if(loadedPolicy){policy={...loadedPolicy,draft:loadedPolicy.policy,kind:'grants',restore:false};showPolicy()}
+    else if(!stale)void readPolicy();
     return;
    }
    if(section==='health')return healthReport();
@@ -1313,6 +1315,203 @@ const networkAdmin=(()=>{
    openEditor(careTitle,'');
    void careRequest('careView',{},careStatus);
   }
+  function careHome(payload){
+   const jobs=payload.jobs;
+   const name=j=>j.kind==='window'?t('Временный доступ','Temporary access'):j.kind==='archive'?t('Копирование','Backups'):t('Очистка','Cleanup');
+   const phases={waiting:t('По расписанию','Scheduled'),open:t('Доступ открыт','Access open'),closed:t('Закрыто','Closed'),closing:t('Закрытие','Closing'),review:t('Проверьте','Review'),retry:t('Повтор','Retry'),paused:t('Приостановлено','Paused'),cancelled:t('Отменено','Cancelled'),done:t('Завершено','Done')};
+   openEditor(careTitle,`<div class="admin-care"><div class="actions">
+    ${actionButton('care-keys',t('Сроки ключей','Key expiry'))}
+    ${actionButton('care-history',t('История изменений','Change history'))}</div>
+    ${payload.damaged?`<p class="note warn">${t('Не все задания читаются. Проверьте права на сервере. Новые задания заблокированы.','Some tasks could not be read. Verify server access. New tasks are blocked.')}</p>`:''}
+    <h3>${t('Задания сервера','Server tasks')} · ${jobs.length}</h3>
+    ${jobs.map((j,i)=>`<button type="button" class="care-job" data-care-slot="${i}"><strong>${name(j)}</strong> ${E(j.name)}
+       <small>${E(phases[j.phase]||'—')} · ${E(careTime(j.last))}</small></button>`).join('')}
+    <p class="muted small">${t('До 8 заданий на роутер. Одновременно можно проверять разные устройства. Временный доступ требует отдельной проверки правил без параллельной очистки на этом сервере.','Up to 8 tasks per router. Different devices may be checked in parallel. Temporary access requires exclusive policy checks without a cleanup on this server.')}</p>
+    <div class="actions">${actionButton('care-new',t('Очистка одобрений','Approval cleanup'),'primary')}
+    ${jobs.some(j=>j.kind==='archive')?'':actionButton('care-archive',t('Резервные копии','Backups'))}</div>
+    <p class="muted small">${t('Временный доступ планируется в разделе «Правила доступа» для сохранённых изолированных групп.','Schedule temporary access for saved device groups under Access rules.')}</p>
+    </div>`);
+   for(const b of $$('[data-care-slot]',dialog))b.onclick=()=>careStatus(jobs[Number(b.dataset.careSlot)]);
+   $('#care-new').onclick=()=>careStatus({});
+   $('#care-history').onclick=batchHistory;
+   $('#care-keys').onclick=()=>void careRequest('keyExpiry',{},keysView);
+   if($('#care-archive'))$('#care-archive').onclick=archiveOffer;
+  }
+  function keysView(info){
+   const labels={soon:t('До 7 дней','Within 7 days'),expired:t('Истёк','Expired'),unlimited:t('Без срока','No expiry'),valid:t('Действует','Valid'),used:t('Использован','Used'),revoked:t('Отозван','Revoked')};
+   const keys=info.keys;
+   openEditor(t('Сроки ключей','Key expiry'),`<div class="admin-care">
+    <p>${t('Истекают за 7 дней','Expiring within 7 days')} · <strong>${keys.filter(k=>k.state==='soon').length}</strong></p>
+    ${info.apiUnavailable||info.authUnavailable?`<p class="note warn">${info.apiUnavailable?t('Ключи API недоступны','API keys unavailable'):t('Ключи регистрации недоступны','Enrollment keys unavailable')}</p>`:''}
+    <p class="muted small">${t('Показаны только номера ключей и сроки. Срок приглашения относится к регистрации устройства.','Only IDs and validity are shown. Invitation expiry affects enrollment only.')}</p>
+    <label>${t('Состояние','State')}<select id="care-key-filter"><option value="">${t('Все','All')} · ${keys.length}</option>${Object.entries(labels).map(([v,name])=>`<option value="${v}">${name} · ${keys.filter(k=>k.state===v).length}</option>`).join('')}</select></label>
+    <div id="care-key-list"></div><div class="actions">${actionButton('care-key-prev',t('Назад','Back'))}${actionButton('care-key-next',t('Далее','Next'))}${actionButton('care-home',careTitle,'text-link')}</div></div>`);
+   let pos=0;
+   const render=()=>{
+    const filter=$('#care-key-filter').value,list=keys.filter(k=>!filter||k.state===filter);
+    $('#care-key-list').innerHTML=list.slice(pos,pos+20).map(k=>`<p class="care-entry"><strong>${k.kind==='api'?'API':t('Регистрация','Enrollment')} · ${E(k.id)}</strong> · ${E(labels[k.state])}<br>${E(k.expiry?careTime(k.expiry):'—')}</p>`).join('')||t('Нет ключей','No keys');
+    $('#care-key-prev').disabled=!pos;$('#care-key-next').disabled=pos+20>=list.length;
+   };
+   $('#care-key-filter').onchange=()=>{pos=0;render()};
+   $('#care-key-prev').onclick=()=>{pos-=20;render()};
+   $('#care-key-next').onclick=()=>{pos+=20;render()};
+   $('#care-home').onclick=showCare;render();
+  }
+
+  const archiveTitle=t('Копии Headscale','Headscale snapshots');
+  const archiveHint=t('На этом роутере сохраняются 3 последние зашифрованные копии правил, данных пользователей, устройств и маршрутов из API. В копию не входят база, config.yaml, ключи и сертификаты VPS.','This router stores 3 encrypted snapshots of the policy, users, devices and routes visible through the API. The database, config.yaml, keys and VPS certificates are excluded.');
+  const archiveSize=s=>`${s.users} ${t('польз.','users')} · ${s.nodes} ${t('устр.','devices')} · ${E(bytes(s.bytes))}`;
+  function archiveOffer(){
+   openEditor(archiveTitle,`<div class="admin-care"><p>${archiveHint}</p>
+    <p>${t('Первая копия создаётся при включении, следующие каждые 24 часа. Пока открыт временный доступ, копирование откладывается.','The first snapshot runs when enabled and then every 24 hours. Backups wait until temporary access is closed.')}</p>
+    ${actionButton('archive-preview',t('Проверить состав','Review scope'),'primary')}</div>`);
+   $('#archive-preview').onclick=()=>void careRequest('archivePreview',{},job=>{
+    openEditor(archiveTitle,`<div class="admin-care"><strong>${E(login.server)}</strong>
+     <p>${archiveSize(job.archives[0])}</p><p>${archiveHint}</p>
+     <label class="check-row"><input id="archive-consent" type="checkbox"><span>${t('Разрешаю хранить зашифрованный токен API на роутере и создавать копии ежедневно, в том числе после выхода из панели.','Allow encrypted API token storage and daily snapshots on this router even after sign-out.')}</span></label>
+     ${actionButton('archive-enable',t('Включить копирование','Enable backups'),'primary')}</div>`);
+    const button=$('#archive-enable');button.disabled=true;
+    $('#archive-consent').onchange=e=>button.disabled=!e.target.checked;
+    button.onclick=()=>void careRequest('archiveEnable',{expect:job.expect},archiveStatus);
+   });
+  }
+  function archiveStatus(job){
+   const off=['paused','cancelled'].includes(job.phase);
+   const fields={slot:job.slot,expect:job.expect};
+   openEditor(archiveTitle,`<div class="admin-care"><p>${archiveHint}</p>
+    <p class="${job.phase==='retry'?'note warn':''}">${off?t('Остановлено. Токен задания удалён.','Stopped. Task token cleared.'):
+     (job.phase==='retry'?t('Копия не создана. Повтор','Snapshot postponed. Retry'):t('Следующая копия','Next snapshot'))+' · '+E(careTime(job.end))}</p>
+    ${job.archives.map((s,i)=>`<div class="care-entry"><strong>${E(careTime(s.at))}</strong> · ${archiveSize(s)}
+     <div class="actions"><button type="button" data-archive-export="${i}">${t('Скачать JSON','Download JSON')}</button>
+      <button type="button" data-archive-draft="${i}">${t('Правила в черновик','Load policy draft')}</button></div></div>`).join('')}
+    <p class="muted small">${t('Файл JSON содержит персональные данные без шифрования. Из панели можно восстановить только правила после проверки.','Downloaded JSON contains unencrypted personal data. Only the access policy can be restored in the panel, after review.')}</p>
+    <div class="actions">${actionButton('archive-toggle',off?t('Возобновить','Resume'):t('Остановить','Stop'))}
+     ${off?actionButton('archive-erase',t('Удалить копии','Erase backups'),'danger'):''}${actionButton('care-home',careTitle,'text-link')}</div></div>`);
+   $('#care-home').onclick=showCare;
+   $('#archive-toggle').onclick=()=>{
+    if(!window.confirm(off?t('Сохранить текущий токен на роутере в зашифрованном виде и возобновить ежедневное копирование?','Store this token encrypted on the router and resume daily snapshots?'):t('Остановить задания копирования и удалить их токен? Копии сохранятся.','Stop backups and remove the task token? Snapshots will be kept.')))return;
+    void careRequest(off?'archiveResume':'archivePause',fields,archiveStatus);
+   };
+   if(off)$('#archive-erase').onclick=()=>{
+    if(window.confirm(t('Безвозвратно удалить эти копии?','Permanently delete these snapshots?')))void careRequest('archiveErase',fields,showCare);
+   };
+   for(const b of $$('[data-archive-export]',dialog))b.onclick=()=>{
+    if(!window.confirm(t('Скачать персональные данные и правила без шифрования?','Download unencrypted user data and policy?')))return;
+    void careRequest('archiveRead',{...fields,id:job.archives[+b.dataset.archiveExport].digest},({snapshot})=>{
+     const url=URL.createObjectURL(new Blob([JSON.stringify(snapshot,null,2)],{type:'application/json'}));
+     const link=document.createElement('a');link.href=url;link.download='headscale-'+new Date(snapshot.at).toISOString().slice(0,10)+'.json';link.click();
+     setTimeout(()=>URL.revokeObjectURL(url),2000);archiveStatus(job);
+    });
+   };
+   for(const b of $$('[data-archive-draft]',dialog))b.onclick=()=>{
+    if(policy&&policy.draft!==policy.policy&&!window.confirm(t('Заменить текущий черновик?','Replace the current draft?')))return;
+    void careRequest('archiveRead',{...fields,id:job.archives[+b.dataset.archiveDraft].digest},({snapshot})=>{
+     if(snapshot.server!==login.server||!snapshot.policy)throw Error(t('Проверьте адрес сервера и правила.','Verify the controller address and policy.'));
+     void careRequest('getPolicy',{},result=>{
+      if(!result?.revision||typeof result?.policy!=='string')throw Error(t('Обновите правила.','Reload access rules.'));
+      dialog.close();section='policy';policy=null;dashboard(result);
+      setDraft(snapshot.policy,true);
+      policyFeedback(t('Загружены только правила. Проверьте изменения перед применением.','Only the policy was loaded. Check changes before applying.'));
+     });
+    });
+   };
+  }
+  function batchHistory(){
+   void careRequest('batchHistory',{},result=>{
+    const rows=result.history;
+    openEditor(t('История изменений имён','Name change history'),`<div class="admin-care">
+     <p class="muted small">${t('Последние 16 групповых операций на роутере. Здесь видны только изменения текущего сервера и токена.','The router retains 16 recent batches. Only changes for this controller and token are visible.')}</p>
+     ${rows.map((entry,i)=>`<div class="care-entry"><strong>${E(careTime(entry.at))}</strong> · ${entry.undoOf?t('Возврат','Undo'):t('Изменение','Change')}
+      <p>${t('Подтверждено','Verified')} · ${E(entry.done)} / ${entry.changes.length}</p>
+      ${entry.status!=='done'?`<p class="note warn">${t('Сверьте состояние на сервере. Возврат касается только проверенных изменений.','Verify the controller. Undo covers verified changes only.')}</p>`:''}
+      <details><summary>${t('Подробнее','Details')}</summary>${batchRows(entry.changes,entry.done)}</details>
+      ${entry.undoable?`<button type="button" data-batch-undo="${i}">${t('Проверить возврат','Preview undo')}</button>`:''}</div>`).join('')||t('Групповых операций ещё нет.','No batches recorded.')}
+     ${actionButton('care-home',careTitle,'text-link')}</div>`);
+    $('#care-home').onclick=showCare;
+    for(const b of $$('[data-batch-undo]',dialog))b.onclick=()=>{
+     const args={id:rows[+b.dataset.batchUndo].id};
+     void careRequest('batchUndoPreview',args,review=>reviewBatch(review,args,true));
+    };
+   });
+  }
+  function batchRows(changes,done=null){
+   return changes.map((x,i)=>`<div class="care-entry">${x.kind==='user'?t('Профиль','Profile'):t('Устройство','Device')} · ID ${E(x.id)}
+    ${done===null?'':i<done?' · '+t('Проверено','Verified'):' · '+t('Без подтверждения','Unverified')}<br>
+    <bdi>${E(x.before||'—')}</bdi> → <strong><bdi>${E(x.after||'—')}</bdi></strong></div>`).join('');
+  }
+  function reviewBatch(review,args,undo=false){
+   const users=review.changes.some(x=>x.kind==='user'),devices=review.changes.some(x=>x.kind==='node');
+   openEditor(undo?t('Проверка возврата','Review undo'):t('Проверка изменений','Review changes'),`<div class="admin-care">
+    <strong>${E(login.server)}</strong>
+    ${devices?`<p class="note warn">${t('Изменятся имена устройств в MagicDNS. Проверьте подключения по имени.','Device names in MagicDNS will change. Check connections that use names.')}</p>`:''}
+    ${users?`<p>${t('Меняются отображаемые имена. Логины и права доступа сохраняются.','Only display names will change. Sign-in names and privileges are preserved.')}</p>`:''}
+    <p>${t('Запись выполняется по очереди до первой ошибки. Проверенные изменения можно вернуть из истории.','Changes run one by one until the first error. Verified changes can be undone from history.')}</p>
+    ${batchRows(review.changes)}
+    <label class="check-row"><input id="batch-ack" type="checkbox"><span>${t('Я проверил список','I checked the list')}</span></label>
+    <div class="actions">${actionButton('batch-commit',undo?t('Вернуть имена','Undo names'):uiText('Применить'),'primary')}${actionButton('batch-stop',uiText('Отмена'))}</div></div>`);
+   const commit=$('#batch-commit');commit.disabled=true;
+   $('#batch-ack').onchange=e=>commit.disabled=!e.target.checked;
+   $('#batch-stop').onclick=()=>dialog.close();
+   commit.onclick=()=>void careRequest(undo?'batchUndo':'batchCommit',{...args,ticket:review.ticket},entry=>{
+    const message=t('Подтверждено','Verified')+' · '+entry.done+' / '+entry.changes.length;
+    openEditor(message,`<div class="admin-care">${entry.status==='done'?'':`<p class="note warn">${E(entry.warning||t('Проверьте данные на сервере.','Check controller state.'))}</p>`}
+     ${batchRows(entry.changes,entry.done)}
+     <p>${t('История и возврат доступны в «Обслуживании Headscale».','Open Headscale maintenance to review history or undo.')}</p>
+     ${actionButton('batch-done',uiText('Обновить'),'primary')}</div>`);
+    const curr=dialog;
+    curr.addEventListener('close',()=>{if(connected()&&dialog===curr){policy=null;void refreshList()}},{once:true});
+    $('#batch-done').onclick=()=>curr.close();
+   });
+  }
+  function editBatch(){
+   const users=section==='users';
+   const list=(users?state.users.filter(u=>u.provider==='local'):state.devices).map(d=>({
+    kind:users?'user':'node',id:d.id,before:(users?d.displayName:d.name)||'',label:users?d.name:deviceName(d),extra:users?d.email:d.ips.join(' ')
+   }));
+   const selected=new Map();
+   openEditor(users?t('Имена в профилях','Display names'):t('Переименование устройств','Rename devices'),`<div class="admin-care">
+    <p>${users?t('Выберите до 12 локальных пользователей и укажите новые отображаемые имена.','Choose up to 12 local users and enter their new display names.'):
+     t('Выберите до 12 устройств. Используйте строчные латинские буквы, цифры и дефисы внутри имени.','Select up to 12 devices. Use lowercase letters, digits and interior hyphens.')}</p>
+    <label>${t('Поиск','Search')}<input id="batch-search" type="search" autocomplete="off"></label>
+    <div id="batch-list"></div>
+    <div class="actions">${actionButton('batch-prev',t('Назад','Back'))}${actionButton('batch-next',t('Далее','Next'))}
+     <span id="batch-count" role="status"></span>${actionButton('batch-preview',t('Проверить','Preview'),'primary')}</div></div>`);
+   let pos=0;
+   const box=$('#batch-list'),preview=$('#batch-preview');
+   const count=()=>{
+    $('#batch-count').textContent=selected.size+' / 12';
+    preview.disabled=!selected.size||[...selected].some(([i,name])=>!name.trim()||list[i].before===name.trim());
+    for(const el of $$('[data-batch-select]',box))el.disabled=selected.size>=12&&!el.checked;
+   };
+   const show=()=>{
+    const match=$('#batch-search').value.toLowerCase();
+    const ids=list.map((d,i)=>i).filter(i=>[list[i].label,list[i].id,list[i].before,list[i].extra].join(' ').toLowerCase().includes(match));
+    box.innerHTML=ids.slice(pos,pos+12).map(i=>{
+     const x=list[i];
+     return `<div class="care-entry"><label class="check-row"><input type="checkbox" data-batch-select="${i}" ${selected.has(i)?'checked':''}>
+      <span>${E(x.label)} · ID ${E(x.id)}<small>${E(x.extra||'')}</small></span></label>
+      <input autocomplete="off" type="text" spellcheck="false" aria-label="${E(x.label)}" maxlength="${users?128:63}" data-batch-name="${i}" value="${E(selected.get(i)??x.before)}" ${selected.has(i)?'':'disabled'}></div>`;
+    }).join('')||t('Ничего не найдено','No matches');
+    for(const check of $$('[data-batch-select]',box)){
+     const i=+check.dataset.batchSelect,input=$('[data-batch-name="'+i+'"]',box);
+     check.onchange=()=>{
+      input.disabled=!check.checked;
+      if(check.checked){selected.set(i,input.value);input.focus();input.select()}else selected.delete(i);
+      count();
+     };
+     input.oninput=()=>{if(check.checked){selected.set(i,input.value);count()}};
+    }
+    $('#batch-prev').disabled=!pos;$('#batch-next').disabled=pos+12>=ids.length;count();
+   };
+   $('#batch-search').oninput=()=>{pos=0;show()};
+   $('#batch-prev').onclick=()=>{pos-=12;show()};
+   $('#batch-next').onclick=()=>{pos+=12;show()};
+   preview.onclick=()=>{
+    const args={changes:[...selected].map(([i,name])=>({kind:list[i].kind,id:list[i].id,before:list[i].before,after:name.trim()}))};
+    void careRequest('batchPreview',args,review=>reviewBatch(review,args));
+   };
+   show();
+  }
   function careSummary(job){
    const windowed=job.kind==='window';
    return `<p class="muted small">${E(login.server)}</p><h3>${E(job.name)}${windowed?'':' · ID '+E(job.id)}</h3>
@@ -1320,6 +1519,8 @@ const networkAdmin=(()=>{
      `<details open><summary>${t('Публичные адреса','Public addresses')} · ${job.removed.length}</summary><div class="care-routes" dir="ltr">${job.removed.map(E).join('<br>')}</div></details>`}`;
   }
   function careStatus(job){
+   if(Array.isArray(job.jobs))return careHome(job);
+   if(job.kind==='archive')return archiveStatus(job);
    if(!job.kind){
     const choices=state.devices.filter(d=>d.online&&d.authorized&&!d.expired&&!d.routesUnavailable&&
      d.approved?.some(s=>s.endsWith('/32')&&!d.advertised?.includes(s)));
@@ -1356,7 +1557,7 @@ const networkAdmin=(()=>{
    $('#care-refresh').onclick=showCare;
    const act=(action,label)=>{
     if(!window.confirm(label+' · '+job.name+'?'))return;
-    void careRequest(action,{expect:job.expect},()=>{
+    void careRequest(action,{slot:job.slot,expect:job.expect},()=>{
      dialog.close();policy=null;void refreshList();
     });
    };
@@ -1367,7 +1568,7 @@ const networkAdmin=(()=>{
   function reviewCare(job,args){
    const windowed=job.kind==='window';
    openEditor(t('Проверьте задание','Review task'),`<div class="admin-care">${careSummary(job)}
-    <p class="note warn">${windowed?t('Устройства первой группы получат доступ ко всем портам второй. Закрытие выполняет этот роутер с точностью до минуты. Если роутер или сервер недоступен, изменились правила, адреса, пароль или токен, доступ может остаться открытым. Проверьте и закройте его вручную.','The first group gains access to all ports in the second. This router closes access with one-minute precision. Outages, policy, address, password or token changes can leave access open. Verify and revoke manually.'):
+    <p class="note warn">${windowed?t('Устройства первой группы получат доступ ко всем портам второй. Закрытие выполняет этот роутер. Срок может сдвинуться из-за очереди заданий или задержки ответа сервера. Если роутер или сервер недоступен, изменились правила, адреса, пароль или токен, доступ может остаться открытым. Проверьте и закройте его вручную.','The first group gains access to all ports in the second. This router closes access. Queued tasks or server latency can delay revocation. Outages, policy, address, password or token changes can leave access open. Verify and revoke manually.'):
       t('Через 7 дней панель автоматически снимет только перечисленные одобрения, если они всё ещё не используются. Для возврата понадобится повторное объявление адресов.','After 7 days the panel automatically removes only these approvals if still unused. To restore, the device must advertise these addresses again.')}</p>
     <label class="check-row"><input type="checkbox" id="care-confirm"><span>${t('Разрешаю задание и хранение зашифрованного API-токена на этом роутере до завершения задания. Выход из браузера его не отменяет.','Allow this task and encrypted API token storage on this router until completion. Signing out will not cancel it.')}</span></label>
     <div class="dialog-actions">${actionButton('care-arm',t('Запланировать','Schedule'),'primary')}${actionButton('care-cancel',uiText('Отмена'))}</div></div>`);

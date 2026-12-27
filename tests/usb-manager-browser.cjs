@@ -31,8 +31,11 @@ async function open(t,lang='en',options={}){
   if(q.action==='move')s.files=s.files.flatMap(r=>r.name!==q.path?[r]:q.destination.includes('/')?[]:[{...r,name:q.destination}]);
   return route.fulfill({json:{ok:true}});
  });
- await page.evaluate(()=>location.hash='files');
- await page.click('[data-file-tab=usb]');
+ if(options.deepLink)await page.goto(new URL('/?lang='+lang+'&tab=usb#files',page.url()).href);
+ else{
+  await page.evaluate(()=>location.hash='files');
+  await page.click('[data-file-tab=usb]');
+ }
  if(!options.hold)await page.waitForSelector(fm('volume'));
  return {page,s};
 }
@@ -371,4 +374,37 @@ test('USB manager · queue ordering, cancellation, discard partial download',asy
  await page.click(fm('purge'));
  await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
  assert.deepEqual(s.writes.find(q=>q.action==='discard-partial'),{action:'discard-partial',id:'unfinished',stamp:'version',path:'',volume,confirm:true});
+});
+
+test('USB preview uses current file stamp and no active document rendering or public grants',async t=>{
+ const {page,s}=await open(t,'en',{files:[file,...['x.svg','x.mp4','x.docx','x.jpg','x.html'].map(name=>({...file,name}))]});
+ const text='<script>neverExecute()</script><img src=x>';
+ await page.route('**/api/usb-download?**',route=>{
+  const u=new URL(route.request().url());
+  assert.equal(u.searchParams.get('preview'),'1');
+  assert.equal(u.searchParams.get('stamp'),file.stamp);
+  return route.fulfill({contentType:'text/plain; charset=utf-8',body:text});
+ });
+ await page.waitForSelector(fm('preview'));
+ assert.equal(await page.locator(fm('preview')).count(),4);
+ await page.locator(fm('preview')).first().click();
+ await page.waitForSelector('.fm-preview pre:not(:empty)');
+ assert.equal(await page.textContent('.fm-preview pre'),text);
+ assert.equal(await page.locator('.fm-preview pre *').count(),0);
+ await page.keyboard.press('Escape');
+ await page.locator(fm('preview')).nth(2).click();
+ await page.waitForSelector('.fm-preview pre:not(:empty)');
+ assert.match(await page.textContent('.fm-preview'),/Document text only/);
+ await page.click(fm('close'));
+ assert.equal(await page.locator('.fm-preview').count(),0);
+ assert.deepEqual(s.writes,[]);
+});
+test('mobile deep link opens USB once, without starting a file operation',async t=>{
+ const {page,s}=await open(t,'ru',{deepLink:true});
+ assert.equal(await page.locator('[data-file-tab=usb]').getAttribute('aria-pressed'),'true');
+ assert.equal(new URL(page.url()).searchParams.has('tab'),false);
+ assert.equal(new URL(page.url()).searchParams.get('lang'),'ru');
+ await page.click('[data-file-tab=taildrop]');
+ assert.equal(await page.locator('[data-file-tab=taildrop]').getAttribute('aria-pressed'),'true');
+ assert.deepEqual(s.writes,[]);
 });

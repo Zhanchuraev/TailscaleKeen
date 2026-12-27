@@ -120,3 +120,15 @@
 #admin-editor .admin-care .check-row{align-items:flex-start}
 #room-window{margin-top:10px}
 #admin-access-warning[hidden]{display:none}
+
+#admin-editor .admin-care .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#admin-editor .care-entry{padding:10px 0;border-bottom:1px solid var(--line);min-width:0;overflow-wrap:anywhere}
+#admin-editor .care-entry .actions{margin-top:8px}
+#admin-editor .care-entry .check-row{margin-block:0 6px}
+#admin-editor .care-entry small,#admin-editor .care-job small{display:block;color:var(--muted);font-size:12px;line-height:18px}
+#admin-editor .admin-care .care-job{display:block;text-align:left;width:100%;padding:10px 12px;border-color:var(--line)}
+#admin-editor .care-job strong{margin-inline-end:8px}
+#admin-editor .care-job:hover{border-color:var(--blue)}
+#batch-list input[type=text]{min-width:0;width:100%}
+#batch-list,#care-key-list{max-height:min(52vh,500px);overflow:auto;padding-right:6px}
+#batch-list .check-row span{min-width:0;overflow-wrap:anywhere}

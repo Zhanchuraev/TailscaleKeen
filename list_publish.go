@@ -36,6 +36,9 @@ func (s *Service) listCatalog(snap, cfg M, scope, key string) ([]peerfeed.List, 
 		}
 		roots := routeSet(strList(row["entries"]))
 		l := routes.NewList(gs(row, "name"), strList(merged[i].(M)["entries"]), addresses)
+		if gb(row, "compact") {
+			l.Routes = compactListRoutes(l.Routes)
+		}
 		// Never publish other readers' query history.
 		l.Domains = slices.DeleteFunc(l.Domains, func(host string) bool { return !roots[host] })
 		// Shared, wide prefixes can expand to thousands of narrower primary
@@ -48,6 +51,13 @@ func (s *Service) listCatalog(snap, cfg M, scope, key string) ([]peerfeed.List, 
 		result = append(result, l)
 	}
 	return result, nil
+}
+
+func leaseScope(scope string, entries []string, snap M) string {
+	// A refresh itself changes AdvertiseRoutes. This must not evict DNS
+	// answers for every other list, nor change an existing answer mid-TTL.
+	self, prefs := gm(snap, "self"), gm(snap, "prefs")
+	return policyRevision(M{"scope": scope, "entries": entries, "realm": lanPeerRealm(snap), "addresses": self["TailscaleIPs"], "dns": gs(self, "DNSName"), "corpDNS": gb(prefs, "CorpDNS"), "routes": gb(prefs, "RouteAll"), "exit": gs(prefs, "ExitNodeID")})
 }
 
 func (s *Service) listReply(ctx context.Context, realm string, remote net.Addr, q peerfeed.Request) (peerfeed.Reply, error) {
@@ -77,24 +87,40 @@ func (s *Service) listReply(ctx context.Context, realm string, remote net.Addr, 
 	if e != nil || ctx.Err() != nil {
 		return none, peerfeed.Err
 	}
+	var answer []netip.Addr
+	var until time.Time
 	reply, e := peerfeed.Respond(ctx, q, q.Target, lists, listPrefix, listDomain, func(ctx context.Context, d string) ([]netip.Addr, error) {
-		return net.DefaultResolver.LookupNetIP(ctx, "ip4", d)
-	}, func(k, d string) {
-		if !slices.ContainsFunc(lists, func(l peerfeed.List) bool { return l.Key == k && slices.Contains(l.Domains, d) }) {
-			if s.sharing.discovered.Learn(scope, k, d) {
-				select {
-				case s.publicWake <- struct{}{}:
-				default:
-				}
-			}
+		if cached := s.publicLeases.live(leaseScope(scope, strList(cfg["entries"]), snap), d); len(cached) > 0 {
+			return cached, nil
 		}
-	})
+		ips, ttl, err := lookupTTL(ctx, "ip4", d)
+		answer = ips
+		until = time.Now().Add(ttl)
+		return ips, err
+	}, nil)
 	if e != nil || ctx.Err() != nil {
 		return none, peerfeed.Err
 	}
 	after, e := s.publicConfig(snap)
 	if e != nil || !gb(after, "enabled") || after["pending"] != nil || listScope(after, s.listReaders(snap)) != scope {
 		return none, peerfeed.Err
+	}
+	if q.Domain != "" {
+		root := slices.ContainsFunc(lists, func(l peerfeed.List) bool { return l.Key == q.Key && slices.Contains(l.Domains, q.Domain) })
+		learned := !root && s.sharing.discovered.Learn(scope, q.Key, q.Domain)
+		// Register only configured names and in-budget subdomains. A response
+		// is never served until its route appears in the committed catalog.
+		wake := learned
+		if root || learned || s.sharing.discovered.Has(scope, q.Key, q.Domain) {
+			observed := s.publicLeases.observe(leaseScope(scope, strList(cfg["entries"]), snap), q.Domain+".", answer, until)
+			wake = wake || observed && len(reply.IPv4) < len(answer)
+		}
+		if wake {
+			select {
+			case s.publicWake <- struct{}{}:
+			default:
+			}
+		}
 	}
 	return reply, nil
 }

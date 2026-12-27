@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -201,7 +202,7 @@ func (s *Service) networkInsights(ctx context.Context, q M) (M, error) {
 	realm := monitorRealm(snap)
 	v := M{"epoch": gs(q, "epoch"), "period": period}
 	if host != "" {
-		v["test"] = siteHandshake(ctx, host, net.DefaultResolver.LookupNetIP)
+		v["test"] = diagnoseSite(ctx, host, snap, s.tun)
 	}
 	if !s.profileGate.TryRLock() {
 		return nil, E("changed", 409)
@@ -218,7 +219,12 @@ func (s *Service) networkInsights(ctx context.Context, q M) (M, error) {
 	if h.realm != realm {
 		h = &monitorHistory{}
 	}
-	v["resources"] = h.insightView(time.Now().Unix(), period)
+	now := time.Now().Unix()
+	resources := h.insightView(now, period)
+	v["resources"] = resources
+	v["continuity"] = h.links.view(resources["start"].(int64), now)
+	v["archive"] = h.archive.view()
+	v["outages"] = h.insightGaps(resources["start"].(int64), now)
 	return v, nil
 }
 
@@ -241,20 +247,119 @@ func siteAddress(ips []netip.Addr) netip.Addr {
 func siteHandshake(parent context.Context, host string, lookup trafficResolver) M {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	v := M{"stage": "dns"}
+	return siteAttempts(ctx, host, lookup, siteAttempt)
+}
+
+func diagnoseSite(ctx context.Context, host string, snap M, tun string) M {
+	v := siteHandshake(ctx, host, net.DefaultResolver.LookupNetIP)
+	if dev := gs(v, "route"); dev != "" {
+		if dev == tun || dev == "tailscale0" {
+			describePrimary(v, snap)
+		} else if n := readTrafficProviders(ctx)[dev]; n != "" {
+			v["provider"] = n
+		}
+	}
+	return v
+}
+
+func describePrimary(v, snap M) {
+	ip, e := netip.ParseAddr(gs(v, "ip"))
+	if e != nil {
+		return
+	}
+	bits := -1
+	owner := ""
+	for _, peer := range nativeMaps(snap["peers"]) {
+		if !gb(peer, "Online") || gb(peer, "Expired") {
+			continue
+		}
+		for _, raw := range strList(peer["PrimaryRoutes"]) {
+			p, e := netip.ParsePrefix(raw)
+			if e != nil || !p.Contains(ip) || p.Bits() < bits {
+				continue
+			}
+			if p.Bits() == bits && owner != idOf(peer) {
+				owner = ""
+				delete(v, "primary")
+				v["ambiguous"] = true
+				continue
+			}
+			bits = p.Bits()
+			owner = idOf(peer)
+			v["primary"] = gs(peer, "HostName")
+			v["prefix"] = p.Masked().String()
+			delete(v, "ambiguous")
+		}
+	}
+}
+
+// Only pre-request failures may be repeated. Pin the second TCP connection
+// to the same validated DNS set and keep the original deadline.
+func siteAttempts(ctx context.Context, host string, lookup trafficResolver, probe func(context.Context, string, netip.Addr, M)) M {
+	var ips []netip.Addr
+	var dnsMS int64
+	first := ""
+	for i := 1; ; i++ {
+		v := M{"stage": "dns", "attempts": i}
+		if first != "" {
+			v["first_stage"] = first
+		}
+		if len(ips) == 0 {
+			start := time.Now()
+			dns, stop := context.WithTimeout(ctx, 2400*time.Millisecond)
+			found, err := lookup(dns, "ip", host+".")
+			stop()
+			dnsMS += time.Since(start).Milliseconds()
+			v["dns_ms"] = dnsMS
+			if err != nil {
+				var dn *net.DNSError
+				if i == 1 && ctx.Err() == nil && errors.As(err, &dn) && (dn.IsTimeout || dn.IsTemporary) && !dn.IsNotFound {
+					first = "dns"
+					continue
+				}
+				return v
+			}
+			if len(found) == 0 {
+				return v
+			}
+			ips = found
+		}
+		v["dns_ms"] = dnsMS
+		if len(ips) > 64 {
+			v["stage"] = "restricted"
+			return v
+		}
+		addr := siteAddress(ips)
+		if !addr.IsValid() {
+			v["stage"] = "restricted"
+			return v
+		}
+		if i > 1 && first != "dns" {
+			for _, ip := range ips {
+				if ip = ip.Unmap(); ip != addr && ip.Is4() == addr.Is4() {
+					addr = ip
+					break
+				}
+			}
+		}
+		run := ctx
+		if i == 1 {
+			sub, cancel := context.WithTimeout(ctx, 4400*time.Millisecond)
+			run = sub
+			probe(run, host, addr, v)
+			cancel()
+		} else {
+			probe(run, host, addr, v)
+		}
+		if i == 2 || ctx.Err() != nil || !gb(v, "retry") {
+			delete(v, "retry")
+			return v
+		}
+		first = gs(v, "stage")
+	}
+}
+func siteAttempt(ctx context.Context, host string, addr netip.Addr, v M) {
 	start := time.Now()
-	dns, stop := context.WithTimeout(ctx, 3*time.Second)
-	ips, err := lookup(dns, "ip", host+".")
-	stop()
-	v["dns_ms"] = time.Since(start).Milliseconds()
-	if err != nil || len(ips) == 0 {
-		return v
-	}
-	addr := siteAddress(ips)
-	if len(ips) > 64 || !addr.IsValid() {
-		v["stage"] = "restricted"
-		return v
-	}
 	v["ip"] = addr.String()
 	rt := lookupTraffic(func(args ...string) (string, bool) { return trafficIP(ctx, args...) }, routerClient{}, addr)
 	if rt.dev != "" {
@@ -269,7 +374,10 @@ func siteHandshake(parent context.Context, host string, lookup trafficResolver) 
 	conn, err := ioGate.open(ctx, addr.String(), 443)
 	v["tcp_ms"] = time.Since(start).Milliseconds()
 	if err != nil {
-		return v
+		if gs(v, "stage") == "tcp" {
+			v["retry"] = true
+		}
+		return
 	}
 	defer conn.Close()
 	release := context.AfterFunc(ctx, func() { conn.Close() })
@@ -295,25 +403,32 @@ func siteHandshake(parent context.Context, host string, lookup trafficResolver) 
 	err = client.HandshakeContext(ctx)
 	v["tls_ms"] = time.Since(start).Milliseconds()
 	if err != nil {
-		return v
+		var cert *tls.CertificateVerificationError
+		var op *net.OpError
+		if errors.As(err, &cert) {
+			v["certificate_error"] = true
+		} else if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &op) {
+			v["retry"] = true
+		}
+		return
 	}
 	v["stage"] = "http"
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+host+"/", nil)
 	if err != nil {
-		return v
+		return
 	}
 	req.Close = true
 	start = time.Now()
 	if req.Write(client) != nil {
-		return v
+		return
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(client, 16384)), req)
 	v["reply_ms"] = time.Since(start).Milliseconds()
 	if err != nil {
-		return v
+		return
 	}
 	resp.Body.Close()
 	v["status"] = resp.StatusCode
 	v["stage"] = "done"
-	return v
+	return
 }

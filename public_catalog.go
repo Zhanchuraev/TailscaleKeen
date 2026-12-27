@@ -38,6 +38,12 @@ func catalogProjection(raw any) ([]string, error) {
 		fields := 4
 		if row["kind"] == "list" {
 			fields = 5
+			if x, present := row["compact"]; present {
+				if x != true {
+					return nil, E(catalogInvalid)
+				}
+				fields++
+			}
 		}
 		if !ok || len(row) != fields || !named || !toggled || !listed || len(entries) == 0 ||
 			strings.TrimSpace(name) != name || utf8.RuneCountInString(name) > 64 ||

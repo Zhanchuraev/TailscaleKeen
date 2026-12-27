@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -171,34 +172,84 @@ func (a *adminAPI) advanceWindow(ctx adminPolicyContext, b adminPolicyStore, c a
 	_ = saveAdminPrivate(b, c)
 }
 
-// Cache only a warning deadline. An owner dashboard poll must not decrypt
-// a potentially large policy on every page refresh. A read failure is also
-// actionable because the router cannot verify or close a pending grant.
+// Atomic replacement lets the dashboard and scheduler cache deadlines, not
+// task contents or credentials. A due operation always rereads its sealed
+// record under the operation lock before touching the controller.
+type adminCareSignal struct {
+	file          os.FileInfo
+	next, warning time.Time
+	order         int
+}
 type adminCareAlert struct {
-	mu               sync.Mutex
-	readAt, deadline time.Time
+	mu     sync.Mutex
+	readAt time.Time
+	slots  [adminCareLimit]adminCareSignal
 }
 
+func (s *adminCareAlert) signals(state string, now time.Time, force bool) [adminCareLimit]adminCareSignal {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !force && !s.readAt.IsZero() && !now.Before(s.readAt) && now.Sub(s.readAt) < 15*time.Second {
+		return s.slots
+	}
+	s.readAt = now
+	for i, prev := range s.slots {
+		b := careSlotStore(state, i)
+		st, e := os.Lstat(b.path())
+		if os.IsNotExist(e) {
+			s.slots[i] = adminCareSignal{}
+			continue
+		}
+		if e != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+			s.slots[i] = adminCareSignal{warning: now}
+			continue
+		}
+		if prev.file != nil && os.SameFile(prev.file, st) && st.Size() == prev.file.Size() && st.ModTime() == prev.file.ModTime() {
+			continue
+		}
+		c, e := readAdminPrivate[adminCare](b)
+		if e != nil || c.Slot != i || c.Kind == "" {
+			s.slots[i] = adminCareSignal{warning: now}
+			continue
+		}
+		sig := adminCareSignal{file: st, order: careOrder(c)}
+		if c.Kind == "window" {
+			switch c.Phase {
+			case "open":
+				sig.warning = c.End
+			case "review", "closing":
+				sig.warning = now
+			}
+		}
+		if c.Token != "" {
+			switch c.Kind {
+			case "window":
+				switch c.Phase {
+				case "waiting":
+					sig.next = c.Start
+				case "open":
+					sig.next = c.End
+				default:
+					sig.next = now
+				}
+			case "cleanup":
+				sig.next = c.Last.Add(time.Hour)
+			case "archive":
+				sig.next = c.End
+			}
+		}
+		s.slots[i] = sig
+	}
+	return s.slots
+}
 func (s *adminCareAlert) due(state, role string, now time.Time) bool {
 	if role != "owner" || state == "" {
 		return false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.readAt.IsZero() || now.Before(s.readAt) || now.Sub(s.readAt) >= 15*time.Second {
-		s.readAt = now
-		s.deadline = time.Time{}
-		job, e := readAdminPrivate[adminCare](careStore(state))
-		if e != nil {
-			s.deadline = now
-		} else if job.Kind == "window" {
-			switch job.Phase {
-			case "open":
-				s.deadline = job.End
-			case "review", "closing":
-				s.deadline = now
-			}
+	for _, slot := range s.signals(state, now, false) {
+		if !slot.warning.IsZero() && !now.Before(slot.warning) {
+			return true
 		}
 	}
-	return !s.deadline.IsZero() && !now.Before(s.deadline)
+	return false
 }

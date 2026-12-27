@@ -61,6 +61,11 @@ func readTrafficProviders(ctx context.Context) map[string]string {
 	if !ok {
 		return nil
 	}
+	return trafficProviders(raw, readUplinkStatus(ctx))
+}
+func readUplinkStatus(ctx context.Context) M {
+	ctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:79/rci/show/interface", nil)
 	if err != nil {
 		return nil
@@ -80,5 +85,5 @@ func readTrafficProviders(ctx context.Context) map[string]string {
 	if err != nil || len(b) > limit || json.Unmarshal(b, &rows) != nil {
 		return nil
 	}
-	return trafficProviders(raw, rows)
+	return rows
 }

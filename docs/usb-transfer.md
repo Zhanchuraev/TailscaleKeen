@@ -35,3 +35,9 @@ A working Tailscale profile is required. Downloads and pauses leave automatic re
 - Select **Actions → Create ZIP** on a file or folder. Choose **Extract ZIP** on an archive and enter a new folder name to unpack it. The original stays in place. Regular ZIP without a password or archive comment supports Store and Deflate. Limits are 512 items including directories, 2 GiB for both input and output and 1 MiB for the central directory. Unsafe paths, links, hidden or protected files stop the operation.
 - **Move to trash** keeps the data on the same drive. Open **Trash** in the original folder and choose **Restore** or **Delete permanently**. Permanent deletion requires confirmation and includes folder contents. Rename any conflicting item before restoring. Up to 128 trash entries per folder and 512 objects in one moved tree. Panel administrators can access this trash.
 - The manager, inter-router transfers and public panel links reject direct access to private staging paths. Check the settings of any other software sharing the drive separately.
+
+## Preview files
+
+In **Files → File manager**, select **Preview** beside a supported file. The panel streams JPEG, PNG, GIF, WebP, MP4 and WebM directly from the selected drive after signature checks. Playback depends on your browser and codecs. Text, Markdown, JSON, logs and CSV are displayed literally up to 512 KiB of UTF-8. DOCX and ODT show main document text only, with up to 1 MiB of main XML and 512 KiB of text. Large or unsupported files, including PDFs, remain available for download. HTML, SVG, links, macros and embedded objects do not run in the preview.
+
+Preview uses the signed-in panel session and checks that the listed file has not changed. It creates no link and consumes no public download allowance. Use [Request file](public-links.md#request-one-file-on-usb) for a single upload from another person.

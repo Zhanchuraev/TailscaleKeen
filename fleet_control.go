@@ -155,6 +155,32 @@ func (s *Service) fleetRemote(ctx context.Context, snap M, id string, cmd fleetC
 // Browser endpoints always run behind the normal session and CSRF checks.
 // The caller chooses a stable peer ID. No host, port or raw command crosses this API.
 func (s *Service) fleetControlView(ctx context.Context, p M) (M, error) {
+	return retryFleetView(ctx, func() (M, error) { return s.fleetViewOnce(ctx, p) })
+}
+
+// Never retry a write, a changed identity or a permission error. Drop all
+// locks during the backoff. Each read validates the realm and peer again.
+func retryFleetView(ctx context.Context, read func() (M, error)) (M, error) {
+	for _, delay := range []time.Duration{0, 240 * time.Millisecond, 650 * time.Millisecond} {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		v, err := read()
+		if err == nil || err.Error() != fleetBusy {
+			return v, err
+		}
+	}
+	return nil, E(fleetBusy, 409)
+}
+
+func (s *Service) fleetViewOnce(ctx context.Context, p M) (M, error) {
 	if len(p) != 2 || !lanPeerID.MatchString(gs(p, "source")) {
 		return nil, E(fleetStale, 409)
 	}

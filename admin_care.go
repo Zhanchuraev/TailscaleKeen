@@ -15,7 +15,7 @@ import (
 
 const careDelay = 7 * 24 * time.Hour
 
-var errCareBusy = errors.New("Уже есть задание или копия для восстановления. Проверьте раздел обслуживания.")
+var errCareBusy = errors.New("Задания пересекаются или заняты все места. Проверьте список заданий Headscale.")
 var errCarePolicy = errors.New("Не удалось однозначно проверить автоодобрения Headscale. Автоочистка недоступна.")
 var errCareOwner = errors.New("Задание принадлежит другому серверу или API-токену.")
 var errCareEmpty = errors.New("Нет подходящих одобрений. Нужен подключённый подтверждённый узел с неиспользуемыми публичными IPv4 /32 без пересечений.")
@@ -24,6 +24,8 @@ var errCareEmpty = errors.New("Нет подходящих одобрений. �
 // A scheduled operation can only shrink its original scope (in fact we abort
 // the whole batch when it changes). Keep a write-ahead copy for manual undo.
 type adminCare struct {
+	Slot                                                    int
+	Archives                                                []adminArchive
 	Kind, Phase, Server, Owner, Revision, Credential, Token string
 	ID, Name, Identity, Policy                              string
 	Before, After, Removed                                  []string
@@ -34,7 +36,7 @@ type adminCare struct {
 
 func careStore(state string) adminPolicyStore { return adminPolicyStore{state, "maintenance-v1"} }
 func (c adminCare) view() M {
-	return M{"kind": c.Kind, "phase": c.Phase, "id": c.ID, "name": c.Name, "removed": c.Removed, "start": c.Start, "end": c.End, "last": c.Last, "expect": policyRevision(M{"record": c})}
+	return M{"slot": c.Slot, "archives": c.archiveList(), "kind": c.Kind, "phase": c.Phase, "id": c.ID, "name": c.Name, "removed": c.Removed, "start": c.Start, "end": c.End, "last": c.Last, "expect": policyRevision(M{"record": c})}
 }
 
 func (a *adminAPI) invitation(q adminRequest) (any, error) {
@@ -312,34 +314,58 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 		return nil, errPolicyBusy
 	}
 	defer rt.careMu.Unlock()
-	b := careStore(q.policyCtx.state)
-	c, err := readAdminPrivate[adminCare](b)
-	if err != nil {
+	if q.Slot < 0 || q.Slot >= adminCareLimit {
+		return nil, errAdminRequest
+	}
+	entries, err := loadCareSlots(q.policyCtx.state)
+	// A damaged record must block new plans without blocking an
+	// independent cancellation or revocation in a healthy slot.
+	if err != nil && q.Action != "careView" && q.Action != "careStop" && q.Action != "archivePause" {
 		return nil, err
 	}
 	credential := policyRevision(M{"token": a.token, "server": q.Server})
-	if c.Kind != "" {
-		if c.Server != q.Server {
-			return nil, errCareOwner
+	verified := false
+	view := []M{}
+	for _, entry := range entries {
+		if entry.Kind == "" || entry.Server != q.Server {
+			continue
 		}
-		if c.Credential != credential {
-			// A replacement API token can recover the same owner's job after
-			// revocation. Verify its policy access at the exact same controller.
-			// Never silently adopt it for future background requests.
-			if c.Owner != q.ownerName {
+		if entry.Credential != credential {
+			if entry.Owner != q.ownerName {
 				return nil, errCareOwner
 			}
-			if _, _, err := a.requestPolicy("", "", false); err != nil {
-				return nil, err
+			if !verified {
+				if _, _, err := a.requestPolicy("", "", false); err != nil {
+					return nil, err
+				}
+				verified = true
 			}
 		}
+		view = append(view, entry.view())
 	}
+	c := entries[q.Slot]
+	b := careSlotStore(q.policyCtx.state, q.Slot)
 	switch q.Action {
 	case "careView":
-		return c.view(), nil
-	case "careStop", "careRestore", "careDiscard":
-		if c.Kind == "" || q.Expect != c.view()["expect"] {
+		out := adminCare{}.view()
+		if len(view) == 1 {
+			for k, v := range view[0] {
+				out[k] = v
+			}
+		}
+		out["jobs"] = view
+		out["damaged"] = err != nil
+		out["capacity"] = adminCareLimit
+		return out, nil
+	case "archiveRead", "archivePause", "archiveResume", "archiveErase", "careStop", "careRestore", "careDiscard":
+		if c.Kind == "" || c.Server != q.Server || q.Expect != c.view()["expect"] {
 			return nil, errAdminConflict
+		}
+		if c.Kind == "archive" || strings.HasPrefix(q.Action, "archive") {
+			if c.Kind != "archive" {
+				return nil, errAdminRequest
+			}
+			return a.manageArchive(q, b, c, now)
 		}
 		if q.Action == "careDiscard" {
 			// Only release a conflicted window after independent resolution.
@@ -351,7 +377,7 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 			if e != nil {
 				return nil, e
 			}
-			if *doc.Policy == c.Temporary {
+			if doc.Policy == nil || !careGrantRemoved(c, *doc.Policy) {
 				return nil, errPolicyMismatch
 			}
 		} else if q.Action == "careRestore" {
@@ -371,19 +397,43 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 		}
 		return adminCare{}.view(), nil
 	}
-	if c.Kind != "" {
+	free := -1
+	for i, entry := range entries {
+		if entry.Kind == "" {
+			free = i
+			break
+		}
+	}
+	if free < 0 {
 		return nil, errCareBusy
 	}
-	if q.Action == "carePreview" || q.Action == "careEnable" {
+	b = careSlotStore(q.policyCtx.state, free)
+	switch q.Action {
+	case "carePreview", "careEnable":
 		c, _, err = a.careSnapshot(q.ID)
-	} else {
+	case "roomPreview", "roomSchedule":
 		c, err = a.prepareWindow(q, now)
+	case "archivePreview", "archiveEnable":
+		if !archiveAllowed(entries, q.Server) {
+			return nil, errCareBusy
+		}
+		var snapshot adminArchive
+		snapshot, err = a.captureArchive(q.Server)
+		c = adminCare{Kind: "archive", Name: "Headscale", Archives: []adminArchive{snapshot}}
+	default:
+		return nil, errAdminRequest
 	}
 	if err != nil {
 		return nil, err
 	}
 	c.Owner, c.Revision, c.Credential, c.Server = q.ownerName, q.ownerRevision, credential, q.Server
-	if q.Action == "carePreview" || q.Action == "roomPreview" {
+	c.Slot = free
+	for _, entry := range entries {
+		if entry.conflicts(c) {
+			return nil, errCareBusy
+		}
+	}
+	if q.Action == "carePreview" || q.Action == "roomPreview" || q.Action == "archivePreview" {
 		return c.view(), nil
 	}
 	if q.Expect != c.view()["expect"] || a.ctx.Err() != nil || a.sessionValid != nil && !a.sessionValid() {
@@ -392,6 +442,11 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 	c.Token = a.token
 	c.Last = now
 	c.Phase = "waiting"
+	if c.Kind == "archive" {
+		c.Archives[0].At = now
+		c.Start = now
+		c.End = now.Add(24 * time.Hour)
+	}
 	if c.Kind == "cleanup" {
 		c.Start = now
 		c.End = now.Add(careDelay)
@@ -399,30 +454,120 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 	return c.view(), saveAdminPrivate(b, c)
 }
 
+// A changed revision or whitespace alone says nothing about the grant.
+// Only accept a verified room policy with the same principals and no edge.
+// readAdminRooms also checks the effective grants against its metadata.
+func careGrantRemoved(c adminCare, text string) bool {
+	before, err := readAdminRooms(c.Original)
+	if err != nil || before == nil || c.From < 0 || c.To < 0 || c.From == c.To ||
+		c.From >= len(before.Groups) || c.To >= len(before.Groups) || slices.Contains(before.Allow[c.From], c.To) {
+		return false
+	}
+	current, err := readAdminRooms(text)
+	return err == nil && current != nil && slices.Equal(before.Groups, current.Groups) &&
+		slices.EqualFunc(before.Peers, current.Peers, func(a, b adminRoomPeer) bool {
+			return a.ID == b.ID && a.Room == b.Room && slices.Equal(a.IPs, b.IPs)
+		}) && !slices.Contains(current.Allow[c.From], c.To)
+}
+
+const careBudget = 40 * time.Second
+
+// Pick only one job. After every network operation revisit all deadlines
+// using the current clock. Reserve the next controller slot for an imminent
+// revocation, even if a slow archive or opening is already due.
+func nextCare(signals [adminCareLimit]adminCareSignal, retry [adminCareLimit]time.Time, now time.Time) (int, time.Duration) {
+	slot, wait := -1, 15*time.Second
+	var nearClose bool
+	var first time.Time
+	for i, sig := range signals {
+		if sig.next.IsZero() {
+			continue
+		}
+		if sig.order == 0 && sig.next.After(now) && sig.next.Sub(now) <= careBudget {
+			nearClose = true
+		}
+		when := sig.next
+		if retry[i].After(when) {
+			when = retry[i]
+		}
+		if when.After(now) {
+			wait = min(wait, when.Sub(now))
+			continue
+		}
+		if slot < 0 || sig.order < signals[slot].order || sig.order == signals[slot].order && when.Before(first) {
+			slot, first = i, when
+		}
+	}
+	if slot < 0 || nearClose && signals[slot].order != 0 {
+		return -1, wait
+	}
+	return slot, 0
+}
+
 func (app *App) watchAdminMaintenance(ctx context.Context) {
 	if app.state != liveState {
 		return
 	}
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
+	var retry [adminCareLimit]time.Time
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-ticker.C:
-			app.careTick(ctx, now.UTC())
+		case <-timer.C:
+			timer.Reset(app.careTick(ctx, &retry))
 		}
 	}
 }
-func (app *App) careTick(ctx context.Context, now time.Time) {
+func (app *App) careTick(ctx context.Context, retry *[adminCareLimit]time.Time) time.Duration {
 	rt := &app.policyEditor
-	if !rt.careMu.TryLock() {
-		return
+	now := time.Now().UTC()
+	signals := rt.alert.signals(app.state, now, true)
+	i, wait := nextCare(signals, *retry, now)
+	if i < 0 {
+		return wait
+	}
+	if ctx.Err() != nil || !rt.careMu.TryLock() {
+		return time.Second
 	}
 	defer rt.careMu.Unlock()
-	b := careStore(app.state)
+	b := careSlotStore(app.state, i)
 	c, err := readAdminPrivate[adminCare](b)
-	if err != nil || c.Token == "" || c.Server == "" {
+	if err != nil || c.Kind == "" || c.Token == "" || c.Server == "" || c.Slot != i || careOrder(c) != signals[i].order {
+		return time.Second
+	}
+	if signals[i].order == 0 {
+		// Share a timeout across simultaneous revocations. One unreachable
+		// server should not delay all seven other attempts by 40s each.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, careCloseBudget(signals, now))
+		defer cancel()
+	}
+	app.careRun(ctx, b, c, time.Now().UTC())
+	// A failing server must not monopolize the queue. Give an interrupted
+	// opening a short path back to a crash-recovery close.
+	delay := 30 * time.Second
+	if signals[i].order == 1 {
+		delay = 3 * time.Second
+	}
+	retry[i] = time.Now().UTC().Add(delay)
+	return time.Second
+}
+
+func careCloseBudget(signals [adminCareLimit]adminCareSignal, now time.Time) time.Duration {
+	var pending int
+	for _, s := range signals {
+		if s.order == 0 && !s.next.IsZero() && s.next.Sub(now) <= careBudget {
+			pending++
+		}
+	}
+	return careBudget / time.Duration(max(1, pending))
+}
+
+func (app *App) careRun(ctx context.Context, b adminPolicyStore, c adminCare, now time.Time) {
+	rt := &app.policyEditor
+	if c.Kind == "archive" && now.Before(c.End) {
 		return
 	}
 	closing := c.Kind == "window" && c.Phase != "waiting"
@@ -451,10 +596,15 @@ func (app *App) careTick(ctx context.Context, now time.Time) {
 	if e != nil || origin != c.Server {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, careBudget)
 	defer cancel()
 	client, e := adminClient(ctx, origin, net.DefaultResolver.LookupNetIP)
 	if e != nil {
+		if c.Kind == "archive" {
+			c.Phase = "retry"
+			c.End = now.Add(time.Hour)
+			_ = saveAdminPrivate(b, c)
+		}
 		return
 	}
 	defer client.CloseIdleConnections()
@@ -464,6 +614,10 @@ func (app *App) careTick(ctx context.Context, now time.Time) {
 }
 
 func (a *adminAPI) advanceCare(ctx adminPolicyContext, b adminPolicyStore, c adminCare, now time.Time) {
+	if c.Kind == "archive" {
+		a.advanceArchive(ctx, b, c, now)
+		return
+	}
 	if c.Kind == "window" {
 		a.advanceWindow(ctx, b, c, now)
 		return

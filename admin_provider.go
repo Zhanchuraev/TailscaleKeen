@@ -19,10 +19,12 @@ import (
 // Neither the browser nor an API response can supply an endpoint or HTTP verb.
 // The authenticated handler validates the configured origin and pins its dialer.
 type adminRequest struct {
-	Minutes                  int   `json:"minutes"`
-	StartAt                  int64 `json:"startAt"`
-	FromRoom                 int   `json:"fromRoom"`
-	ToRoom                   int   `json:"toRoom"`
+	Slot                     int                `json:"slot"`
+	Changes                  []adminBatchChange `json:"changes"`
+	Minutes                  int                `json:"minutes"`
+	StartAt                  int64              `json:"startAt"`
+	FromRoom                 int                `json:"fromRoom"`
+	ToRoom                   int                `json:"toRoom"`
 	ownerName, ownerRevision string
 	careIdentity             string
 	Policy                   string `json:"policy"`
@@ -261,12 +263,19 @@ func adminProvider(ctx context.Context, client *http.Client, req adminRequest) (
 		return nil, errAdminRequest
 	}
 	switch req.Action {
-	case "careView", "carePreview", "careEnable", "careStop", "careRestore", "careDiscard", "roomPreview", "roomSchedule", "invite", "inviteRevoke":
+	case "archivePreview", "archiveEnable", "archiveRead", "archivePause", "archiveResume", "archiveErase", "keyExpiry", "batchPreview", "batchCommit", "batchHistory", "batchUndoPreview", "batchUndo",
+		"careView", "carePreview", "careEnable", "careStop", "careRestore", "careDiscard", "roomPreview", "roomSchedule", "invite", "inviteRevoke":
 		if a.cloud || req.ownerName == "" || req.ownerRevision == "" || req.policyCtx.runtime == nil || req.policyCtx.state == "" {
 			return nil, errAdminRequest
 		}
 		if req.Action == "invite" || req.Action == "inviteRevoke" {
 			return a.invitation(req)
+		}
+		if req.Action == "keyExpiry" {
+			return a.keyExpiry(time.Now().UTC())
+		}
+		if strings.HasPrefix(req.Action, "batch") {
+			return a.batch(req, time.Now().UTC())
 		}
 		return a.care(req, time.Now().UTC())
 	case "getPolicy", "getPolicyBackup", "checkPolicy", "applyPolicy":

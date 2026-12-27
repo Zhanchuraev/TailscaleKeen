@@ -330,3 +330,60 @@ func TestCarePersistentOwnerNotice(t *testing.T) {
 		}
 	}
 }
+func TestCareDeadlineQueue(t *testing.T) {
+	now := time.Now().UTC()
+	var signals [adminCareLimit]adminCareSignal
+	var retry [adminCareLimit]time.Time
+	for i := range signals {
+		signals[i] = adminCareSignal{next: now.Add(-time.Hour), order: 2}
+	}
+	signals[7] = adminCareSignal{next: now.Add(4 * time.Second), order: 0}
+	if i, d := nextCare(signals, retry, now); i != -1 || d != 4*time.Second {
+		t.Fatalf("started background work before close %d, %v", i, d)
+	}
+	if i, _ := nextCare(signals, retry, now.Add(4*time.Second)); i != 7 {
+		t.Fatal("missed priority", i)
+	}
+	for i := range signals {
+		signals[i] = adminCareSignal{next: now.Add(-time.Duration(i) * time.Minute), order: 0}
+	}
+	for i := len(signals) - 1; i >= 0; i-- {
+		if slot, _ := nextCare(signals, retry, now); slot != i {
+			t.Fatalf("deadline order got %d want %d", slot, i)
+		}
+		if careCloseBudget(signals, now) != 5*time.Second {
+			t.Fatal("queue blocked by one server")
+		}
+		now = now.Add(6 * time.Second)
+		retry[i] = now.Add(30 * time.Second)
+	}
+}
+
+func TestCareDiscardChecksEffectiveGrant(t *testing.T) {
+	c := newCareTest(t)
+	c.policy = roomDraft
+	c.q.FromRoom, c.q.ToRoom, c.q.Minutes = 1, 0, 15
+	start := c.now.Add(time.Hour)
+	c.q.StartAt = start.Unix()
+	c.call("roomPreview")
+	c.call("roomSchedule")
+	c.tick(start)
+	c.policy += "  \n"
+	c.tick(start.Add(15 * time.Minute))
+	if c.read().Phase != "review" {
+		t.Fatal("expected a changed policy")
+	}
+	c.call("careView")
+	c.q.Action = "careDiscard"
+	for _, text := range []string{c.policy, policyAPINew, strings.Replace(roomDraft, "42", "45", 1)} {
+		c.policy = text
+		if _, e := c.a.care(c.q, c.now); e == nil || c.read().Phase != "review" {
+			t.Fatal("discarded with an unresolved or unverifiable grant")
+		}
+	}
+	c.policy = roomDraft + "  \n"
+	c.call("careDiscard")
+	if c.read().Kind != "" || c.writes != 1 {
+		t.Fatal("could not clear the confirmed revocation")
+	}
+}

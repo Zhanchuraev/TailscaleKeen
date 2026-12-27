@@ -56,3 +56,8 @@
 #usb-manager [data-fm=jobs] {flex-basis:100%;min-width:0}
 #usb-manager [data-fm=jobs] summary {color:var(--blue);cursor:pointer}
 #usb-manager [data-fm=jobs] .actions {display:flex;align-items:center;gap:8px 18px;margin-block:8px}
+
+#usb-manager dialog.fm-preview {width:min(900px,95vw);max-width:95vw}
+#usb-manager .fm-preview pre {overflow:auto;max-height:58dvh;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;padding:12px;background:var(--table-head);color:inherit}
+#usb-manager .fm-preview img,#usb-manager .fm-preview video {display:block;max-width:100%;max-height:60dvh;object-fit:contain;margin-inline:auto}
+#usb-manager .fm-preview video {width:100%;background:#000}

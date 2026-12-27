@@ -48,11 +48,16 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 	header.Set("X-Robots-Tag", "noindex, nofollow, noarchive")
 	header.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; sandbox")
 	reject := func() { http.NotFound(w, r) }
-	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || r.ContentLength != 0 || r.URL.IsAbs() || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+	upload := strings.HasPrefix(r.URL.Path, "/u/")
+	post := upload && r.Method == http.MethodPost
+	if (!post && ((r.Method != http.MethodGet && r.Method != http.MethodHead) || r.ContentLength != 0)) || r.URL.IsAbs() || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
 		reject()
 		return
 	}
 	token, ok := strings.CutPrefix(r.URL.Path, "/d/")
+	if upload {
+		token, ok = strings.CutPrefix(r.URL.Path, "/u/")
+	}
 	// Probes never share the real download namespace, even if a
 	// third-party checker substitutes a real file token.
 	if challenge, yes := strings.CutPrefix(r.URL.Path, "/d/check/"); yes {
@@ -70,13 +75,23 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		reject()
 		return
 	}
-	if !sub && s.replyLinkCheck(h, w, r, token) {
+	if !upload && !sub && s.replyLinkCheck(h, w, r, token) {
 		return
 	}
 	grant := h.grant(token)
-	if grant == nil || grant.ctx.Err() != nil || grant.link.expired() || h.dead.Load() || grant.link.spent(grant.count.Load()) || sub && !grant.link.Folder {
+	if grant == nil || (grant.link.UploadMiB > 0) != upload || upload && sub || grant.ctx.Err() != nil || grant.link.expired() || h.dead.Load() || grant.link.spent(grant.count.Load()) || sub && !grant.link.Folder {
 		reject()
 		return
+	}
+	if upload {
+		if len(r.Header.Values("Range")) != 0 || post && !grant.link.validUploadRequest(r) {
+			reject()
+			return
+		}
+		if !grant.upload.allow(time.Now()) {
+			http.Error(w, "Busy", http.StatusTooManyRequests)
+			return
+		}
 	}
 	a := &s.shares.public
 	select {
@@ -105,7 +120,11 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 			}
 		}
 		if !valid {
-			header.Set("WWW-Authenticate", `Basic realm="File download", charset="UTF-8"`)
+			if upload {
+				header.Set("WWW-Authenticate", `Basic realm="Upload", charset="UTF-8"`)
+			} else {
+				header.Set("WWW-Authenticate", `Basic realm="File download", charset="UTF-8"`)
+			}
 			http.Error(w, "Password required", 401)
 			return
 		}
@@ -127,6 +146,19 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 	defer f.Close()
 	if h.grant(token) != grant || l.expired() {
 		reject()
+		return
+	}
+	if upload {
+		v, e := usbFind(volumes, l.Volume)
+		if e != nil {
+			reject()
+			return
+		}
+		if !post {
+			l.uploadPage(w, r)
+			return
+		}
+		s.receivePublicFile(v, f, h, grant, w, r, caller)
 		return
 	}
 	if l.Folder {
@@ -230,6 +262,11 @@ func (s *Service) reserveLinkDownload(g *linkGrant) bool {
 	a := &s.shares
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return s.reserveLinkLocked(g)
+}
+
+func (s *Service) reserveLinkLocked(g *linkGrant) bool {
+	a := &s.shares
 	l := g.link
 	if a.stopped || s.updateActive() || g.ctx.Err() != nil || l.expired() || l.Limit <= 0 {
 		return false

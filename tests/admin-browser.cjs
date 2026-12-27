@@ -923,3 +923,70 @@ test('Persistent temporary access warning on both screens only for the owner',as
   assert.equal(app.calls.length,0);
  }
 });
+
+test('Multiple tasks appear together and cancellation is bound to the selected slot',async t=>{
+ const app=await fixture(t,{width:320,lang:'ru',role:'owner'}),{page,calls}=app;
+ app.guard=async(body,r,send)=>{
+  if(body.action==='list')return false;
+  await send(body.action==='careView'?{jobs:[0,4].map(slot=>({slot,kind:'cleanup',phase:'waiting',name:'router-'+slot,expect:'job-'+slot,id:String(slot+1),last:new Date(),end:new Date(),removed:['8.8.8.8/32']}))}:{ok:true});return true;
+ };
+ await connect(app);await page.click('#admin-care');await page.waitForSelector('[data-care-slot="1"]');await fits(page);
+ await page.click('[data-care-slot="1"]');
+ assert.match(await page.textContent('#admin-editor'),/router-4/);
+ page.once('dialog',d=>d.accept());await page.click('#care-stop');
+ await page.waitForSelector('#admin-editor[open]',{state:'detached'});
+ assert.equal(calls.find(c=>c.action==='careStop')?.slot,4);
+ assert.equal(calls.find(c=>c.action==='careStop')?.expect,'job-4');
+});
+test('Key expiry and daily policy snapshots remain opt-in and restore to a draft only',async t=>{
+ const app=await fixture(t,{width:320,role:'owner'}),{page,calls}=app;
+ const archive={kind:'archive',archives:[{nodes:2,users:1,bytes:1024,digest:'file',at:new Date()}],expect:'preflight',last:new Date(),end:new Date()};
+ let enabled=false;
+ app.guard=async(body,r,send)=>{
+  if(body.action==='list')return false;
+  if(body.action==='careView')await send({jobs:enabled?[archive]:[]});
+  else if(body.action==='keyExpiry')await send({keys:[{id:'4',kind:'api',state:'soon',expiry:new Date()}]});
+  else if(body.action==='archivePreview')await send(archive);
+  else if(body.action==='archiveEnable'){enabled=true;await send({...archive,slot:3,expect:'active'})}
+  else if(body.action==='archiveRead')await send({snapshot:{server:app.server,policy:'{"grants":[]}'}});
+  else if(body.action==='getPolicy')await send({mode:'database',revision:'rev',policy:'{"acls":[]}'});
+  else return false;
+  return true;
+ };
+ await connect(app);assert.deepEqual(calls.map(c=>c.action),['list']);
+ await page.click('#admin-care');await page.click('#care-keys');await page.waitForSelector('#care-key-list');await fits(page);
+ assert.match(await page.textContent('#care-key-list'),/Within 7 days/);
+ await page.click('#care-home');await page.click('#care-archive');await page.click('#archive-preview');
+ assert.equal(await page.isDisabled('#archive-enable'),true);await fits(page);assert.equal(enabled,false);
+ await page.check('#archive-consent');await page.click('#archive-enable');await page.waitForSelector('[data-archive-draft]');await fits(page);
+ assert.equal(calls.at(-1).expect,'preflight');
+ await page.click('[data-archive-draft]');await page.waitForSelector('#policy-source',{state:'attached'});
+ assert.equal(await page.inputValue('#policy-source'),'{"grants":[]}');
+ assert.equal(calls.find(c=>c.action==='archiveRead').slot,3);
+ assert.equal(calls.some(c=>c.action==='applyPolicy'),false);
+});
+for(const users of [true,false])test('Batch name edits require review and a separate undo ticket '+(users?'users':'devices'),async t=>{
+ const app=await fixture(t,{role:'owner',width:320}),{page,data,calls}=app;
+ data.users[0].provider='local';data.users[0].displayName='old name';
+ let changed;
+ app.guard=async(body,r,send)=>{
+  if(body.action==='list')return false;
+  if(body.action==='batchPreview'){changed=body.changes;await send({changes:changed,ticket:'one'})}
+  else if(body.action==='batchCommit'||body.action==='batchUndo')await send({status:'done',changes:changed,done:1});
+  else if(body.action==='careView')await send({jobs:[]});
+  else if(body.action==='batchHistory')await send({history:[{status:'done',changes:changed,done:1,undoable:true,id:'entry',at:new Date()}]});
+  else if(body.action==='batchUndoPreview')await send({changes:changed.map(x=>({...x,before:x.after,after:x.before})),ticket:'two'});
+  else return false;
+  return true;
+ };
+ await connect(app);if(users)await page.click('#admin-users');
+ await page.click('#admin-batch');await page.check('[data-batch-select]');await page.fill('[data-batch-name]','new-name');await fits(page);
+ await page.click('#batch-preview');assert.equal(await page.isDisabled('#batch-commit'),true);await fits(page);
+ assert.equal(changed[0].kind,users?'user':'node');assert.equal(calls.at(-1).action,'batchPreview');
+ await page.check('#batch-ack');await page.click('#batch-commit');await page.waitForSelector('#batch-done');
+ assert.equal(calls.at(-1).ticket,'one');
+ await page.click('#batch-done');await page.waitForSelector('#admin-refresh:enabled');
+ await page.click('#admin-care');await page.click('#care-history');await page.click('[data-batch-undo]');
+ assert.equal(await page.isDisabled('#batch-commit'),true);await page.check('#batch-ack');await page.click('#batch-commit');
+ await page.waitForSelector('#batch-done');assert.equal(calls.at(-1).ticket,'two');assert.equal(calls.at(-1).id,'entry');
+});

@@ -39,10 +39,11 @@ type adminPolicyContext struct {
 	runtime        *adminPolicyRuntime
 }
 type adminPolicyRuntime struct {
-	alert   adminCareAlert
-	careMu  sync.Mutex
-	mu      sync.Mutex
-	tickets map[string]adminPolicyTicket
+	batchTickets map[string]adminPolicyTicket
+	alert        adminCareAlert
+	careMu       sync.Mutex
+	mu           sync.Mutex
+	tickets      map[string]adminPolicyTicket
 }
 type adminPolicyTicket struct {
 	scope   string
@@ -225,6 +226,9 @@ type adminPolicyStore struct {
 }
 
 func (b adminPolicyStore) path() string {
+	if strings.HasPrefix(b.scope, "care-") {
+		return filepath.Join(b.state, "admin-"+b.scope+".private.json")
+	}
 	return filepath.Join(b.state, "admin-policy-"+b.scope+".private.json")
 }
 func (b adminPolicyStore) read() (hist adminPolicyHistory, err error) {
@@ -286,6 +290,9 @@ func saveAdminPrivate[T any](b adminPolicyStore, hist T) error {
 	}
 	raw := jsonBytes(hist)
 	defer clear(raw)
+	if len(raw) > 3<<20 {
+		return errPolicyBackup
+	}
 	if writeJSON(b.path(), box.Seal(nil, nil, raw, []byte(b.scope))) != nil {
 		return errPolicyBackup
 	}

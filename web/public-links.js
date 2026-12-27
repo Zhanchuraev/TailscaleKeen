@@ -6,6 +6,7 @@ const publicLinks=(()=>{
 
  const t=serveText, endpoint='/api/public-links';
  const errorText={
+  link_request:t('Выберите отдельную папку без общего доступа. Нужны пароль, срок до 7 дней и размер от 1 до 2048 МиБ.','Choose a separate private folder. Enter a password, expiry within seven days and size from 1 to 2048 MiB.'),
   link_invalid:t('Проверьте адрес, пароль, срок действия и лимит скачиваний.','Check the address, password, expiry and download limit.'),
   link_changed:t('Список изменился. Обновите его перед повтором.','Links changed. Refresh before trying again.'),
   link_overlap:t('Путь пересекается с публичной папкой. Выберите отдельную папку или отзовите прежнюю ссылку.','This path overlaps a public folder. Choose a separate folder or revoke the existing link.'),
@@ -91,6 +92,7 @@ const publicLinks=(()=>{
    ${s.externalCheck===false?`<p>${t('Чтобы появилась кнопка «Проверить из интернета», настройте службу проверки на отдельном VPS в сети Tailscale и подключите её к панели.','To enable “Check from the internet”, set up the check service on a separate VPS in your Tailscale network and connect it to this panel.')}</p>`:''}</details>`;
  }
  const limitReached=r=>r.exhausted||r.limit>0&&r.downloads>=r.limit;
+ const receiveWarning=t('Отправитель сможет загрузить один файл. Содержимое папки и загруженный файл по этой ссылке недоступны.','The sender can upload one file. This link cannot list the folder or download its contents.');
  const folderWarning=t('Ссылка откроет доступ ко всем файлам и вложенным папкам, включая те, которые вы добавите позже.','The link will give access to all files and subfolders, including those you add later.');
  function autoStatus(s,r,ready){
   if(!r.autoCheck)return '';
@@ -103,12 +105,12 @@ const publicLinks=(()=>{
  }
  function row(s,r,i){
   const expired=r.expires&&r.expires<=Date.now()/1000;
-  const exhausted=limitReached(r);
-  const state=expired?t('Срок истёк','Expired'):exhausted?t('Лимит исчерпан','Limit reached'):!r.available?(r.folder?t('Папка недоступна','Folder unavailable'):t('Файл недоступен','File unavailable')):r.active?t('Локальная служба работает','Local service running'):t('Служба остановлена','Service stopped');
+  const exhausted=limitReached(r),receive=r.uploadMiB>0;
+  const state=expired?t('Срок истёк','Expired'):exhausted?(receive?t('Ссылка использована','Link used'):t('Лимит исчерпан','Limit reached')):!r.available?(r.folder?t('Папка недоступна','Folder unavailable'):t('Файл недоступен','File unavailable')):r.active?t('Локальная служба работает','Local service running'):t('Служба остановлена','Service stopped');
   const ready=!expired&&!exhausted&&r.available&&r.active;
   const warning=domainError(s,r);
   return `<div class="pl-row" data-row="${i}">
-   <div><strong><bdi>${E(r.name)}</bdi></strong>${r.folder?` <span class="pill">${t('Папка','Folder')}</span>`:''}${r.path===r.name?'':`<div class="muted small"><bdi>${E(r.path)}</bdi></div>`}
+   <div><strong><bdi>${E(r.name)}</bdi></strong>${receive?` <span class="pill">${t('Только приём','Upload only')}</span>`:r.folder?` <span class="pill">${t('Папка','Folder')}</span>`:''}${r.path===r.name?'':`<div class="muted small"><bdi>${E(r.path)}</bdi></div>`}
     <div>${E(r.domain)} · ${modeName(r.mode)}</div>
     <div class="small muted">${E(backend(s,r))}${r.mode==='vps'?` ← ${E(r.peer)}`:''}</div>
     ${expired?'':`<div class="pl-domain-actions">${button('domain',t('Изменить домен','Change domain'),'text-link')}
@@ -116,17 +118,19 @@ const publicLinks=(()=>{
    <div><span class="status-badge ${ready?'good':'warn'}">${state}</span>
     ${!expired&&r.mode==='keendns'&&r.setup==='configured'?`<div class="small muted">${t('Веб-приложение настроено','Web application configured')}</div>`:''}
     <div>${access(r.protected)}${r.protected?t(' (логин file)',' (username file)'):''} · ${date(r.expires)}</div>
-    <div class="muted small" data-pl="stats">${t('Скачиваний','Downloads')} · ${E(r.downloads)}${r.limit?' / '+E(r.limit):''}
-     ${r.bytes!=null?` · ${t('Передано','Sent')} ${E(bytes(r.bytes))}`:''}</div>
+    <div class="muted small" data-pl="stats">${receive?t('Использовано','Used'):t('Скачиваний','Downloads')} · ${E(r.downloads)}${r.limit?' / '+E(r.limit):''}
+     ${r.bytes!=null?` · ${receive?t('Принято','Received'):t('Передано','Sent')} ${E(bytes(r.bytes))}`:''}</div>
+    ${receive?`<div class="muted small">${t('До','Up to')} ${E(r.uploadMiB)} ${t('МиБ','MiB')} · <bdi>${E(r.uploadName)}</bdi></div>
+     ${exhausted?`<div class="muted small">${t('Проверьте файл на USB, затем отзовите ссылку для работы с папкой.','Check the file on USB, then revoke this link to manage the folder.')}</div>`:''}`:''}
     ${autoStatus(s,r,ready)}</div>
    <div class="actions">
     ${expired||exhausted||warning?'':button('copy',t('Скопировать ссылку','Copy link'))+(ready?button('qr',t('QR-код','QR code')):'')}
-    ${ready&&s.externalCheck===true?`<div class="pl-actions-secondary">
+    ${receive?'':ready&&s.externalCheck===true?`<div class="pl-actions-secondary">
      ${button('check',t('Проверить с роутера','Check from router'),'text-link')}
      ${button('external-check',t('Проверить из интернета','Check from the internet'),'text-link')}</div>`:
      ready?button('check',t('Проверить ссылку','Check link')):''}
-    <div class="pl-actions-secondary">${expired?'':button('options',t('Параметры','Settings'),'text-link')}
-     ${expired||r.folder?'':button('replace',t('Заменить файл','Replace file'),'text-link')}
+    <div class="pl-actions-secondary">${expired||receive?'':button('options',t('Параметры','Settings'),'text-link')}
+     ${expired||r.folder||receive?'':button('replace',t('Заменить файл','Replace file'),'text-link')}
      ${button('revoke',t('Отозвать','Revoke'),'text-link')}</div></div>
    ${!expired&&warning?`<div class="pl-result note warn">${E(warning)} ${t('Нажмите «Изменить домен».','Select “Change domain”.')}</div>`:''}
    ${!expired&&r.mode==='keendns'&&!warning&&r.setup==='conflict'?`<div class="pl-result note warn">${t('Имя или порт заняты. Проверьте веб-приложения в разделе','Name or port in use. Review web applications under')} ${nativeLink()}.</div>`:''}
@@ -274,14 +278,15 @@ const publicLinks=(()=>{
   function list(){
    reset();
    root.innerHTML=`<div class="section-heading"><h2 id="public-title">${t('Публичные ссылки','Public links')} <span class="pill">${s.links.length}</span></h2>
-    <div class="actions">${button('new',t('Создать ссылку','Create link'),'primary')}${button('reload',t('Обновить','Refresh'))}</div></div>
-    <p>${t('Откройте доступ к файлу или папке USB без VPN. Для скачивания нужен HTTPS на роутере или VPS.','Share a USB file or folder without a VPN. Downloads require HTTPS on the router or VPS.')}</p>
+    <div class="actions">${button('new',t('Создать ссылку','Create link'),'primary')}${button('request',t('Запросить файл','Request file'))}${button('reload',t('Обновить','Refresh'))}</div></div>
+    <p>${t('Поделитесь файлом или папкой с USB либо запросите один файл. Нужен HTTPS на роутере или VPS.','Share a USB file or folder, or request a single upload. HTTPS is required on the router or VPS.')}</p>
     ${s.externalCheck===true?`<p class="muted small">${t('Для проверки из интернета роутер отправляет на VPS только домен и одноразовый код. Ссылка, пароль и содержимое файла не передаются.','For an internet check, the router sends only the domain and a one-time code to the VPS. The link, password and file contents stay private.')}</p>`:''}
     ${dnsHint(s)}${help(s)}<p class="note warn" role="alert" hidden data-pl="error"></p>
     ${s.links.length?s.links.map((r,i)=>row(s,r,i)).join(''):`<p class="empty">${t('Нет публичных ссылок','No public links')}</p>`}`;
    const close=()=>{list();control(root,'new').focus()};
    control(root,'reload').onclick=reload;
    control(root,'new').onclick=()=>edit(root,s,null,close,submit);
+   control(root,'request').onclick=()=>edit(root,s,null,close,submit,{request:true,folder:true});
    for(const node of $$('[data-row]',root)){
     const r=s.links[Number(node.dataset.row)];
     const check=control(node,'check'),domain=control(node,'domain');
@@ -307,7 +312,7 @@ const publicLinks=(()=>{
     const replace=control(node,'replace');
     if(replace)replace.onclick=()=>edit(root,s,r,close,submit);
     control(node,'revoke').onclick=()=>confirm(root,t('Отозвать ссылку','Revoke link'),
-     `<p><bdi>${E(r.name)}</bdi> · ${E(r.domain)}</p><p>${t('Новые скачивания по этой ссылке станут недоступны. Данные останутся на USB.','New downloads using this link will stop. Data stays on USB.')}</p>`,
+     `<p><bdi>${E(r.name)}</bdi> · ${E(r.domain)}</p><p>${r.uploadMiB?t('Приём остановится. Сохранённые файлы останутся на USB.','Uploads will stop. Saved files stay on USB.'):t('Новые скачивания по этой ссылке станут недоступны. Данные останутся на USB.','New downloads using this link will stop. Data stays on USB.')}</p>`,
      ()=>submit({action:'revoke',id:r.id}));
    }
    if(selection?.volume&&selection.path){
@@ -331,6 +336,7 @@ const publicLinks=(()=>{
      replace:t('Файл заменён. Ссылка сохранена.','File replaced. Link unchanged.'),
      domain:t('Домен изменён. Проверьте новые ссылки.','Domain changed. Check the updated links.'),
      setup:s.externalCheck===true?t('Веб-приложение настроено. Нажмите «Проверить из интернета».','Web application configured. Select “Check from the internet”.'):t('Веб-приложение настроено. Нажмите «Проверить ссылку».','Web application configured. Select “Check link”.'),
+     request:t('Запрос создан. Передайте ссылку и пароль отдельно.','Request created. Send the link and password separately.'),
      create:t('Ссылка создана. Проверьте доступ по HTTPS.','Link created. Check HTTPS access.')
     }[data.action]);
    }catch(e){
@@ -350,13 +356,15 @@ const publicLinks=(()=>{
  }
 
  function edit(root,s,current,close,submit,selection){
-  const draft={kind:selection?.folder?'folder':'file',volume:selection?.volume||'',path:selection?.path||'',purpose:'public'};
+  const request=!!selection?.request;
+  const draft={kind:selection?.folder?'folder':'file',volume:selection?.volume||'',path:selection?.path||'',purpose:request?'save':'public'};
   const hosts=[...new Map(s.links.map(r=>[r.domain,r])).values()];
-  root.innerHTML=`<h2 id="public-title" tabindex="-1">${current?t('Заменить файл','Replace file'):t('Новая публичная ссылка','New public link')}</h2>
+  root.innerHTML=`<h2 id="public-title" tabindex="-1">${request?t('Запросить файл','Request file'):current?t('Заменить файл','Replace file'):t('Новая публичная ссылка','New public link')}</h2>
    <form autocomplete="off">
    ${current?`<p><bdi>${E(current.name)}</bdi> · ${E(current.domain)} · ${access(current.protected)}</p>
     <p>${t('Выберите новый файл или повторно выберите обновлённый файл. Ссылка, пароль и срок действия сохранятся.','Select a new file or reselect the updated file. The link, password and expiry will stay the same.')}</p>`:`
-   <div class="serve-fields">
+   ${request?`<p>${receiveWarning}</p><p class="muted small">${t('Используйте отдельную вложенную папку. Роутер сохранит файл со случайным именем и расширением .bin. Проверьте отправителя и содержимое перед открытием.','Select a dedicated subfolder. The router will save the file with a random name and .bin extension. Verify sender and contents before opening.')}</p>`:''}
+   <div class="serve-fields" ${request?'hidden':''}>
     <label>${t('Что опубликовать','Share')}<select name="kind">
      <option value="file">${t('Файл','File')}</option>
      <option value="folder" ${selection?.folder?'selected':''}>${t('Папка и её содержимое','Folder and contents')}</option>
@@ -389,11 +397,11 @@ const publicLinks=(()=>{
    <div id="pl-validation" class="dialog-error" role="status"></div>
    <p role="status" data-pl="service" class="muted small"></p>${help(s)}
    <div class="serve-fields">
-    <label>${t('Пароль (необязательно)','Password (optional)')}<input type="password" autocomplete="new-password" name="password" maxlength="128" aria-describedby="pl-help"></label>
-    <label>${t('Дата окончания (необязательно)','Expires (optional)')}<input type="datetime-local" name="expires" aria-describedby="pl-help"></label>
+    <label>${request?t('Пароль','Password'):t('Пароль (необязательно)','Password (optional)')}<input type="password" autocomplete="new-password" name="password" maxlength="128" aria-describedby="pl-help"></label>
+    <label>${request?t('Дата окончания','Expires'):t('Дата окончания (необязательно)','Expires (optional)')}<input type="datetime-local" name="expires" aria-describedby="pl-help"></label>
    </div>
-   <p class="muted small" id="pl-help">${t('Если задаёте пароль, используйте от 8 до 128 байт. Имя пользователя для скачивания — file. Время местное. Пустая дата означает бессрочный доступ.','If you set a password, use 8 to 128 bytes. The download username is file. Time is local. Leave the date empty for no expiry.')}</p>
-   ${accessFields(s)}`}
+   <p class="muted small" id="pl-help">${request?t('Передайте отправителю логин file и отдельный пароль от 8 до 128 байт. Ссылка действует не более 7 дней. Через VPS нужен HTTPS-прокси с POST на /u/.','Give the sender username file and a separate 8–128 byte password. The link can last up to 7 days. VPS requires HTTPS proxy support for POST to /u/.'):t('Если задаёте пароль, используйте от 8 до 128 байт. Имя пользователя для скачивания — file. Время местное. Пустая дата означает бессрочный доступ.','If you set a password, use 8 to 128 bytes. The download username is file. Time is local. Leave the date empty for no expiry.')}</p>
+   ${request?`<div class="serve-fields"><label>${t('Максимальный размер, МиБ','Maximum size, MiB')}<input type="number" min="1" max="2048" step="1" name="uploadMiB" value="128" required></label></div>`:accessFields(s)}`}
    <p class="muted small" data-pl="file-hint">${t('Если файл находится в папке с общим доступом, сначала сохраните его копию в отдельной папке на USB.','If the file is in a shared folder, first copy it to a separate folder on USB.')}</p>
    <div data-pl="picker"></div>
    <p class="note warn" role="alert" hidden data-pl="error"></p>
@@ -402,6 +410,13 @@ const publicLinks=(()=>{
   const form=$('form',root),f=form.elements;
   decorateFields(form);
   if(!current){
+   if(request){
+    const localDate=d=>new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+    f.kind.disabled=true;
+    f.expires.required=f.password.required=true;
+    f.expires.value=localDate(new Date(Date.now()+86400000));
+    f.expires.max=localDate(new Date(Date.now()+7*86400000));
+   }
    f.kind.onchange=()=>{
     draft.kind=f.kind.value;draft.path='';draft.volume='';
     dispose=shareUSB.bind(control(root,'picker'),draft,change);
@@ -427,7 +442,7 @@ const publicLinks=(()=>{
   function update(){
    let ok=!!draft.path;
    if(!current){
-    control(root,'folder-warning').hidden=draft.kind!=='folder';
+    control(root,'folder-warning').hidden=request||draft.kind!=='folder';
     control(root,'file-hint').hidden=draft.kind==='folder';
     const r=address(),vps=r.mode==='vps',saved=f.host.value!=='';
     const fields=control(root,'fields');
@@ -449,7 +464,7 @@ const publicLinks=(()=>{
     const invalid=domainError(s,r);
     f.domain.setCustomValidity(saved?'':invalid);
     $('#pl-validation',form).textContent=r.domain&&invalid?saved?invalid+' '+t('Измените домен в списке ссылок или выберите новый адрес.','Change the domain in the links list or choose a new address.'):invalid:'';
-    ok=ok&&!missing&&!used&&!invalid&&f.limit.validity.valid;
+    ok=ok&&!missing&&!used&&!invalid&&(request?f.password.validity.valid&&f.expires.validity.valid&&f.uploadMiB.validity.valid:f.limit.validity.valid);
    }
    $('[type=submit]',form).disabled=!ok;
   }
@@ -475,6 +490,14 @@ const publicLinks=(()=>{
    if(f.expires.value&&!(expires>Date.now()/1000)){
     f.expires.setCustomValidity(t('Укажите время в будущем.','Choose a future time.'));
     f.expires.reportValidity();f.expires.setCustomValidity('');return;
+   }
+   if(request){
+    const uploadMiB=Number(f.uploadMiB.value);
+    const payload={action:'request',...file,mode,domain,port,bind:mode==='vps'?'':bind,peer:mode==='vps'?peer:'',password:f.password.value,expires,uploadMiB};
+    confirm(root,t('Разрешить приём','Allow upload'),`<p><bdi>${E(file.path)}</bdi> · ${E(domain)} · ${modeName(mode)}</p>
+     <p>${t('Один файл до','One file up to')} ${E(uploadMiB)} ${t('МиБ','MiB')} · ${date(expires)}</p>
+     <p class="note warn">${receiveWarning} ${t('Доступ откроется через интернет по ссылке и паролю.','Anyone on the internet with the link and password can upload.')}</p>`,()=>submit(payload));
+    return;
    }
    const folder=draft.kind==='folder',limit=Number(f.limit.value),autoCheck=!!f.autoCheck?.checked;
    const payload={action:'create',...file,mode,domain,port,bind:mode==='vps'?'':bind,peer:mode==='vps'?peer:'',password:f.password.value,expires,folder,limit,autoCheck};

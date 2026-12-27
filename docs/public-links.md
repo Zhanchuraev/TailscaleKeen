@@ -93,3 +93,32 @@ Choose **Settings** on a link to change its limit or hourly check. Changes keep 
 - **Revoke** closes the link. USB data and previously downloaded copies remain. Remove unused upstream mappings before reusing a backend port.
 - The router supports 64 links on up to 8 endpoints and 8 concurrent transfers. VPS links pause outside their original profile or when the peer is unavailable.
 - **Before downgrading**, keep a private backup of the current data. Restore a backup of the panel and its link configuration made before the upgrade. Version 1.44.0 and older cannot read new fields in `public-links.private.json`, including traffic counters. Restoring an older backup can bring back revoked links and earlier counters. Review all links before restoring public access.
+
+## Request one file on USB
+
+1. Open **Files → Public links → Request file**. Choose a dedicated private subfolder, never a shared folder or the root of a drive. Check SMB, FTP and third-party services independently. This is separate from **Download from URL**, where the router fetches an existing HTTPS file.
+2. Select an HTTPS endpoint. Enter a separate 8–128 byte password, an expiry within seven days and a maximum file size of 1–2048 MiB. Review and explicitly confirm. Updating the panel does not enable uploads or convert download links.
+3. Share the link or local QR code and send the username `file` and password separately. The sender opens the HTTPS URL in a browser, signs in, chooses one non-empty file and selects **Send**. The sender cannot read the directory, select a destination name, replace files or download the result. The request accepts up to eight attempts per minute, including opening the form and authenticating. Transfers stop at expiry or after 30 minutes.
+4. Refresh the list and check the generated `incoming-….bin` file on USB. Check the contents before opening. Revoke the request to release the folder for management. A full transfer consumes the allowance before the final no-replace rename. After a storage error or lost acknowledgement, check USB before creating another request. Revocation does not delete the file. Revoke requests before downgrading to a version without upload support.
+
+**KeenDNS / CrazeDNS** proxies the dedicated application. Direct and cloud modes need HTTPS, HTTP Basic authorization, the original `Origin` header, `X-TSK-Upload` and a known Content-Length. Cloud and firmware limits may reduce the maximum upload size. Use a small test file first. Download checks do not test uploading. Use the VPS option if the relay does not preserve these headers or blocks POST.
+
+**VPS** requires an additional optional location in the dedicated HTTPS server alongside `/d/`. Keep `/d/` read-only. Substitute the router address and chosen port. Match `client_max_body_size` to the desired upper bound. Do not log request URLs or authorization. Validate with `nginx -t` before reloading. Removing this location turns off VPS uploads.
+
+```nginx
+location ^~ /u/ {
+    access_log off;
+    limit_except GET POST { deny all; }
+    client_max_body_size 128m;
+    proxy_pass http://100.100.10.1:18100;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header Cookie "";
+    proxy_request_buffering off;
+    proxy_cache off;
+    proxy_buffering off;
+    proxy_read_timeout 90s;
+}
+```

@@ -25,6 +25,7 @@ type monitorPoint struct {
 	online, total, routes int
 }
 type monitorHistory struct {
+	links         linkJournal
 	devices       deviceLedger
 	selection     string
 	baseline      performanceTicks
@@ -81,6 +82,7 @@ func (h *monitorHistory) add(at time.Time, p monitorPoint, counts monitorCounter
 		h.next = 0
 		h.points = nil
 		h.events = monitorEvents{}
+		h.links = linkJournal{}
 	}
 	for i, n := range counts {
 		p.delta[i] = -1

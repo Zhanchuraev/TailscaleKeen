@@ -158,6 +158,12 @@ for(const [width,lang] of cases)test('fleet compares four routers without active
  await rows.first().waitFor();
  assert.equal(await rows.count(),4);
  assert.equal(await rows.locator('svg').count(),8);
+ assert.equal(await page.locator('.fleet-trace svg').count(),4);
+ assert.equal(await page.locator('.fleet-trace img').count(),0);
+ const [file]=await Promise.all([page.waitForEvent('download'),page.click('[data-report]')]);
+ assert.match(file.suggestedFilename(),/^TailscaleKeen-.*\.txt$/);
+ const body=await require('node:fs/promises').readFile(await file.path(),'utf8');
+ assert.match(body,/Home/);assert.match(body,/63[.,]5 °C/);assert.doesNotMatch(body,/100\.64\./);
  assert.equal(await rows.locator('img').count(),0);
  const cells=rows.first().locator('td');
  assert.match(await cells.nth(0).innerText(),/80%/);

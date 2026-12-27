@@ -265,3 +265,19 @@ test('older dashboards keep the one-time bulk editor and omit groups',async t=>{
  assert.equal('public_groups' in params,false);
  assert.deepEqual(params.public_sources,Object.fromEntries(params.devices.map(key=>[key,[]])));
 });
+test('same list on two peers has an optional preferred source and a clean reset',async t=>{
+ const key='a'.repeat(32);
+ const {page,state}=await open(t,{width:360},lan=>{
+  lan.public_groups=[{...block('Studio'),sources:['home','office'],lists:{home:[key],office:[key]}}];
+ });
+ const selection=page.locator('#pub-reserve select');
+ await selection.selectOption('office');
+ await page.click('#receiver-reset');
+ assert.equal(await selection.inputValue(),'');
+ await selection.selectOption('home');
+ await page.click(submit);
+ await review(page);
+ assert.deepEqual(state.plans.at(-1).params.public_primary,{[key]:'home'});
+ assert.deepEqual(state.plans.at(-1).params.public_groups[0].sources,['home','office']);
+ assert.equal(state.applies.length,0);
+});

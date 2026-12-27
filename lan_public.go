@@ -86,9 +86,13 @@ func lanPeerDestinations(c M, row string) []string {
 		return routes
 	}
 	combined := slices.Clone(routes)
+	choices := chosenLists(c, row)
 	for _, id := range ids {
 		if selection, ok := gm(gm(c, "public_lists"), row)[id]; ok {
 			for _, k := range strList(selection) {
+				if use := choices[k]; use != "" && use != id {
+					continue
+				}
 				for _, v := range strList(gm(c, "peer_routes")[listRouteKey(id, k)]) {
 					if namedPublicRoute(v) {
 						combined = append(combined, v)

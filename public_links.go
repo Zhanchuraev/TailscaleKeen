@@ -33,6 +33,7 @@ type publicLink struct {
 	ID, Token, Password                string
 	Volume, Path                       string
 	Size, Modified, Expires, Downloads int64
+	UploadMiB                          int    `json:",omitempty"`
 	Folder                             bool   `json:",omitempty"`
 	DirectoryID                        uint64 `json:",omitempty"`
 	Limit                              int64  `json:",omitempty"`
@@ -89,7 +90,12 @@ func (l publicLink) file() shareRule {
 	}
 	return shareRule{Kind: kind, Volume: l.Volume, Path: l.Path}
 }
-func (l publicLink) url() string            { return "https://" + l.Domain + "/d/" + l.Token }
+func (l publicLink) url() string {
+	if l.UploadMiB > 0 {
+		return "https://" + l.Domain + "/u/" + l.Token
+	}
+	return "https://" + l.Domain + "/d/" + l.Token
+}
 func (l publicLink) spent(count int64) bool { return l.Limit > 0 && count >= l.Limit }
 func (l publicLink) withoutStats() publicLink {
 	l.Downloads, l.Bytes = 0, 0
@@ -150,6 +156,9 @@ func (c linkConfig) validate() error {
 	for _, l := range c.Links {
 		if !l.valid() || !linkIDPattern.MatchString(l.ID) || !linkTokenPattern.MatchString(l.Token) || seen[l.ID] || seen[l.Token] ||
 			!validUSBShare(l.file()) || l.Expires < 0 || l.Downloads < 0 || l.Size < 0 || l.Bytes < 0 || l.Limit < 0 || l.Limit > 1000000 || l.Folder != (l.DirectoryID != 0) || l.Password != "" && !linkHashPattern.MatchString(l.Password) {
+			return E("link_invalid")
+		}
+		if l.UploadMiB != 0 && (!l.Folder || l.Password == "" || l.Expires <= 0 || l.Limit != 1 || l.Downloads > 1 || l.AutoCheck || l.UploadMiB < 1 || l.UploadMiB > 2048) {
 			return E("link_invalid")
 		}
 		if l.Folder {
@@ -264,8 +273,9 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 	next := linkConfig{Links: slices.Clone(c.Links)}
 	action := gs(data, "action")
 	index := slices.IndexFunc(next.Links, func(x publicLink) bool { return x.ID == gs(data, "id") })
-	if action == "create" {
-		if len(data) != 12 && len(data) != 15 {
+	if action == "create" || action == "request" {
+		upload := action == "request"
+		if upload && len(data) != 13 || !upload && len(data) != 12 && len(data) != 15 {
 			return c, nil, E("link_invalid")
 		}
 		for _, k := range []string{"mode", "domain", "peer", "bind", "password", "volume", "path"} {
@@ -283,6 +293,13 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 			return c, nil, E("link_invalid")
 		}
 		l := publicLink{linkOrigin: origin, ID: randHex(16), Token: b64Token(), Expires: int64(exp)}
+		if upload {
+			cap, ok := nativeInteger(data["uploadMiB"], 1, 2048)
+			if !ok || pwd == "" || exp == 0 || int64(exp) > time.Now().Add(7*24*time.Hour).Unix() {
+				return c, nil, E("link_request")
+			}
+			l.Folder, l.UploadMiB, l.Limit = true, cap, 1
+		}
 		if len(data) == 15 {
 			folder, ok := data["folder"].(bool)
 			if !ok || !l.options(data) {
@@ -316,7 +333,7 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 		return next, &next.Links[index], nil
 	} else if action == "options" && len(data) == 6 {
 		l := &next.Links[index]
-		if l.expired() || !l.options(data) {
+		if l.UploadMiB > 0 || l.expired() || !l.options(data) {
 			return c, nil, E("link_invalid")
 		}
 		return next, l, next.validate()
@@ -433,6 +450,12 @@ func (s *Service) publicLinks(data M) (M, error) {
 			if gs(data, "action") != "replace" && native.blocked(*link) {
 				return nil, E("link_cloud_port", 409)
 			}
+			if link.UploadMiB > 0 && gs(data, "action") == "request" {
+				v, err := usbFind(disks, link.Volume)
+				if err != nil || s.fleet.files == nil || !s.fleet.files.drivePrivate(v, link.Path) || s.dropSaving.Load() || !v.allows(path.Join(link.Path, link.uploadName())) {
+					return nil, E("link_request", 409)
+				}
+			}
 			if s.existingShareConflict(link.file()) {
 				return nil, E(usbMissing, 409)
 			}
@@ -472,7 +495,7 @@ func (s *Service) publicLinks(data M) (M, error) {
 		status := a.public.lastProbe(l)
 		exhausted := l.spent(l.Downloads)
 		rows = append(rows, M{"id": l.ID, "mode": l.Mode, "domain": l.Domain, "port": l.Port, "bind": l.Bind, "peer": l.Peer, "volume": l.Volume, "path": l.Path,
-			"folder": l.Folder, "limit": l.Limit, "bytes": l.Bytes, "autoCheck": l.AutoCheck, "exhausted": exhausted, "lastCheck": status.when, "lastResult": status.code,
+			"folder": l.Folder, "uploadMiB": l.UploadMiB, "uploadName": l.uploadName(), "limit": l.Limit, "bytes": l.Bytes, "autoCheck": l.AutoCheck, "exhausted": exhausted, "lastCheck": status.when, "lastResult": status.code,
 			"name": path.Base(l.Path), "expires": l.Expires, "protected": l.Password != "", "downloads": l.Downloads, "url": l.url(),
 			"active": !l.expired() && !exhausted && a.public.active(l) && l.ready(snap, lan), "available": e == nil, "setup": native.status(l)})
 	}

@@ -41,6 +41,12 @@ const fileQueue=(()=>{
    else bindDrop(root);
   }
   for(const b of buttons)b.onclick=()=>{if(b.dataset.fileTab!==tab)open(b.dataset.fileTab)};
+  if(location.hash==='#files'&&new URLSearchParams(location.search).get('tab')==='usb'){
+   const url=new URL(location.href);
+   url.searchParams.delete('tab');
+   history.replaceState(history.state,'',url);
+   tab='usb';
+  }
   open(tab);
  }
  function closePicker(){

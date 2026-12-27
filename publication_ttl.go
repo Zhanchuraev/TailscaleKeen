@@ -103,8 +103,9 @@ func (l *publicationLeases) bind(scope string, now func() time.Time, query ttlQu
 		l.entries = map[string]ttlEntry{}
 		l.count = 0
 	}
+	stamp := now()
 	for k, v := range l.entries {
-		if !now().Before(v.until) {
+		if !stamp.Before(v.until) {
 			delete(l.entries, k)
 			l.count -= len(v.ips)
 		}
@@ -140,12 +141,55 @@ func (l *publicationLeases) bind(scope string, now func() time.Time, query ttlQu
 	}
 }
 
+// Do not rotate a CDN answer between publication and the authorized
+// consumer's DNS query. Shared lease data is immutable once inserted.
+func (l *publicationLeases) live(scope, name string) []netip.Addr {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if v, ok := l.entries[name]; ok && l.scope == scope && time.Now().Before(v.until) {
+		return v.ips
+	}
+	return nil
+}
+
+// Cache only a validated response obtained by the router itself. A reader
+// cannot supply addresses. The first live answer wins for its observed TTL.
+func (l *publicationLeases) observe(scope, name string, ips []netip.Addr, until time.Time) bool {
+	now := time.Now()
+	if scope == "" || !until.After(now) || len(ips) == 0 || len(ips) > 64 {
+		return false
+	}
+	for _, ip := range ips {
+		if !ip.Unmap().Is4() || !publicPrefix(netip.PrefixFrom(ip.Unmap(), 32)) {
+			return false
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.entries == nil && l.scope == "" {
+		l.entries = map[string]ttlEntry{}
+		l.scope = scope
+	}
+	old, exists := l.entries[name]
+	if scope != l.scope || exists && now.Before(old.until) || !exists && len(l.entries) >= maxLeaseNames || l.count+len(ips)-len(old.ips) > 32768 {
+		return false
+	}
+	if until.Sub(now) > 10*time.Minute {
+		until = now.Add(10 * time.Minute)
+	}
+	l.count += len(ips) - len(old.ips)
+	l.entries[name] = ttlEntry{append([]netip.Addr(nil), ips...), until}
+	return true
+}
+
 func (l *publicationLeases) next(now time.Time) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	d := time.Minute
 	for _, v := range l.entries {
-		d = min(d, v.until.Sub(now))
+		if v.until.After(now) {
+			d = min(d, v.until.Sub(now))
+		}
 	}
 	return max(15*time.Second, d)
 }

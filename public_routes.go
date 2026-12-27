@@ -492,7 +492,7 @@ func (s *Service) refreshPublic(ctx context.Context) error {
 	deadline, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	scope := listScope(cfg, s.listReaders(snap))
-	leased := s.publicLeases.bind(policyRevision(M{"scope": scope, "entries": entries, "network": monitorEpoch(snap)}), time.Now, lookupTTL)
+	leased := s.publicLeases.bind(leaseScope(scope, entries, snap), time.Now, lookupTTL)
 	lookup := routeLookup(func(_ context.Context, network, name string) ([]netip.Addr, error) {
 		return leased(deadline, network, name)
 	})

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"strings"
 	"time"
 )
@@ -151,7 +150,7 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 		if !rights.Probe {
 			return &fleetExtraResult{Error: "denied"}
 		}
-		data = siteHandshake(ctx, gs(c.Params, "host"), net.DefaultResolver.LookupNetIP)
+		data = diagnoseSite(ctx, gs(c.Params, "host"), snap, s.tun)
 	case "route-sync":
 		data, err = s.acceptRouteExchange(snap, source, c.Params)
 	case "journal":

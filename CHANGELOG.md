@@ -1,5 +1,23 @@
 # Изменения
 
+## 5.0.0
+
+**Русский**
+
+- **Публикация маршрутов**. В редакторе списка можно объединять соседние адреса IPv4 без добавления лишних адресов, включая результаты DNS. Панель показывает повторы, учитывает ответы DNS для разрешённых поддоменов и сохраняет действующий ответ до истечения TTL. При приёме одноимённых списков можно выбрать основной источник.
+- **Мои роутеры**. Графики температуры на одной шкале, сводка за час и выгрузка отчёта. При занятости роутера панель кратко повторяет чтение настроек. Сохранение и команды управления не дублируются.
+- **Диагностика**. История состояния внешних подключений, переходов Direct, DERP и Peer Relay и отключений Tailscale. Проверка сайта показывает интерфейс, известный маршрут Tailscale и этап сбоя. Для временного сбоя до отправки HTTP возможна ещё одна попытка.
+- **[Управление Headscale](docs/rooms.ru.md)**. До восьми заданий, контроль сроков ключей, групповое переименование с проверкой отката и до трёх зашифрованных снимков API. Восстановление политики начинается с черновика.
+- **[Файлы USB](docs/usb-transfer.ru.md)**. Просмотр изображений, видео и текста, включая текст DOCX и ODT. [Запрос одного файла](docs/public-links.ru.md) с отдельным паролем, ограничением размера и срока. Получатель ссылки не видит папку. Для VPS проверьте проксирование пути `/u/`. Новые разрешения и задания включаются отдельно.
+
+**English**
+
+- **Route publishing** can combine adjacent IPv4 prefixes within one list, including DNS results, without adding addresses. The editor flags duplicates. Authorized split DNS reads reuse the current answer for its TTL. Subscribers can prefer one of the selected publishers for matching list names.
+- **My routers** adds temperature charts on a shared scale, an hourly summary and a report download. A busy peer prompts a brief retry of settings reads only.
+- **Diagnostics** separates Tailscale disconnections from missing data, tracks uplink state and Direct, DERP and Peer Relay changes, and shows the route, interface and stage of site checks. Transient failures before the HTTP request allow one extra attempt.
+- **[Headscale management](docs/rooms.md)** supports eight maintenance slots, key expiry warnings, bulk renaming with checked undo and three encrypted API snapshots. Policy recovery starts with a draft.
+- **[USB files](docs/usb-transfer.md)** supports inline images, video, text and plain text from DOCX and ODT. [One-time file requests](docs/public-links.md) require a password, size limit and expiry. Senders cannot browse the folder. Check the `/u/` proxy path on a VPS. New permissions and schedules require explicit setup.
+
 ## 4.0.0
 
 **Русский**

@@ -33,6 +33,7 @@ async function panel(t,lang,links=[],dnsAccess,externalCheck){
     const old=s.links.find(v=>v.id===b.id).domain;
     s.links=s.links.map(v=>v.domain===old?{...v,domain:b.domain,url:v.url.replace('https://'+old+'/','https://'+b.domain+'/')}:v);
    }
+   if(b.action==='request')s.links.push({...sample,id:'i'+writes.length,name:b.path,path:b.path,mode:b.mode,domain:b.domain,port:b.port,peer:b.peer,bind:b.bind||s.ip,protected:!!b.password,expires:b.expires,downloads:0,folder:true,limit:1,uploadMiB:b.uploadMiB,uploadName:'incoming-example.bin',url:sample.url.replace('/d/','/u/')});
    if(b.action==='create')s.links.push({...sample,id:'i'+writes.length,name:b.path,path:b.path,mode:b.mode,domain:b.domain,port:b.port,peer:b.peer,bind:b.bind||s.ip,protected:!!b.password,expires:b.expires,downloads:0,folder:b.folder,autoCheck:b.autoCheck,limit:b.limit,bytes:0});
    if(b.action==='options')s.links=s.links.map(v=>{
     if(v.id!==b.id)return v;
@@ -537,4 +538,65 @@ test('USB manager selection prefills the draft exactly once and never publishes 
  assert.equal(await page.inputValue(field('kind')),'file');
  assert.ok(await page.isDisabled(submit));
  assert.deepEqual(writes,[]);
+});
+
+test('File requests require a password, a limited lifetime and separate review',async t=>{
+ const {page,writes}=await panel(t,'en');
+ await page.click(cmd('request'));
+ await page.getByRole('button',{name:'Docs<em>/'}).click();
+ await page.click('[data-usb=choose]');
+ assert.ok(await page.isDisabled(submit));
+ await page.fill(field('password'),'unit-test-fixture');
+ await page.fill(field('uploadMiB'),'2049');
+ assert.ok(await page.isDisabled(submit));
+ await page.fill(field('uploadMiB'),'17');
+ await responsive(page);
+ await page.click(submit);
+ assert.match(await page.textContent('#public-links dialog'),/One file up to 17 MiB/);
+ assert.deepEqual(writes,[]);
+ await page.click(cmd('apply'));
+ await page.waitForSelector(cmd('copy'));
+ assert.equal(writes.length,1);
+ assert.equal(writes[0].action,'request');
+ assert.equal(writes[0].uploadMiB,17);
+ assert.equal(writes[0].path,'Docs<em>');
+ assert.equal(Object.keys(writes[0]).length,13);
+ assert.equal(writes[0].confirm,true);
+ assert.ok(writes[0].expires*1000>Date.now());
+ assert.equal(await page.locator(cmd('qr')).count(),1);
+ assert.equal(await page.locator(cmd('replace')+','+cmd('options')).count(),0);
+ assert.ok(!(await page.textContent('#public-links')).includes(token));
+ assert.match(await page.textContent('#public-links'),/Upload only/);
+});
+
+test('Standalone recipient page sends one raw file only on explicit click',async t=>{
+ const {page}=await fixture(t,'en');
+ const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'../public_link_upload.go'),'utf8');
+ const body=src.split('const linkUploadPage = `')[1].split('`')[0].replaceAll('@limit','1').replaceAll('@nonce','ZW50cm9weQ==');
+ const target='https://files.router.example:8443/u/fake-for-test-only';
+ const sent=[];
+ await page.route(target,async r=>{
+  const q=r.request();
+  if(q.method()==='GET')return r.fulfill({contentType:'text/html; charset=utf-8',headers:{'Content-Security-Policy':"default-src 'none'; script-src 'nonce-ZW50cm9weQ=='; style-src 'nonce-ZW50cm9weQ=='; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"},body});
+  sent.push({method:q.method(),url:q.url(),h:await q.allHeaders()});
+  return r.fulfill({status:201,body:''});
+ });
+ await page.goto(target);
+ await page.setViewportSize({width:320,height:680});
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await page.setInputFiles('#file',{name:'larger.txt',mimeType:'text/plain',buffer:Buffer.alloc(1048577)});
+ assert.ok(await page.isDisabled('#send'));
+ await page.setInputFiles('#file',{name:'document.txt',mimeType:'text/plain',buffer:Buffer.from('test')});
+ assert.ok(await page.isEnabled('#send'));
+ assert.equal(sent.length,0);
+ await page.click('#send');
+ await page.waitForFunction(()=>/File sent|Файл передан/.test(document.querySelector('#status').textContent));
+ assert.equal(sent.length,1);
+ assert.equal(sent[0].method,'POST');
+ assert.equal(sent[0].url,target);
+ assert.equal(sent[0].h['content-type'],'application/octet-stream');
+ assert.equal(sent[0].h['x-tsk-upload'],'1');
+ assert.equal(sent[0].h.origin,new URL(target).origin);
+ assert.equal(sent[0].h['content-disposition'],undefined);
+ assert.ok(await page.isDisabled('#send'));
 });

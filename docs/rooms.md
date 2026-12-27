@@ -26,7 +26,33 @@ Limits are 2–32 groups, up to 4096 devices and a 256 KiB policy. The draft kee
 
 ## Headscale maintenance
 
-Tasks default to off. The panel owner can schedule one task per router. Check the controller address and keep an independent login. Only after explicit confirmation does the panel retain an encrypted API token on the router to run this task. Signing out or forgetting the browser credential does not cancel it. Use **Network administration → Headscale maintenance** to cancel. The router removes the token from the task when it finishes. If you rotate the token, reconnect as the same owner to the same controller with policy read permission.
+Tasks default to off. The panel owner can keep up to eight tasks per router. A task from 4.0 stays in its original slot and counts toward that limit. Check the controller address and keep an independent login. Only after explicit confirmation does the panel retain an encrypted API token on the router to run this task. Signing out or forgetting the browser credential does not cancel it. Use **Network administration → Headscale maintenance** to cancel. The router removes the token from the task when it finishes. If you rotate the token, reconnect as the same owner to the same controller with policy read permission.
+
+### Task compatibility
+
+Each controller shows only its own tasks. Separate devices may be checked in parallel. Do not schedule two cleanups for a single node. Finish monitoring and clear any unneeded recovery record before using a batch to rename that device. A temporary grant changes the whole policy and cannot overlap another pending grant or approval observation on that controller. Closing grants takes priority. An unreadable record blocks new plans but other intact tasks can still be stopped.
+
+Use one address for each controller and manage its schedule from one router. Conflict checks cover this panel only. DNS aliases, other routers and independent edits are outside the scheduler's view.
+
+### Daily snapshots
+
+1. Under **Headscale maintenance** select **Backups → Review scope**. Confirm the controller, user and device counts, allow encrypted token storage and select **Enable backups**. The router rereads the data before saving the first snapshot. Review again if it changed.
+2. Snapshots run immediately and then every 24 hours. The router keeps up to three encrypted snapshots of at most 900 KiB each. API failures or open temporary grants postpone the next attempt by one hour. **Stop** removes the task credential. Snapshots remain available until separately erased.
+3. **Download JSON** exports unencrypted data, including names and email addresses. Keep the file private. **Load policy draft** loads only the access policy. Review addresses, groups and permissions, then use the usual policy check and explicit confirmation. Users, devices and routes are not recreated.
+
+The API snapshot includes access policy, user records, device names, ownership, tags, addresses, approval status, advertised and enabled routes. The policy revision is checked before and after collection. Individual devices may still change during collection. Full VPS recovery requires separate backups of the database, keys, certificates, config.yaml and related files.
+
+### Batch name changes
+
+In **Devices** choose **Rename devices**. In **Users** choose **Edit names**. Select up to 12 items and fill in the new names. For local accounts only the display name changes, preserving login and permissions. Device names affect MagicDNS. To swap names, first release one of them by choosing an unused temporary name.
+
+Preview approval is single-use and lasts three minutes. The panel checks each object before and after writing. The users API lacks conditional PATCH, so avoid simultaneous edits on other panels. Execution stops at the first error. Check any uncertain write directly on the controller.
+
+**Headscale maintenance → Change history** lets you review and undo verified changes after a fresh check. An encrypted history retains 16 recent batches per router. Entries are scoped to this owner, controller and token. Rotating the token hides older records. Only the verified part of a partial batch can be undone. Later changes block undo.
+
+### Key expiry
+
+Opening **Headscale maintenance → Key expiry** reads metadata for API and enrollment keys. The panel shows IDs, expiration dates and states, including keys expiring within seven days, without showing secret values. Limited permissions can restrict the result to one category. Reopen this view to refresh.
 
 ### One-time approval cleanup
 
@@ -39,7 +65,7 @@ Tasks default to off. The panel owner can schedule one task per router. Check th
 
 Refresh **Access rules** and choose **Temporary access** for a saved, database-backed group policy. A change to device IDs or addresses triggers a warning and blocks scheduling. Pick a direction between groups, local start time within 30 days and duration from 5 minutes to 24 hours. All ports and protocols are granted in one direction. The router checks membership at scheduling and at policy changes. Opening and closing use the existing server dry run, revision check and policy backup.
 
-**The router closes access** with about one-minute precision. It skips starts missed by more than two minutes. Choose **Close access** to revoke early. Outages, password, permission, token, membership or policy changes can leave access open. Verify access independently and revoke it manually on Headscale if necessary. The panel never overwrites an intervening policy edit. Use **Reviewed manually** to clear a conflict only after verifying the result.
+**The router closes access.** Queued tasks or server latency can delay revocation. It skips starts missed by more than two minutes. Choose **Close access** to revoke early. Outages, password, permission, token, membership or policy changes can leave access open. Verify access independently and revoke it manually on Headscale if necessary. The panel never overwrites an intervening policy edit. Use **Reviewed manually** to clear a conflict only after verifying the result. The panel checks that groups and their members still match and the temporary grant is absent.
 
 If closure is overdue, fails or cannot be verified, the system dashboard and network administration show a persistent owner-only warning. The notice contains no group names, server addresses or credentials.
 

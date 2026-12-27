@@ -11,6 +11,8 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1440]])test('connection t
   return r.fulfill({json:{epoch:q.site==='old.example.org'?'another':q.epoch,period:q.period,
    test:{stage:'done',ip:'203.0.113.1',status:302,dns_ms:44,tcp_ms:503,tls_ms:123,reply_ms:10,route:'<img src=x>',source_dev:'eth0'},
    resources:{start:1700000000,step:60,hints:['cpu','delay'],peak:750,mean:700,latest:740,samples:4,attempts:5,answers:5,points:[700,750,null,740]},
+   continuity:{providers:[{name:'WAN <img>',connected:1,samples:2,drops:1}],changes:[{at:1700000001,name:'Test',from:'direct',to:'derp'}]},
+   outages:{samples:2,offline:1,drops:1,gaps:0,invalid:0},
    rules:{at:1700000010,events:[{at:1700000001,table:'mangle-4',from:15,to:16},{at:1700000005,table:'filter-6',from:8,to:8}]}
   }});
  });
@@ -25,6 +27,8 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1440]])test('connection t
  await page.waitForSelector('#insight-log table');
  assert.equal(await page.locator('.thermal-bars rect').count(),3);
  assert.match(await page.innerText('#insight-log'),/mangle IPv4/);
+ assert.match(await page.innerText('[data-continuity]'),/Direct → DERP/);
+ assert.equal(await page.locator('[data-continuity] img').count(),0);
  await page.selectOption('#insight-period','week');
  await page.waitForSelector('#insight-refresh:enabled');
  assert.deepEqual(calls.map(x=>x.period),['hour','hour','week']);

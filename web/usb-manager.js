@@ -126,6 +126,7 @@ const usbManager=(()=>{
       ${row.dir?button('open',`<bdi>${E(row.name)}</bdi>`,'text-link'):`<bdi>${E(row.name)}</bdi>`}
       <small class="muted">${row.dir?t('Папка','Folder'):bytes(row.size)}${row.modified>0?' · '+new Date(row.modified*1000).toLocaleString(panelLocale,{dateStyle:'short',timeStyle:'short'}):''}</small></div></div>
      <div class="actions" role="group" aria-label="${E(row.name)}">
+      ${previewTag(row)?button('preview',t('Просмотр','Preview'),'text-link'):''}
       ${row.dir?'':`<a data-fm="download" class="text-link" download>${t('Скачать','Download')}</a>`}
       ${button('publish',t('Создать ссылку','Create link'),'text-link')}
       ${button('more',t('Действия','Actions'))}</div></div>`).join('')}
@@ -150,9 +151,57 @@ const usbManager=(()=>{
     const row=list[i],item=join(path,row.name);
     if(row.dir)get(el,'open').onclick=()=>enter(item);
     else get(el,'download').href='/api/usb-download?'+new URLSearchParams({volume,path:item,stamp:row.stamp});
+    if(get(el,'preview'))get(el,'preview').onclick=()=>preview(row,get(el,'download').href);
     get(el,'publish').onclick=()=>publish({volume,path:item,folder:!!row.dir});
     get(el,'more').onclick=()=>promptAction('more',disk,path,refresh,row);
    });
+  }
+  function previewTag(row){
+   if(row.dir)return '';
+   if(/\.(png|jpe?g|gif|webp)$/i.test(row.name))return 'img';
+   if(/\.(webm|mp4)$/i.test(row.name))return 'video';
+   if(/\.(docx|odt)$/i.test(row.name)||row.size<=524288&&/\.(txt|log|json|csv|md)$/i.test(row.name))return 'pre';
+   return '';
+  }
+  async function preview(row,href){
+   if(!alive()||dialog.open||transfer)return;
+   modal?.abort();
+   const controller=modal=new AbortController(),tag=previewTag(row),view=document.createElement(tag),url=href+'&preview=1';
+   dialog.classList.add('fm-preview');
+   dialog.innerHTML=`<div class="dialog-head"><h2 id="fm-action"><bdi>${E(row.name)}</bdi></h2>${button('close',icon('close'),'icon-button')}</div>
+    <p class="muted small" role="status">${t('Загрузка…','Loading…')}</p>
+    <div class="dialog-actions"><a data-fm="save" class="button" download>${t('Скачать','Download')}</a></div>`;
+   const note=$('[role=status]',dialog);
+   note.after(view);
+   get(dialog,'save').href=href;
+   controller.signal.onabort=()=>{
+    view.onerror=view.onload=view.onloadedmetadata=null;
+    if(tag==='video'){view.pause();view.removeAttribute('src');view.load()}
+    dialog.classList.remove('fm-preview');dialog.replaceChildren();
+   };
+   const close=()=>{controller.abort();dialog.close()};
+   dialog.oncancel=e=>{e.preventDefault();close()};
+   get(dialog,'close').onclick=close;
+   get(dialog,'close').setAttribute('aria-label',t('Закрыть','Close'));
+   dialog.showModal();
+   const failed=()=>{
+    if(controller.signal.aborted)return;
+    view.remove();
+    note.textContent=t('Предпросмотр недоступен. Скачайте файл или обновите список.','Preview unavailable. Download the file or refresh the list.');
+   };
+   if(tag==='pre'){
+    try{
+     const r=await fetch(url,{cache:'no-store',redirect:'error',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)])});
+     if(!r.ok||!r.headers.get('Content-Type')?.startsWith('text/plain'))return failed();
+     view.textContent=await r.text();
+     note.textContent=/\.(docx|odt)$/i.test(row.name)?t('Только текст документа','Document text only'):'';
+    }catch{failed()}
+   }else{
+    if(tag==='video'){view.controls=true;view.playsInline=true;view.preload='metadata'}
+    else view.alt=row.name;
+    view.onload=view.onloadedmetadata=()=>{note.textContent=''};
+    view.onerror=failed;view.src=url;
+   }
   }
   async function trashDialog(volume,path,refresh){
    if(!alive()||dialog.open||transfer)return;

@@ -6,6 +6,16 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 5.0.0
+
+- **Route publishing** can combine adjacent IPv4 prefixes within one list, including DNS results, without adding addresses. The editor flags duplicates. Authorized split DNS reads reuse the current answer for its TTL. Subscribers can prefer one of the selected publishers for matching list names.
+- **My routers** adds temperature charts on a shared scale, an hourly summary and a report download. A busy peer prompts a brief retry of settings reads only.
+- **Diagnostics** separates Tailscale disconnections from missing data, tracks uplink state and Direct, DERP and Peer Relay changes, and shows the route, interface and stage of site checks. Transient failures before the HTTP request allow one extra attempt.
+- **[Headscale management](docs/rooms.md)** supports eight maintenance slots, key expiry warnings, bulk renaming with checked undo and three encrypted API snapshots. Policy recovery starts with a draft.
+- **[USB files](docs/usb-transfer.md)** supports inline images, video, text and plain text from DOCX and ODT. [One-time file requests](docs/public-links.md) require a password, size limit and expiry. Senders cannot browse the folder. Check the `/u/` proxy path on a VPS. New permissions and schedules require explicit setup.
+
+[Routes, diagnostics and upgrade notes](docs/network-5.md)
+
 ## TailscaleKeen 4.0.0
 
 - **My routers → Network checks** compares DNS, route acceptance, SNAT and filtering against this router. For website checks on another router, its owner must grant Website checks to the admin node. The socket source interface is a diagnostic hint. Transparent proxies and LAN policy may change the actual path.
