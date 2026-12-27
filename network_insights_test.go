@@ -18,6 +18,9 @@ func TestRuleTimeline(t *testing.T) {
 	}
 	record(1, "private-value\n")
 	record(2, "private-value\n")
+	if b, err := json.Marshal(h.view("first")["events"]); err != nil || string(b) != "[]" {
+		t.Fatalf("empty event history must be a JSON array, got %s (%v)", b, err)
+	}
 	record(3, "private-update\n")
 	h.record("first", 4, ruleScan{})
 	record(5, "private-update\n")

@@ -32,6 +32,18 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1440]])test('connection t
  await page.waitForSelector('#insight-run:enabled');
  assert.equal(await page.locator('#insight-result h3').count(),0);
 });
+for(const events of [null,[]])test('first thermal samples before any rule change · '+JSON.stringify(events),async t=>{
+ const {page}=await fixture(t,'ru');
+ await page.route('**/api/network-insights',r=>r.fulfill({json:{epoch:'r1',period:'hour',
+  resources:{start:1700000000,step:60,hints:[],peak:775,mean:774,latest:773,samples:2,attempts:0,answers:0,points:[null,775,773]},
+  rules:{at:1700000010,tables:8,events}
+ }}));
+ await page.click('#insight-refresh');
+ await page.locator('#insight-log .thermal-bars').waitFor();
+ assert.equal(await page.locator('#insight-log rect').count(),2);
+ assert.match(await page.innerText('#insight-log'),/77,5 °C/);
+ assert.equal(await page.locator('#insight-log table').count(),0);
+});
 test('jump to history and back keeps a route draft and current page',async t=>{
  const {page,calls}=await fixture(t,'ru');
  await page.setViewportSize({width:320,height:714});

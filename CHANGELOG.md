@@ -1,5 +1,21 @@
 # Изменения
 
+## 3.0.1
+
+**Русский**
+
+- В диагностике график температуры и сводка нагрузки теперь открываются сразу после первых замеров, даже если правила маршрутизации ещё не менялись. Исправлено отображение пустой истории после перезапуска панели или смены сети.
+- Когда в сети нет других роутеров, раздел обмена списками показывает причину и оставляет доступным импорт по HTTPS.
+- Добавлена проверка совместимости с пустым ответом 3.0.0. Настройки, права доступа и маршруты остаются прежними.
+
+**English**
+
+- Diagnostics now displays temperature and load as soon as samples arrive, even before the first network rule change. Fixed empty history after a restart or a profile switch.
+- The list exchange page now disables peer actions when no routers are available and keeps HTTPS imports accessible.
+- Added regression coverage for empty histories returned by 3.0.0. This patch preserves settings, permissions and routes.
+
+[Возможности 3.0 и инструкции / New features and guides](https://github.com/Zhanchuraev/TailscaleKeen/blob/v3.0.1/README.ru.md)
+
 ## 3.0.0
 
 **Русский**

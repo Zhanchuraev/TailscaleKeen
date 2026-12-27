@@ -163,7 +163,7 @@ const troublePanel=(function(){
   }).join('')}</svg>
   <div class="thermal-labels small muted"><span>${E(date(r.start))}</span><span>${E(date(r.start+r.step*r.points.length))}</span></div>
   <p class="muted small">${note} · ${r.step/60} ${t('мин. Пропуски означают отсутствие данных.','min. Gaps indicate missing samples.')}</p>`:`<p class="muted">${t('Нет показаний за этот период.','No temperature readings in this period.')}</p>`;
-  const recent=h.events.filter(ev=>ev.at>=r.start).reverse();
+  const recent=(h.events??[]).filter(ev=>ev.at>=r.start).reverse();
   return `<div class="tr-result">
    <h3>${t('За последние 5 минут','Last 5 minutes')}</h3>
    ${r.hints.length?'<ul>'+r.hints.map(k=>'<li>'+E(hints[k])+'</li>').join('')+'</ul>':`<p>${r.samples?t('По доступным замерам признаков перегрузки нет.','No overload indicated by the available samples.'):t('Пока нет замеров.','No samples yet.')}</p>`}

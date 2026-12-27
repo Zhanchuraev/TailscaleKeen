@@ -72,7 +72,7 @@ func (h *ruleTimeline) view(realm string) M {
 	if realm == "" || h.realm != realm {
 		return M{"at": 0, "tables": 0, "events": []M{}}
 	}
-	return M{"at": h.at, "tables": len(h.last), "events": slices.Clone(h.changes)}
+	return M{"at": h.at, "tables": len(h.last), "events": append([]M{}, h.changes...)}
 }
 
 // Reuse the read-only compatibility scanner. The periodic pass is independent of

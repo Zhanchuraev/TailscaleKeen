@@ -28,6 +28,21 @@ async function open(t,width,lang,role='owner'){
  await page.reload();await page.waitForSelector('#public-routes-form');
  return {...result,calls,view};
 }
+test('no peer available blocks both exchange actions but allows HTTPS',async t=>{
+ const {page,view,calls}=await open(t,320,'ru');
+ view.peers=[];
+ await page.click('#route-sync>summary');
+ await page.waitForSelector('[data-sync-kind]');
+ for(const mode of ['pull','push']){
+  await page.selectOption('[data-sync-kind]',mode);
+  assert.match(await page.innerText('[data-sync-names]'),/Нет доступных роутеров/);
+  assert.ok(await page.isDisabled('[data-sync-load]'));
+  assert.ok(await page.isDisabled('[data-sync-preview]'));
+ }
+ await page.selectOption('[data-sync-kind]','url');
+ assert.ok(await page.isEnabled('[data-sync-preview]'));
+ assert.deepEqual(calls.map(q=>q.op),['view']);
+});
 for(const [width,lang] of [[320,'ru'],[390,'en'],[1024,'ru'],[1440,'en']])test('list inbox only stages after preview at '+width,async t=>{
  const {page,calls,state}=await open(t,width,lang);
  assert.equal(calls.length,0);

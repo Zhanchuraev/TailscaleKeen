@@ -86,7 +86,7 @@ const routeSyncPanel=(()=>{
    <label>HTTPS · TXT<input data-sync-url type="url" autocomplete="off" placeholder="https://example.org/list.txt"></label>
    <p class="muted small">${t('Публичный HTTPS без паролей, параметров и переадресации. По одной записи в строке, до 512 КиБ.','Public HTTPS without credentials, query strings or redirects. One entry per line, up to 512 KiB.')}</p></div>
    <div data-sync-network hidden>
-    <label>${t('Роутер','Router')}<select data-sync-peer>${peers.map(p=>option(p.id,p.name+' · '+p.ip)).join('')}</select></label>
+    <label>${t('Роутер','Router')}<select data-sync-peer ${peers.length?'':'disabled'}>${peers.map(p=>option(p.id,p.name+' · '+p.ip)).join('')}</select></label>
     <p class="muted small">${t('На другом роутере разрешите управление и обмен списками для этого узла. Копируются сохранённые записи до 56 КиБ за раз, без правил и политик.','Grant this node management and list exchange on the other router. Up to 56 KiB of saved entries per transfer, without rules or policies.')}</p>
     <button type="button" data-sync-load>${t('Показать списки','Show lists')}</button>
     <div data-sync-names></div></div>
@@ -119,7 +119,10 @@ const routeSyncPanel=(()=>{
     clear();names.replaceChildren();
     get('web').hidden=kind.value!=='url';get('network').hidden=kind.value==='url';
     get('load').hidden=kind.value!=='pull';
-    if(kind.value==='push')options(local().filter(r=>r.kind!=='ipv4').map(r=>r.name));
+    const missing=kind.value!=='url'&&!peer.value;
+    get('load').disabled=get('preview').disabled=missing;
+    if(missing)names.textContent=t('Нет доступных роутеров. Проверьте подключение и обновите список.','No routers available. Check the connection and refresh the list.');
+    else if(kind.value==='push')options(local().filter(r=>r.kind!=='ipv4').map(r=>r.name));
    };
    body.oninput=clear;
    kind.onchange=peer.onchange=adjust;
