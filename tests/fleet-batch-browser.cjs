@@ -217,3 +217,22 @@ for(const failure of ['badPlan','lost','mismatch','seconds','drift'])test(failur
  assert.deepEqual(cancelled,failure==='badPlan'?[{plan_id:'1'.repeat(32)}]:[]);
  assert.equal(decisions.length,failure==='drift'?1:0);
 });
+test('copy and template · copies only the four portable flags before group review',async t=>{
+ const {page,plans,reads}=await setup(t);
+ await page.selectOption('[data-template-source]','1');
+ await click(page,'copy');
+ await page.waitForFunction(()=>document.querySelector('[data-template-note]').textContent.includes('Loaded'));
+ assert.equal(await page.inputValue(setting('accept_routes')),'on');
+ await page.selectOption(setting('accept_dns'),'');
+ await page.click('.fleet-control details summary');
+ await page.fill('[data-template-name]','Office template');
+ await click(page,'save');
+ const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith('tsk-templates-v1:')))));
+ assert.deepEqual(saved,[{name:'Office template',flags:{accept_routes:true,snat:true,stateful:false}}]);
+ await page.selectOption(setting('snat'),'off');
+ await click(page,'copy');
+ assert.equal(await page.inputValue(setting('snat')),'on');
+ assert.equal(await page.inputValue(setting('accept_dns')),'');
+ assert.deepEqual(plans,[]);
+ assert.equal(reads.length,1);
+});

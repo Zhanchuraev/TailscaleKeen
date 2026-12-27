@@ -50,6 +50,7 @@ type Service struct {
 	shares          shareRuntime
 	dropSaving      atomic.Bool
 	serviceBackupMu sync.Mutex
+	backupStoreMu   sync.Mutex
 	lanInventory    lanServiceInventory
 	lanServiceMu    sync.Mutex
 	lanChecks       chan struct{}
@@ -340,11 +341,7 @@ func (s *Service) diagnostics(kind, target string) (M, error) {
 var backupIDRE = regexp.MustCompile(`^[a-f0-9]{24}$`)
 var backupFileRE = regexp.MustCompile(`^[a-f0-9]{24}\.json$`)
 
-func (s *Service) backupSettings() (M, error) {
-	snap, err := s.ts.snapshot(true)
-	if err != nil {
-		return nil, err
-	}
+func backupPreferences(snap M) M {
 	p := gm(snap, "prefs")
 	nf := netfilterName(p["NetfilterMode"])
 	if nf == "" {
@@ -365,6 +362,16 @@ func (s *Service) backupSettings() (M, error) {
 	if h := gs(p, "Hostname"); h != "" {
 		settings["hostname"] = h
 	}
+	return settings
+}
+
+func (s *Service) backupSettings() (M, error) {
+	snap, err := s.ts.snapshot(true)
+	if err != nil {
+		return nil, err
+	}
+	settings := backupPreferences(snap)
+	p := gm(snap, "prefs")
 	id := randHex(12)
 	rec := M{
 		"id": id, "created_at": time.Now().Unix(), "schema": 1, "settings": settings,

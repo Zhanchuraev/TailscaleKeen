@@ -69,6 +69,11 @@ func (h *monitorHistory) setTargets(ids []string) {
 		return
 	}
 	h.generation++
+	for _, id := range before {
+		if !slices.Contains(ids, id) {
+			delete(h.events.issues, monitorSignal{"probe", id})
+		}
+	}
 	h.target, h.others = "", nil
 	if len(ids) > 0 {
 		h.target, h.others = ids[0], slices.Clone(ids[1:])

@@ -10,8 +10,7 @@ import (
 	"time"
 )
 
-// These rules select an existing route for traffic originating on this router.
-// Never use the selector for forwarded LAN traffic, marked flows or a default route.
+// Only unmarked traffic from lo or an explicitly authorized IPv4/bridge pair.
 const (
 	choicePref     = "6"
 	choiceMaxRules = 64
@@ -46,6 +45,10 @@ type choiceScan struct {
 	eligible        map[string]string // exact IPv4 prefix -> ZeroTier device
 	truncated, ipv6 bool
 	tun, realm      string
+	lan             M
+	paths           map[string]choicePaths
+	overrides       map[string]string
+	grants          map[string]string
 }
 
 func choicePrefix(key string) bool {
@@ -117,8 +120,17 @@ func (v *choiceScan) collect(tsText, mainText string, ipv6 bool) {
 		}
 		for b := p.Bits() - 1; b >= 16; b-- {
 			q := netip.PrefixFrom(p.Addr(), b).Masked()
-			if ts[q] != "" && zt[q] != "" {
+			if ts[q] != "" || zt[q] != "" {
 				children[q] = true
+			}
+		}
+	}
+	localConflict := routeOverlapCheck(local)
+	if !ipv6 {
+		v.paths = make(map[string]choicePaths)
+		for _, p := range prefixes {
+			if choicePrefix(p.String()) && !bad[p] && !children[p] && !localConflict(p) {
+				v.paths[p.String()] = choicePaths{ts[p], zt[p]}
 			}
 		}
 	}
@@ -136,7 +148,7 @@ func (v *choiceScan) collect(tsText, mainText string, ipv6 bool) {
 			row.Reason = "scope"
 		case bad[t] || children[t]:
 			row.Reason = "ambiguous"
-		case slices.ContainsFunc(local, func(l netip.Prefix) bool { return t.Overlaps(l) }):
+		case localConflict(t):
 			row.Reason = "local"
 		default:
 			v.eligible[key] = zt[z]
@@ -188,15 +200,20 @@ func choiceRoutes(ctx context.Context, run choiceCommand, tun string, snap M) (*
 }
 
 func choiceSelector(key, mode string) []string {
-	if !choicePrefix(key) || mode != "ts" && mode != "zt" {
+	dst, source, bridge := choiceParts(key)
+	if !choicePrefix(dst) || mode != "ts" && mode != "zt" {
 		return nil
 	}
-	p, _ := nativePrefix(key)
+	p, _ := nativePrefix(dst)
 	table := "52"
 	if mode == "zt" {
 		table = "main"
 	}
-	return []string{"pref", choicePref, "to", key, "iif", "lo", "fwmark", "0x0/0xffffffff", "lookup", table, "suppress_prefixlength", strconv.Itoa(p.Bits() - 1)}
+	args := []string{"pref", choicePref}
+	if bridge != "lo" {
+		args = append(args, "from", source)
+	}
+	return append(args, "to", dst, "iif", bridge, "fwmark", "0x0/0xffffffff", "lookup", table, "suppress_prefixlength", strconv.Itoa(p.Bits()-1))
 }
 
 type choiceLive struct {
@@ -236,11 +253,18 @@ func choiceRules(text string) choiceLive {
 		key := p.String()
 		mark := tags["fwmark"]
 		mode := map[string]string{"52": "ts", "main": "zt", "254": "zt"}[tags["lookup"]]
-		if !ok || len(tags) != 6 || tags["from"] != "all" || tags["iif"] != "lo" ||
+		if !ok || len(tags) != 6 ||
 			!slices.Contains([]string{"0", "0x0", "0/0xffffffff", "0x0/0xffffffff"}, mark) ||
 			!choicePrefix(key) || mode == "" || tags["suppress_prefixlength"] != strconv.Itoa(p.Bits()-1) {
 			current.foreign = true
 			continue
+		}
+		if tags["from"] != "all" || tags["iif"] != "lo" {
+			key = choiceKey(key, strings.TrimSuffix(tags["from"], "/32"), tags["iif"])
+			if _, _, bridge := choiceParts(key); bridge == "" {
+				current.foreign = true
+				continue
+			}
 		}
 		if current.entries[key] != "" {
 			current.foreign = true
@@ -269,6 +293,12 @@ func (l choiceLive) excludeReserved(scan *choiceScan) {
 		return
 	}
 	conflict := routeOverlapCheck(l.reserved)
+	scan.grants = nil
+	for dst := range scan.paths {
+		if p, ok := nativePrefix(dst); ok && conflict(p) {
+			delete(scan.paths, dst)
+		}
+	}
 	for i := range scan.rows {
 		row := &scan.rows[i]
 		if row.Reason != "" || scan.eligible[row.TS] == "" {

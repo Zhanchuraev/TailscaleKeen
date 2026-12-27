@@ -19,6 +19,7 @@ const archiveFailure = "Не удалось записать историю. П�
 type monitorArchive struct {
 	Revision string `json:"revision"`
 	Enabled  bool   `json:"enabled"`
+	Devices  bool   `json:"devices,omitempty"`
 	saved    int64
 	fault    bool
 	skipped  int
@@ -26,7 +27,14 @@ type monitorArchive struct {
 }
 
 func (a monitorArchive) view() M {
-	return M{"enabled": a.Enabled, "revision": a.Revision, "saved": a.saved, "error": a.fault, "skipped": a.skipped, "restored": a.restored}
+	return M{"enabled": a.Enabled, "devices": a.Devices, "revision": a.uiRevision(), "saved": a.saved, "error": a.fault, "skipped": a.skipped, "restored": a.restored}
+}
+
+func (a monitorArchive) uiRevision() string {
+	if a.Devices {
+		return policyRevision(M{"revision": a.Revision, "devices": true})
+	}
+	return a.Revision
 }
 
 type archivePoint struct {
@@ -126,6 +134,9 @@ func (s *Service) openMonitorArchive(h *monitorHistory, now time.Time) {
 		return
 	}
 	dir := s.monitorArchiveDir(h.realm)
+	if a.Devices {
+		h.archive.skipped += h.devices.restore(dir, h.realm, a.Revision, now)
+	}
 	targets := h.targetRevision()
 	hour := now.Unix() / 3600
 	size := binary.Size(archivePoint{})
@@ -214,7 +225,7 @@ func (s *Service) persistMonitor(h *monitorHistory, force bool) {
 		return
 	}
 	cfg, e := s.archiveConfig(h.realm)
-	if e != nil || cfg.Revision != a.Revision || !cfg.Enabled {
+	if e != nil || cfg.uiRevision() != a.uiRevision() || !cfg.Enabled {
 		a.fault = true
 		return
 	}
@@ -259,13 +270,22 @@ func (s *Service) persistMonitor(h *monitorHistory, force bool) {
 			return
 		}
 	}
+	if a.Devices && h.devices.persist(dir, h.realm, a.Revision, force) != nil {
+		a.fault = true
+		return
+	}
 	a.saved = last
 	a.fault = false
 }
 
 func (s *Service) setMonitorArchive(body M) (M, error) {
 	enabled, ok := body["enabled"].(bool)
-	if !ok || len(body) != 4 || body["confirm"] != true || !s.profileGate.TryRLock() {
+	devices, specified := body["devices"].(bool)
+	n := 4
+	if specified {
+		n++
+	}
+	if !ok || devices && !enabled || len(body) != n || body["confirm"] != true || !s.profileGate.TryRLock() {
 		return nil, E(archiveStale, 409)
 	}
 	defer s.profileGate.RUnlock()
@@ -282,18 +302,45 @@ func (s *Service) setMonitorArchive(body M) (M, error) {
 	if e != nil {
 		return nil, e
 	}
-	if cfg.Revision != gs(body, "revision") || cfg.Revision != h.archive.Revision {
+	if cfg.uiRevision() != gs(body, "revision") || cfg.uiRevision() != h.archive.uiRevision() {
 		return nil, E(archiveStale, 409)
 	}
-	if enabled == cfg.Enabled && !h.archive.fault {
+	if enabled && !specified {
+		devices = cfg.Devices
+	}
+	if enabled == cfg.Enabled && devices == cfg.Devices && !h.archive.fault {
 		return h.archive.view(), nil
 	}
 	dir := s.monitorArchiveDir(realm)
-	next := monitorArchive{Enabled: enabled, Revision: randHex(32)}
+	next := monitorArchive{Enabled: enabled, Revision: randHex(32), Devices: devices}
+	if cfg.Enabled && enabled {
+		next = h.archive
+		next.Devices = devices
+	}
 	if e = writeJSON(filepath.Join(dir, "settings.json"), next); e != nil {
 		return nil, E(archiveFailure, 500)
 	}
 	h.archive = next
+	h.devices.saved = 0
+	if !devices && (cfg.Devices || !enabled || h.archive.fault) {
+		cleanupFault := false
+		for i := int64(0); i < 30; i++ {
+			path := deviceSlot(dir, i)
+			info, err := os.Lstat(path)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil || !info.Mode().IsRegular() || os.Remove(path) != nil {
+				cleanupFault = true
+			}
+		}
+		if cleanupFault {
+			h.archive.fault = true
+			if enabled {
+				return nil, E(archiveFailure, 500)
+			}
+		}
+	}
 	if enabled {
 		s.persistMonitor(h, true)
 	} else {

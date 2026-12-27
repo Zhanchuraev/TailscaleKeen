@@ -8,11 +8,11 @@ const labels={accept_dns:uiText("Принимать DNS с сервера"),acce
 async function api(url,body,signal){
  const opt={headers:{},credentials:'same-origin',signal:signal||AbortSignal.timeout(45000)};
  if(url==='/api/dashboard'&&body===undefined)opt.headers['X-Panel-Jobs']='summary';
- if(url==='/api/admin'||url==='/api/public-links'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
+ if(url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
  if(body!==undefined){opt.method='POST';opt.headers={'Content-Type':'application/json','X-CSRF-Token':session.csrf||''};opt.body=JSON.stringify(body)}
  let r;try{r=await fetch(url,opt)}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw Error(uiText("Роутер не ответил вовремя. Проверьте состояние операции перед повтором."));throw Error(uiText("Нет связи с панелью. Проверьте подключение к роутеру."))}
  let d;try{d=await r.json()}catch{throw Error(uiText("Роутер вернул неполный ответ. Проверьте соединение."))}
- if(!r.ok){if(r.status===401&&!url.endsWith('/login')&&!credentialsBusy&&session.authenticated){session.authenticated=false;void boot()}const error=Error(panelMessage(d.error)||uiText("Не удалось выполнить запрос"));error.status=r.status;throw error}
+ if(!r.ok){if(r.status===401&&!url.endsWith('/login')&&!credentialsBusy&&session.authenticated){session.authenticated=false;void boot()}const error=Error(panelMessage(d.error)||uiText("Не удалось выполнить запрос"));error.status=r.status;error.otp=d.otp_required===true;throw error}
  return d
 }
 function toast(text,bad=false){const p=document.createElement('div');p.className='toast'+(bad?' bad':'');p.textContent=text;$('#toasts').append(p);setTimeout(()=>p.remove(),6500)}
@@ -254,7 +254,7 @@ function resetUpdateNotices(){
 }
 
 async function loadUpdateNotices(fresh=false){
- if(!session.authenticated||noticeRequest||(!fresh&&Date.now()<nextNoticeCheck))return;
+ if(session.role==='viewer'||!session.authenticated||noticeRequest||(!fresh&&Date.now()<nextNoticeCheck))return;
  const request=api('/api/update-notices'+(fresh?'?fresh=1':''));
  noticeRequest=request;
  let result;
@@ -1284,7 +1284,7 @@ async function loadHealth(){
  catch(error){toast(error.message,true)}finally{b.disabled=false}
 }
 function logsView(){return intro(uiText("Журналы"),uiText("События панели и доступные журналы клиента. Ключи и секреты скрываются."))+`<section class="surface"><div class="section-heading"><h2>${uiText("События")}</h2><div class="actions"><select id="log-kind" aria-label="${uiText("Выбрать журнал")}"><option value="panel">${uiText("Панель")}</option><option value="client">Tailscale</option></select><button id="load-logs">${uiText("Обновить")}</button></div></div><pre id="logs-output" class="console" tabindex="0" aria-labelledby="log-kind">${uiText("Загрузка…")}</pre></section>`}
-function backupsView(){return intro(uiText("Резервные копии"),uiText("Сохранение настроек клиента без переноса секретного ключа устройства."),`<button class="primary" id="create-backup">${uiText("Создать копию")}</button><button id="import-backup">${uiText("Импортировать")}</button><input type="file" id="backup-file" accept="application/json,.json" hidden>`)+`<section class="surface"><h2>${uiText("Сохранённые настройки")}</h2><div id="backup-list" class="muted">${uiText("Загрузка…")}</div><div class="note">${uiText("Копия содержит настройки клиента и подсетей. Выбор Exit node, его объявление и ключ устройства не восстанавливаются автоматически: они управляются отдельно.")}</div></section>`}
+function backupsView(){return intro(uiText("Резервные копии"),uiText("Сохранение настроек клиента без переноса секретного ключа устройства."),`<button class="primary" id="create-backup">${uiText("Создать копию")}</button><button id="import-backup">${uiText("Импортировать")}</button><input type="file" id="backup-file" accept="application/json,.json" hidden>`)+`<section class="surface"><h2>${uiText("Сохранённые настройки")}</h2><div id="backup-list" class="muted">${uiText("Загрузка…")}</div><div class="note">${uiText("Копия содержит настройки клиента и подсетей. Выбор Exit node, его объявление и ключ устройства не восстанавливаются автоматически: они управляются отдельно.")}</div></section>`+backupStorePanel.view()}
 function awgView(){
  return intro('AmneziaWG',uiText("Дополнительный режим подключения Tailscale. По умолчанию используется официальный клиент с WireGuard."))+
   `<section id="awg-section" aria-live="polite"><p class="muted">${uiText("Загрузка…")}</p></section>`;
@@ -2269,8 +2269,14 @@ function systemFooter(){
   </div>
  </footer>`;
 }
-const renderers={'automation':()=>intro(pages.automation,'')+automationPanel.view(),'path-choice':()=>intro(pages['path-choice'],'')+pathChoicePanel.view(),'topology':()=>intro(pages.topology,'')+topologyPanel.view(),fleet:fleetPanel.render,admin:networkAdmin.view,profiles:networkProfiles.view,monitor:panelMonitor.view,serve:serveView,awg:awgView,overview,exit:exitView,peers:peersView,files:filesView,routes:routesView,publish:publicRoutes.publishView,routing:routeMap.view,'lan-access':lanAccessView,native:nativeView,diagnostics:()=>diagnosticsView()+clientToolsView(),logs:logsView,backups:backupsView,system:()=>systemView()+panelAccessView()+systemFooter()};
-async function render(){if(!data)return;systemDashboard.cancel();if(page==='serve')cancelServeRead();if(page==='diagnostics')troublePanel.reset();if(page==='admin')networkAdmin.reset();if(page==='topology')topologyPanel.reset();if(page==='path-choice')pathChoicePanel.reset();if(page==='automation')automationPanel.reset();if(page==='fleet')fleetPanel.reset();if(page==='files'&&typeof publicLinks!=='undefined')publicLinks.reset();if(page==='files'&&typeof usbManager!=='undefined')usbManager.reset();page=location.hash.slice(1)||'overview';if(!pages[page])page='overview';if(page!=='peers')wakePanel.reset();$('#page-title').textContent=pages[page];$$('#nav a').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);if(a.dataset.page===page){a.setAttribute('aria-current','page');revealNavLink(a)}else a.removeAttribute('aria-current')});panelFavorites.sync();$('#main').className='page-'+page;$('#main').innerHTML=renderers[page]();sectionGuide();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='topology')void topologyPanel.bind();if(page==='path-choice')void pathChoicePanel.bind();if(page==='automation')void automationPanel.bind();if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system')loadPanelSettings()}
+const renderers={'automation':()=>intro(pages.automation,'')+automationPanel.view(),'path-choice':()=>intro(pages['path-choice'],'')+pathChoicePanel.view(),'topology':()=>intro(pages.topology,'')+topologyPanel.view(),fleet:fleetPanel.render,admin:networkAdmin.view,profiles:networkProfiles.view,monitor:panelMonitor.view,serve:serveView,awg:awgView,overview,exit:exitView,peers:peersView,files:filesView,routes:routesView,publish:publicRoutes.publishView,routing:routeMap.view,'lan-access':lanAccessView,native:nativeView,diagnostics:()=>diagnosticsView()+clientToolsView(),logs:logsView,backups:backupsView,system:()=> (session.role==='viewer'?intro(pages.system,''):systemView())+panelAccounts.view()+(!session.role||session.role==='owner'?panelAccessView():'')+systemFooter()};
+async function render(){if(!data)return;systemDashboard.cancel();if(page==='serve')cancelServeRead();if(page==='diagnostics')troublePanel.reset();if(page==='admin')networkAdmin.reset();if(page==='topology')topologyPanel.reset();if(page==='path-choice')pathChoicePanel.reset();if(page==='automation')automationPanel.reset();if(page==='fleet')fleetPanel.reset();if(page==='files'&&typeof publicLinks!=='undefined')publicLinks.reset();if(page==='files'&&typeof usbManager!=='undefined')usbManager.reset();page=location.hash.slice(1)||'overview';if(!pages[page])page='overview';panelAccounts.navigation();if(page!=='peers')wakePanel.reset();$('#page-title').textContent=pages[page];$$('#nav a').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);if(a.dataset.page===page){a.setAttribute('aria-current','page');revealNavLink(a)}else a.removeAttribute('aria-current')});panelFavorites.sync();$('#main').className='page-'+page;if(session.role==='viewer'){
+ $('#main').innerHTML=page==='system'?renderers.system():panelAccounts.viewer();
+ panelAccounts.bind();
+ if($('#refresh'))$('#refresh').onclick=refreshOverview;
+ return;
+}
+ $('#main').innerHTML=renderers[page]();sectionGuide();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='topology')void topologyPanel.bind();if(page==='path-choice')void pathChoicePanel.bind();if(page==='automation')void automationPanel.bind();if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system'){panelAccounts.bind();if($('#account-form'))loadPanelSettings()}}
 async function refresh(manual=false,completedJob=null){
  if(profileJob||credentialsBusy||!session.authenticated)return;
  if(refreshBusy){
@@ -2322,7 +2328,7 @@ async function refresh(manual=false,completedJob=null){
   else if(repaint)await render();
   else if(page==='topology')topologyPanel.tick();
   else if(page==='fleet')fleetPanel.tick();
-  else if(page==='monitor'||page==='overview')panelMonitor.tick();
+  else if(session.role!=='viewer'&&(page==='monitor'||page==='overview'))panelMonitor.tick();
   else if(page==='diagnostics'&&!preparingPlan&&!$('dialog[open]'))policyHook.show(data.policy_hook);
   else if(page==='exit')exitFailover.tick();
   else if(page==='lan-access'&&!preparingPlan&&!$('dialog[open]'))lanDraft?.refreshPeers();
@@ -2691,6 +2697,7 @@ async function changeBackups(write,message){
  finally{backupBusy=false;syncBackupButtons()}
 }
 function bindBackups(){
+ backupStorePanel.bind();
  const input=$('#backup-file');
  syncBackupButtons();
  $('#create-backup').onclick=()=>changeBackups(()=>api('/api/backups',{}),uiText("Настройки сохранены"));
@@ -2729,6 +2736,7 @@ async function loadBackups(pageNumber=1){
   const result=await api('/api/backups?page='+pageNumber);
   if(!current())return;
   const list=Array.isArray(result)?result:result.items;
+  backupStorePanel.local(list);
   const {page=1,pages=1}=result;
   const pager=pages>1?`<div class="form-actions">
    ${page>1?`<button data-backup-page="${page-1}">${uiText("Назад")}</button>`:''}
@@ -2821,6 +2829,10 @@ async function loadSession(){
   }
   showLogin(session);
   const first=!session.configured,f=$('#login-form');
+  const code=f.elements.otp;
+  code.hidden=true;code.required=false;code.value='';
+  code.placeholder=panelLanguage==='en'?'Authenticator code':'Код из приложения';
+  code.setAttribute('aria-label',code.placeholder);
   $('#password-confirm-label').hidden=!first;
   f.elements.password_confirm.required=first;
   f.elements.password.minLength=first?6:0;
@@ -2881,7 +2893,11 @@ function showPassword(show){
  button.innerHTML=icon(show?'eye':'eyeOff');
  button.title=show?uiText("Скрыть пароль"):uiText("Показать пароль");
 }
-loginForm.oninput=()=>{
+loginForm.oninput=event=>{
+ if(event.target===loginForm.elements.username){
+  const otp=loginForm.elements.otp;
+  otp.hidden=true;otp.required=false;otp.value='';
+ }
  loginForm.elements.password_confirm.removeAttribute('aria-invalid');
  loginForm.elements.password_confirm.removeAttribute('aria-describedby');
  $('#login-error').textContent='';
@@ -2908,12 +2924,17 @@ loginForm.onsubmit=async event=>{
  }
  button.disabled=true;
  try{
-  const result=await api(session.configured?'/api/login':'/api/setup',fields(loginForm,session.configured?['username','password']:['username','password','password_confirm']));
+  const result=await api(session.configured?'/api/login':'/api/setup',fields(loginForm,session.configured?(loginForm.elements.otp.hidden?['username','password']:['username','password','otp']):['username','password','password_confirm']));
   session={...session,...result,configured:true};
   loginForm.reset();
   showPassword(false);
   await boot();
- }catch(e){error.textContent=e.message}
+ }catch(e){
+  const otp=loginForm.elements.otp;
+  if(e.otp){otp.hidden=false;otp.required=true}
+  if(!otp.hidden){otp.value='';otp.focus()}
+  error.textContent=e.otp&&panelLanguage==='en'?'Enter the six-digit code from your authenticator.':e.message;
+ }
  finally{button.disabled=false}
 };
 $('#logout').onclick=async()=>{

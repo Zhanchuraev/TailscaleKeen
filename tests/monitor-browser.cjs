@@ -62,6 +62,18 @@ async function fixture(t,width,lang){
     await r.hold;
     return send({epoch,revision,config,status,events,thermal});
    }
+   case '/api/monitor/devices':{
+    const period=u.searchParams.get('period'),selected=u.searchParams.get('device')||'a'.repeat(64);
+    assert.equal(u.searchParams.get('epoch'),epoch);
+    const step={hour:60,day:3600,week:86400,month:86400}[period];
+    await fixture.hold?.[period];
+    return send({period,epoch,at:now,server_time:now,online:true,lan_ok:true,selected,devices:[
+     {name:'Computer',source:'lan',address:'192.0.2.1',id:'a'.repeat(64),online:true},
+     {name:'<img src=broken> '+('long '.repeat(16)),source:'tailscale',address:'100.64.10.2',id:'b'.repeat(64),online:false}
+    ],window:{step,start:now-step*5,points:[5,4,1].map(n=>({at:now-n*step,rx:25000*n,tx:12000})),
+     rx:123456,tx:654321,seconds:step*3,breaks:[{start:now-120,end:now-60}]}
+    });
+   }
    case '/api/monitor/history':{
     const period=u.searchParams.get('period');
     assert.ok(['hour','day','week'].includes(period));
@@ -177,6 +189,34 @@ async function visual(page,width,name){
   await page.evaluate(()=>document.fonts.ready);
   await page.screenshot({path:path.join(process.env.TSK_PREVIEWS,name+'-'+width+'.png'),fullPage:true});
  }
+}
+for(const [width,lang] of [[320,'ru'],[1440,'en']]){
+ test('LAN and Tailscale device traffic at '+width,async t=>{
+  const {page,fixture:mock}=await fixture(t,width,lang);
+  await page.click('[data-mon=devices]');
+  const svg=page.locator('#mon-device-speed svg');
+  await svg.waitFor();
+  await svg.press('Home');
+  assert.equal(await svg.getAttribute('aria-valuenow'),'1');
+  assert.equal(await page.locator('#mon-device-report .mon-event').count(),1);
+  assert.match(await page.locator('#mon-device-status').innerText(),/В сети|Online/);
+  await page.selectOption('#mon-device','b'.repeat(64));
+  await page.locator('#mon-device-status .state-dot:not(.online)').waitFor();
+  assert.equal(await page.locator('#mon-content img').count(),0);
+  let release;
+  mock.hold={day:new Promise(resolve=>{release=resolve})};
+  const pending=page.waitForRequest(/monitor\/devices.*period=day/);
+  await page.click('[data-device-span=day]');
+  await pending;
+  await page.click('[data-device-span=month]');
+  await svg.waitFor();
+  release();
+  assert.match(await page.locator('#mon-device-report h2').first().innerText(),/1 д|1 d/);
+  await visual(page,width,'devices');
+  await page.click('[data-mon=events]');
+  await page.click('[data-thermal]');
+  await page.locator('#recovery-form').waitFor();
+ });
 }
 
 for(const [width,lang] of [[320,'ru'],[390,'en'],[1490,'ru']]){

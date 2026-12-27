@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"embed"
 	"encoding/base64"
 	"encoding/hex"
@@ -35,10 +34,12 @@ type asset struct {
 }
 
 var staticFiles = map[string]string{
+	"access.js":           "text/javascript; charset=utf-8",
 	"troubleshoot.js":     "text/javascript; charset=utf-8",
 	"fleet.css":           "text/css; charset=utf-8",
 	"fleet-files.js":      "text/javascript; charset=utf-8",
 	"fleet-services.js":   "text/javascript; charset=utf-8",
+	"backup-store.js":     "text/javascript; charset=utf-8",
 	"fleet-batch.js":      "text/javascript; charset=utf-8",
 	"fleet.js":            "text/javascript; charset=utf-8",
 	"admin.js":            "text/javascript; charset=utf-8",
@@ -92,12 +93,17 @@ var staticFiles = map[string]string{
 }
 
 type Session struct {
-	user     string
-	csrf     string
-	rev      string
-	expires  time.Time
-	lifetime context.Context
-	revoke   context.CancelFunc
+	role, publicID, ip string
+	created            time.Time
+	// Only accessed under the operation lock.
+	pendingOTP   string
+	pendingUntil time.Time
+	user         string
+	csrf         string
+	rev          string
+	expires      time.Time
+	lifetime     context.Context
+	revoke       context.CancelFunc
 }
 
 type App struct {
@@ -196,7 +202,7 @@ func (a *App) session(token string) *Session {
 		return rec
 	}
 	// Reading from USB may block. Do not hold the session lock over I/O.
-	if rev := a.acc.revision(); rev != "" && rec.rev == rev {
+	if rev, role := a.acc.userRevision(rec.user); rev != "" && rec.rev == rev && role == rec.role {
 		return a.liveSession(token)
 	}
 	a.dropSession(token)
@@ -204,9 +210,13 @@ func (a *App) session(token string) *Session {
 }
 
 func (a *App) createSession(user string) (string, *Session) {
-	rev := ""
+	return a.issueSession(user, "")
+}
+
+func (a *App) issueSession(user, ip string) (string, *Session) {
+	rev, role := "", ""
 	if user != "" {
-		rev = a.acc.revision()
+		rev, role = a.acc.userRevision(user)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -234,7 +244,7 @@ func (a *App) createSession(user string) (string, *Session) {
 		}
 	}
 	token := b64Token()
-	rec := &Session{user: user, csrf: b64Token(), rev: rev, expires: now.Add(8 * time.Hour)}
+	rec := &Session{user: user, role: role, ip: ip, publicID: randHex(16), created: now, csrf: b64Token(), rev: rev, expires: now.Add(8 * time.Hour)}
 	if user != "" {
 		rec.lifetime, rec.revoke = context.WithCancel(context.Background())
 	}
@@ -302,7 +312,7 @@ func (a *App) throttled(ip string, action func() (string, *Session, error)) (str
 	defer func() { <-a.loginSem }()
 	token, rec, err := action()
 	if err != nil {
-		if e, ok := asError(err); ok {
+		if e, ok := asError(err); ok && e.Msg != otpChallenge {
 			a.mu.Lock()
 			a.failures[ip] = append(a.failures[ip], time.Now())
 			a.mu.Unlock()
@@ -314,6 +324,10 @@ func (a *App) throttled(ip string, action func() (string, *Session, error)) (str
 }
 
 func (a *App) login(ip, username, password string) (string, *Session, error) {
+	return a.loginOTP(ip, username, password, "")
+}
+
+func (a *App) loginOTP(ip, username, password, code string) (string, *Session, error) {
 	return a.throttled(ip, func() (string, *Session, error) {
 		var token string
 		var rec *Session
@@ -322,12 +336,18 @@ func (a *App) login(ip, username, password string) (string, *Session, error) {
 			if err != nil {
 				return err
 			}
-			okPass := passwordCheck(gs(auth, "password_hash"), password)
-			okUser := utf8.RuneCountInString(username) <= 100 && subtle.ConstantTimeCompare([]byte(username), []byte(gs(auth, "username"))) == 1
-			if !okUser || !okPass {
+			member, role := identity(auth, username)
+			hash := gs(member, "password_hash")
+			if member == nil {
+				hash = gs(auth, "password_hash")
+			}
+			if !passwordCheck(hash, password) || role == "" {
 				return E("Неверный логин или пароль", 401)
 			}
-			token, rec = a.createSession(username)
+			if err := a.acc.consumeOTP(auth, username, code, true); err != nil {
+				return err
+			}
+			token, rec = a.issueSession(username, ip)
 			a.mu.Lock()
 			delete(a.failures, ip)
 			a.mu.Unlock()
@@ -351,7 +371,7 @@ func (a *App) setupAccount(ip string, fields M) (string, *Session, error) {
 			}
 			a.clearSessions()
 			a.svc.event("account_created", nil)
-			token, rec = a.createSession(gs(fields, "username"))
+			token, rec = a.issueSession(gs(fields, "username"), ip)
 			return nil
 		})
 		return token, rec, err
@@ -369,7 +389,7 @@ func (a *App) changeAccount(ip string, fields M) (string, *Session, error) {
 			}
 			a.clearSessions()
 			a.svc.event("account_changed", nil)
-			token, rec = a.createSession(user)
+			token, rec = a.issueSession(user, ip)
 			return nil
 		})
 		return token, rec, err
@@ -495,6 +515,9 @@ func (a *App) require(r *http.Request, post bool) (string, *Session, error) {
 		if err := a.csrf(r, s); err != nil {
 			return "", nil, err
 		}
+	}
+	if !s.allowed(r) {
+		return "", nil, E("Недостаточно прав", 403)
 	}
 	return token, s, nil
 }
@@ -622,17 +645,19 @@ func (a *App) doGet(r *http.Request) reply {
 			user = s.user
 		}
 		return reply{status: 200, ctype: "application/json; charset=utf-8", cookie: cookie, body: jsonBytes(M{
-			"authenticated": s.user != "", "user": user, "csrf": s.csrf,
+			"authenticated": s.user != "", "user": user, "role": s.role, "csrf": s.csrf,
 			"configured": gs(auth, "password_hash") != "", "version": Version, "panel_update": a.svc.publicUpdate(query),
 		})}
 	}
-	if _, _, err := a.require(r, false); err != nil {
+	_, current, err := a.require(r, false)
+	if err != nil {
 		return errReply(err, "")
 	}
 	svc := a.svc
 	var data any
-	var err error
 	switch {
+	case path == "/api/access":
+		data, err = a.accessView(current)
 	case path == "/api/routing":
 		var p M
 		p, err = routingInputs(query)
@@ -660,7 +685,10 @@ func (a *App) doGet(r *http.Request) reply {
 	case path == "/api/profiles":
 		data, err = svc.readOperation("profiles", nil)
 	case path == "/api/dashboard":
-		data, err = svc.dashboardView(r.Header.Get("X-Panel-Jobs") == "summary")
+		data, err = svc.dashboardView(r.Header.Get("X-Panel-Jobs") == "summary" || current.role == "viewer")
+		if err == nil && current.role == "viewer" {
+			data = viewerDashboard(data.(M))
+		}
 	case path == "/api/policy-hook":
 		data = svc.hooks.inspect().public()
 	case path == "/api/awg":
@@ -693,6 +721,8 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.automationView()
 	case path == "/api/monitor":
 		data, err = svc.networkSnapshot(false)
+	case path == "/api/monitor/devices":
+		data, err = svc.monitorDeviceView(query.Get("device"), query.Get("period"), query.Get("epoch"))
 	case path == "/api/monitor/history":
 		data, err = svc.monitorHistoryView(query.Get("period"))
 	case path == "/api/monitor/relay":
@@ -769,7 +799,7 @@ func (a *App) readBody(r *http.Request) (M, error) {
 	n := r.ContentLength
 	limit := int64(1 << 20)
 	switch r.URL.Path {
-	case "/api/login", "/api/setup":
+	case "/api/login", "/api/setup", "/api/access":
 		limit = 16 << 10
 	case "/api/admin":
 		limit = 512 << 10
@@ -798,7 +828,7 @@ func (a *App) readBody(r *http.Request) (M, error) {
 	return m, nil
 }
 
-func (a *App) doPost(r *http.Request) reply {
+func (a *App) doPost(r *http.Request) (response reply) {
 	generic := "Не удалось выполнить действие. Проверьте состояние перед повтором."
 	if a.stopping.Load() {
 		return errReply(E("Панель завершает работу. Дождитесь завершения текущей операции.", 503), generic)
@@ -821,6 +851,9 @@ func (a *App) doPost(r *http.Request) reply {
 	if err := a.csrf(r, session); err != nil {
 		return errReply(err, generic)
 	}
+	if !guestEndpoint && !session.allowed(r) {
+		return errReply(E("Недостаточно прав", 403), generic)
+	}
 	data, err := a.readBody(r)
 	if err != nil {
 		return errReply(err, generic)
@@ -836,13 +869,17 @@ func (a *App) doPost(r *http.Request) reply {
 		} else {
 			u, _ := data["username"].(string)
 			p, _ := data["password"].(string)
-			token, rec, err = a.login(clientIP(r), u, p)
+			token, rec, err = a.loginOTP(clientIP(r), u, p, gs(data, "otp"))
+			if err != nil && err.Error() == otpChallenge {
+				return jsonReply(401, M{"error": otpChallenge, "otp_required": true})
+			}
 		}
 		if err != nil {
 			return errReply(err, generic)
 		}
 		a.dropSession(old)
-		rp := jsonReply(200, M{"authenticated": true, "user": rec.user, "csrf": rec.csrf})
+		a.accessAudit(rec, clientIP(r), path, nil, 200)
+		rp := jsonReply(200, M{"authenticated": true, "user": rec.user, "role": rec.role, "csrf": rec.csrf})
 		rp.cookie = cookieFor(token)
 		return rp
 	}
@@ -851,7 +888,10 @@ func (a *App) doPost(r *http.Request) reply {
 		return errReply(E("Обновляется панель. Дождитесь завершения и войдите снова.", 409), generic)
 	}
 	var result any
+	defer func() { a.accessAudit(session, clientIP(r), path, data, response.status) }()
 	switch {
+	case path == "/api/access":
+		return a.accessCommand(r, token, session, data)
 	case path == "/api/admin":
 		result, err = a.adminCall(r, data, session)
 	case path == "/api/list-access":
@@ -990,6 +1030,8 @@ func (a *App) doPost(r *http.Request) reply {
 		result, err = svc.devices.save(data)
 	case path == "/api/backups":
 		result, err = svc.backupSettings()
+	case path == "/api/backup-store":
+		result, err = svc.backupStore(r.Context(), data)
 	case path == "/api/backups/import":
 		item, _ := data["backup"].(M)
 		if item == nil {

@@ -145,7 +145,9 @@ func (a *Accounts) revision() string {
 func (a *Accounts) epoch() string {
 	st := readJSON(filepath.Join(a.state, "account-state.json"))
 	gen, _ := st["generation"].(string)
-	return a.revision() + gen
+	// A valid OTP advances a replay counter. It must not reset the login
+	// throttle for all other addresses. SSH resets always rotate generation.
+	return gen
 }
 
 func (a *Accounts) clearOldSetup() {
@@ -239,7 +241,11 @@ func (a *Accounts) change(fields M) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := writeJSON(a.path, M{"username": u, "password_hash": passwordHash(pw)}); err != nil {
+	if gm(cur, "members")[u] != nil {
+		return "", E("Имя пользователя уже занято", 409)
+	}
+	cur["username"], cur["password_hash"] = u, passwordHash(pw)
+	if err := writeJSON(a.path, cur); err != nil {
 		return "", E("Не удалось сохранить учётную запись", 500)
 	}
 	return u, nil

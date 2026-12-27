@@ -31,6 +31,10 @@ async function fixture(t,width,lang,config={}){
     state.calls.push(req.action);
     switch(req.action){
      case 'view':return send(view);
+     case 'preview_lan':
+      state.lan=req;
+      state.mode=req.mode;
+      return send({routes:req.clients.map(key=>({ip:key.split('|')[1],bridge:'br0',before:'zt0',after:'opkgtun0'})),backup:'zt0',ticket:'test'});
      case 'preview':
       assert.equal(req.prefix,'10.0.0.0/24');
       if(req.target!=='10.0.0.1')return send({error:'path_target'},409);
@@ -90,6 +94,23 @@ test('Rule priority in use disables editing',async t=>{
  const {p,state}=await fixture(t,720,'en',{blocked:'path_busy'});
  assert.equal(await p.locator('[data-path-edit]').count(),0);
  assert.deepEqual(state.calls,['view']);
+});
+
+for(const [width,lang] of [[320,'ru'],[1050,'en']])test('LAN group preview picks only current eligible clients '+width,async t=>{
+ const list=['192.168.22.1','192.168.22.2','192.168.22.3'].map((ip,i)=>({ip,mac:'02:00:00:00:00:0'+i,bridge:'br0',group:i===2?'':'Team A',key:'10.0.0.0/24|'+ip+'|br0'}));
+ const {p,state}=await fixture(t,width,lang,{clients:{'10.0.0.0/24':list}});
+ await p.locator('[data-path-lan]').click();
+ await p.locator('[data-path-group="Team A"]').click();
+ assert.equal(await p.locator('input[name=client]:checked').count(),2);
+ await p.locator('input[name=failover]').check();
+ await p.locator('input[name=target]').fill('10.0.0.9');
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await p.locator('#path-edit button[type=submit]').click();
+ await p.locator('[data-path-try]').waitFor();
+ assert.deepEqual(state.lan.clients,list.slice(0,2).map(c=>c.key));
+ assert.equal(state.lan.failover,true);
+ assert.match(await p.locator('#path-choices .rec-pane').textContent(),/opkgtun0/);
+ assert.deepEqual(state.calls,['view','preview_lan']);
 });
 
 test('A destination already reserved by the router leaves unrelated peers editable',async t=>{

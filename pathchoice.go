@@ -16,32 +16,39 @@ import (
 // is a write-ahead list of selectors. A selector belonging to an earlier boot
 // can never authorize a deletion in the new kernel.
 type pathChoiceRuntime struct {
-	mu        sync.Mutex
-	run       choiceCommand
-	snapshot  func() (M, error)
-	plan      *choicePlan
-	trial     string
-	started   time.Time
-	nextCheck time.Time
-	stopping  bool
+	mu          sync.Mutex
+	run         choiceCommand
+	snapshot    func() (M, error)
+	plan        *choicePlan
+	trial       string
+	started     time.Time
+	nextCheck   time.Time
+	stopping    bool
+	applyFilter func(string, bool) error
+	health      map[choiceProbe]choiceHealth
 }
 type choicePreference struct {
 	Mode   string `json:"mode"`
 	Device string `json:"device"`
 }
 type choiceTrial struct {
-	ID     string           `json:"id"`
-	Owner  string           `json:"owner"`
-	Prefix string           `json:"prefix"`
-	Target string           `json:"target"`
-	Next   choicePreference `json:"next"`
+	ID       string            `json:"id"`
+	Owner    string            `json:"owner"`
+	Prefix   string            `json:"prefix"`
+	Target   string            `json:"target"`
+	Next     choicePreference  `json:"next"`
+	Clients  map[string]string `json:"clients,omitempty"`
+	Prior    map[string]string `json:"prior,omitempty"`
+	Failover bool              `json:"failover,omitempty"`
 }
 type choiceState struct {
-	Boot  string                      `json:"boot"`
-	Realm string                      `json:"realm"`
-	Saved map[string]choicePreference `json:"saved"`
-	Owned map[string]string           `json:"owned"`
-	Trial *choiceTrial                `json:"trial,omitempty"`
+	Boot          string                      `json:"boot"`
+	Realm         string                      `json:"realm"`
+	Saved         map[string]choicePreference `json:"saved"`
+	Owned         map[string]string           `json:"owned"`
+	Trial         *choiceTrial                `json:"trial,omitempty"`
+	LAN           map[string]choiceClient     `json:"lan,omitempty"`
+	FilterPending bool                        `json:"filter_pending,omitempty"`
 }
 type choicePlan struct {
 	trial            choiceTrial
@@ -67,7 +74,10 @@ func (s *Service) readChoices() (*choiceState, error) {
 		if e != nil || len(b) > 65536 || json.Unmarshal(b, cfg) != nil || cfg.Saved == nil || cfg.Owned == nil || len(cfg.Saved) > choiceMaxRules || len(cfg.Owned) > choiceMaxRules+1 {
 			return nil, invalid
 		}
-		if len(cfg.Saved) > 0 || cfg.Trial != nil {
+		if !cfg.validClients() {
+			return nil, invalid
+		}
+		if cfg.count() > 0 || cfg.Trial != nil {
 			if len(cfg.Realm) != 64 {
 				return nil, invalid
 			}
@@ -145,7 +155,12 @@ func (cfg *choiceState) desired(scan *choiceScan) map[string]string {
 			result[key] = p.Mode
 		}
 	}
-	if t := cfg.Trial; t != nil {
+	for key, c := range cfg.clients() {
+		if mode := scan.clientMode(key, c, cfg); mode != "" {
+			result[key] = mode
+		}
+	}
+	if t := cfg.Trial; t != nil && len(t.Clients) == 0 {
 		delete(result, t.Prefix)
 		if t.Next.Mode != "auto" && scan.eligible[t.Prefix] == t.Next.Device {
 			result[t.Prefix] = t.Next.Mode
@@ -154,9 +169,32 @@ func (cfg *choiceState) desired(scan *choiceScan) map[string]string {
 	return result
 }
 
-// The only owned kernel object is a fully specified rule. Never delete by
-// priority, flush a table or adopt a rule found at first installation.
+// Never delete by priority, flush a table or adopt a rule found at first installation.
 func (s *Service) reconcileChoices(ctx context.Context, cfg *choiceState, scan *choiceScan) error {
+	before := maps.Clone(cfg.Owned)
+	if scan != nil {
+		scan.setAccess(s.lanCurrent())
+	}
+	err := s.reconcileSelectors(ctx, cfg, scan)
+	if err != nil {
+		return err
+	}
+	if cfg.FilterPending || !maps.Equal(choiceZeroTier(before), choiceZeroTier(cfg.Owned)) {
+		cfg.FilterPending = true
+		if e := s.saveChoices(cfg); e != nil {
+			return e
+		}
+		if e := s.syncChoiceFilter(cfg); e != nil {
+			return e
+		}
+		cfg.FilterPending = false
+		if e := s.saveChoices(cfg); e != nil {
+			return e
+		}
+	}
+	return err
+}
+func (s *Service) reconcileSelectors(ctx context.Context, cfg *choiceState, scan *choiceScan) error {
 	run := s.pathChoice.runner()
 	live, err := choiceRead(ctx, run, scan)
 	if err != nil {
@@ -183,6 +221,9 @@ func (s *Service) reconcileChoices(ctx context.Context, cfg *choiceState, scan *
 	}
 	if occupied {
 		if !maps.Equal(old, cfg.Owned) {
+			if !maps.Equal(choiceZeroTier(old), choiceZeroTier(cfg.Owned)) {
+				cfg.FilterPending = true
+			}
 			if err := s.saveChoices(cfg); err != nil {
 				return err
 			}
@@ -202,12 +243,21 @@ func (s *Service) reconcileChoices(ctx context.Context, cfg *choiceState, scan *
 	if len(additions) == 0 && maps.Equal(old, cfg.Owned) {
 		return nil
 	}
+	if !maps.Equal(choiceZeroTier(old), choiceZeroTier(cfg.Owned)) {
+		cfg.FilterPending = true
+	}
 	if err = s.saveChoices(cfg); err != nil {
 		return err
 	}
 	for _, key := range additions {
 		mode := wanted[key]
 		if err = choiceWrite(ctx, run, "add", key, mode); err != nil {
+			for _, added := range additions {
+				if added == key {
+					break
+				}
+				_ = choiceWrite(context.Background(), run, "del", added, wanted[added])
+			}
 			return err
 		}
 	}
@@ -227,6 +277,9 @@ func (s *Service) choiceRestore(cfg *choiceState, v *choiceScan) error {
 	rt := &s.pathChoice
 	rt.trial = ""
 	rt.nextCheck = time.Time{}
+	if v != nil && cfg.Trial != nil {
+		v.overrides = cfg.Trial.Prior
+	}
 	cfg.Trial = nil
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
@@ -243,6 +296,9 @@ func (s *Service) choiceRestore(cfg *choiceState, v *choiceScan) error {
 func choiceVerify(ctx context.Context, run choiceCommand, v *choiceScan, t *choiceTrial) bool {
 	if v == nil || v.truncated || v.realm == "" || v.eligible[t.Prefix] != t.Next.Device {
 		return false
+	}
+	if len(t.Clients) > 0 {
+		return t.verifyClients(ctx, run, v)
 	}
 	dev := choiceDevice(ctx, run, t.Target)
 	return dev != "" && (t.Next.Mode == "auto" || t.Next.Mode == "ts" && dev == v.tun || t.Next.Mode == "zt" && dev == t.Next.Device) && choicePing(ctx, run, t.Target)
@@ -275,20 +331,22 @@ func choiceInfo(cfg *choiceState, live choiceLive, v *choiceScan, rt *pathChoice
 		reason = "path_busy"
 	case v.realm == "":
 		reason = "path_offline"
-	case len(cfg.Saved) > 0 && cfg.Realm != v.realm:
+	case cfg.count() > 0 && cfg.Realm != v.realm:
 		reason = "path_realm"
 	}
-	result := M{"rows": v.rows, "saved": len(cfg.Saved), "limit": choiceMaxRules, "inactive": inactive, "blocked": reason, "ipv6": v.ipv6,
-		"revision": policyRevision(M{"rows": v.rows, "realm": v.realm, "tun": v.tun, "saved": cfg.Saved, "rules": live.entries})}
+	result := M{"rows": v.rows, "saved": cfg.count(), "limit": choiceMaxRules, "inactive": inactive, "blocked": reason, "ipv6": v.ipv6,
+		"revision": policyRevision(M{"rows": v.rows, "realm": v.realm, "tun": v.tun, "saved": cfg.Saved, "rules": live.entries, "lan": cfg.LAN, "access": policyRevision(v.lan)})}
+	cfg.clientInfo(v, rt, live, result)
 	if t := cfg.Trial; t != nil {
 		result["trial"] = M{"id": t.ID, "prefix": t.Prefix, "mode": t.Next.Mode, "target": t.Target, "mine": t.Owner == owner && rt.trial == t.ID, "seconds": max(0, int((choiceTimeout-time.Since(rt.started))/time.Second))}
+		gm(result, "trial")["clients"] = len(t.Clients)
 	}
 	return result
 }
 
 func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 	action := gs(data, "action")
-	if r.URL.RawQuery != "" || r.ContentLength > 4096 || len(data) == 0 || map[string]int{"view": 1, "preview": 5, "try": 2, "confirm": 2, "cancel": 2, "forget": 3}[action] != len(data) {
+	if r.URL.RawQuery != "" || r.ContentLength > 4096 || len(data) == 0 || map[string]int{"view": 1, "preview": 5, "preview_lan": 7, "try": 2, "confirm": 2, "cancel": 2, "forget": 3}[action] != len(data) {
 		return nil, E("invalid_request")
 	}
 	if !s.profileGate.TryRLock() {
@@ -316,6 +374,9 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 7*time.Second)
 	defer cancel()
 	v, err := choiceRoutes(ctx, run, s.tun, snap)
+	if v != nil {
+		v.lan = s.lanCurrent()
+	}
 	if err != nil && action != "cancel" {
 		return nil, err
 	}
@@ -323,7 +384,7 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 		if t := cfg.Trial; t == nil || t.ID != gs(data, "id") {
 			return nil, E("path_changed", 409)
 		}
-		return M{"ok": true}, s.choiceRestore(cfg, v)
+		return M{"ok": true}, withOpLock(s.state, func() error { return s.choiceRestore(cfg, v) })
 	}
 	live, err := choiceRead(ctx, run, v)
 	if err != nil {
@@ -335,53 +396,65 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 		return view, nil
 	}
 	if action == "confirm" {
-		t := cfg.Trial
-		if t == nil || t.ID != gs(data, "id") || p.trial != t.ID || t.Owner != owner {
-			return nil, E("path_changed", 409)
-		}
-		if v.realm != cfg.Realm || live.occupied(cfg.Owned) || !maps.Equal(live.entries, cfg.desired(v)) || !choiceVerify(ctx, run, v, t) || time.Since(p.started) >= choiceTimeout {
-			if err := s.choiceRestore(cfg, v); err != nil {
-				return nil, err
+		return M{"ok": true}, withOpLock(s.state, func() error {
+			t := cfg.Trial
+			if t == nil || t.ID != gs(data, "id") || p.trial != t.ID || t.Owner != owner {
+				return E("path_changed", 409)
 			}
-			return nil, E("path_rollback", 409)
-		}
-		if t.Next.Mode == "auto" {
-			delete(cfg.Saved, t.Prefix)
-		} else {
-			cfg.Saved[t.Prefix] = t.Next
-		}
-		cfg.Trial = nil
-		if err = s.saveChoices(cfg); err != nil {
-			return nil, err
-		}
-		p.trial = ""
-		s.event("path_choice_confirm", nil)
-		return M{"ok": true}, nil
+			v.setAccess(s.lanCurrent())
+			if v.realm != cfg.Realm || live.occupied(cfg.Owned) || !maps.Equal(live.entries, cfg.desired(v)) || !choiceVerify(ctx, run, v, t) || time.Since(p.started) >= choiceTimeout {
+				if err := s.choiceRestore(cfg, v); err != nil {
+					return err
+				}
+				return E("path_rollback", 409)
+			}
+			if len(t.Clients) > 0 {
+				cfg.LAN = cfg.clients()
+			} else if t.Next.Mode == "auto" {
+				delete(cfg.Saved, t.Prefix)
+			} else {
+				cfg.Saved[t.Prefix] = t.Next
+			}
+			cfg.Trial = nil
+			if err = s.saveChoices(cfg); err != nil {
+				return err
+			}
+			p.trial = ""
+			s.event("path_choice_confirm", nil)
+			return nil
+		})
 	}
 	if cfg.Trial != nil {
 		return nil, E("path_changed", 409)
 	}
 	if action == "forget" {
 		key := gs(data, "prefix")
-		if gs(data, "revision") != revision || gs(gm(view, "inactive"), key) == "" || live.entries[key] != "" {
+		if gs(data, "revision") != revision || gs(gm(view, "inactive"), key) == "" || live.entries[key] != "" || cfg.FilterPending {
 			return nil, E("path_changed", 409)
 		}
 		delete(cfg.Saved, key)
+		delete(cfg.LAN, key)
 		return M{"ok": true}, s.saveChoices(cfg)
 	}
 	if gs(view, "blocked") != "" {
 		return nil, E(gs(view, "blocked"), 409)
 	}
-	if action == "preview" {
+	if action == "preview" || action == "preview_lan" {
 		key, mode, ip := gs(data, "prefix"), gs(data, "mode"), gs(data, "target")
 		saved := cfg.Saved[key]
 		if gs(data, "revision") != revision || v.eligible[key] == "" || saved.Device != "" && saved.Device != v.eligible[key] {
 			return nil, E("path_changed", 409)
 		}
-		if !choiceTarget(key, ip) || mode != "ts" && mode != "zt" && mode != "auto" || mode == "auto" && saved.Mode == "" || mode == saved.Mode {
+		if !choiceTarget(key, ip) || mode != "ts" && mode != "zt" && mode != "auto" {
 			return nil, E("invalid_request")
 		}
-		if saved.Mode == "" && len(cfg.Saved) >= choiceMaxRules {
+		if action == "preview_lan" {
+			return p.previewClients(ctx, run, v, cfg, data, owner)
+		}
+		if mode == "auto" && saved.Mode == "" || mode == saved.Mode {
+			return nil, E("invalid_request")
+		}
+		if saved.Mode == "" && cfg.count() >= choiceMaxRules {
 			return nil, E("path_limit", 409)
 		}
 		dev := choiceDevice(ctx, run, ip)
@@ -398,10 +471,13 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 	}
 	p.plan = nil
 	t := &plan.trial
-	if !choicePing(ctx, run, t.Target) {
+	if len(t.Clients) == 0 && !choicePing(ctx, run, t.Target) {
 		return nil, E("path_target", 409)
 	}
 	err = withOpLock(s.state, func() error {
+		if policyRevision(v.lan) != policyRevision(s.lanCurrent()) {
+			return E("path_changed", 409)
+		}
 		cfg.Trial = t
 		cfg.Realm = v.realm
 		if err := s.saveChoices(cfg); err != nil {

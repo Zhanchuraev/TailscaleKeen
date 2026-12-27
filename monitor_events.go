@@ -309,6 +309,25 @@ func (e *monitorEvents) count() int {
 	return total
 }
 
+// Only report repeated unanswered probes of explicitly watched devices.
+// A skipped sample is not another failure and must not clear an alert.
+func (e *monitorEvents) probeLoss(at time.Time, snap M, ids []string, quality [monitorMaxPeers]peerQuality) {
+	for key := range e.issues {
+		if key.kind == "probe" && !slices.Contains(ids, key.id) {
+			delete(e.issues, key)
+		}
+	}
+	for i, id := range ids {
+		q := quality[i]
+		peer, _ := monitorPeer(snap, id)
+		if peer == nil || !gb(peer, "Online") || gb(peer, "Expired") {
+			delete(e.issues, monitorSignal{"probe", id})
+		} else if q.Tried {
+			e.update(at.Unix(), "probe", id, monitorEventName(peer), q.RTT < 0, false)
+		}
+	}
+}
+
 func (e *monitorEvents) lists(now time.Time) (alerts, events []M) {
 	var active []monitorNotice
 	for key, issue := range e.issues {

@@ -304,6 +304,9 @@ func (n *networkRuntime) lanPayload(c, prior M) (string, error) {
 		}
 		if on {
 			all = append(all, "-I "+t.base+" 1 -j "+t.head)
+			if t.name == "filter" {
+				all = append(all, n.choiceForwardRules(c)...)
+			}
 			all = append(all, t.body(c, n.tun)...)
 		} else {
 			for _, ch := range chains {

@@ -25,6 +25,7 @@ type monitorPoint struct {
 	online, total, routes int
 }
 type monitorHistory struct {
+	devices       deviceLedger
 	selection     string
 	baseline      performanceTicks
 	archive       monitorArchive

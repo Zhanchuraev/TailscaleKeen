@@ -1,5 +1,25 @@
 # Изменения
 
+## 2.11.0
+
+**Русский**
+
+- **Приоритет сетей**. Для совпадающих частных IPv4-подсетей можно выбрать Tailscale или ZeroTier для отдельных клиентов LAN и групп. Предпросмотр показывает путь каждого клиента. Есть проверка конечного адреса, автоматический резерв и возврат через 45 секунд без подтверждения.
+- **Мои роутеры → Групповая настройка**. Заполните четыре параметра из настроек роутера или сохранённого в браузере шаблона. Перед применением сравните изменения и подтвердите каждый роутер отдельно.
+- **Состояние сети → Трафик устройств**. Добавлены графики, сводки за сутки, неделю и 30 дней, сведения об обрывах и предупреждения. Запись суточных итогов на накопитель включается отдельно.
+- **Клиент и панель → Пользователи и безопасность**. Роли владельца, администратора и наблюдателя, двухфакторный вход, список сеансов и журнал действий.
+- **Резервные копии**. Сравнение настроек, шифрованные архивы USB и HTTPS WebDAV, проверка после записи и импорт на другой роутер. Пароли, ключи и учётные записи в архив не входят.
+- Действующие настройки сети и входа сохраняются. Перед откатом на прежнюю версию учитывайте, что она не умеет запрашивать второй фактор.
+
+**English**
+
+- Network priority for selected LAN clients and groups, path previews, optional endpoint-tested failover and a 45-second rollback timer.
+- Load four portable client settings from a router or browser template, review each change and confirm each router separately.
+- Per-device traffic charts, daily, weekly and 30-day totals, interruptions and alerts. Daily storage is opt-in.
+- Additional panel accounts, owner, administrator and viewer roles, optional TOTP, session controls and activity log.
+- Comparison, encrypted USB and HTTPS WebDAV backups, read-back verification and import on another router. No passwords, keys or accounts are transferred.
+- Existing network and sign-in preferences are preserved. Older versions do not enforce the second factor after a downgrade.
+
 ## 2.6.0
 
 **Русский**

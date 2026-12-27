@@ -42,7 +42,7 @@ const panelMonitor=(()=>{
  const fresh=()=>snapshot?.checks?.at&&performance.now()<snapshot.expires;
  const results=()=>fresh()?snapshot.checks.data:null;
  const stamp=at=>at?new Date(at*1000).toLocaleTimeString(panelLocale):'—';
- const sections=()=>({map:t('По типу связи','By connection type'),routes:t('Маршруты','Routes'),ha:t('Резерв подсетей','Subnet failover'),checks:t('Проверки','Checks'),path:t('Диагностика пути','Path diagnostics'),relay:'Peer Relay',history:t('История','History'),events:t('События','Events'),recovery:t('Восстановление','Recovery')});
+ const sections=()=>({map:t('По типу связи','By connection type'),routes:t('Маршруты','Routes'),ha:t('Резерв подсетей','Subnet failover'),checks:t('Проверки','Checks'),path:t('Диагностика пути','Path diagnostics'),relay:'Peer Relay',history:t('История','History'),devices:t('Трафик устройств','Device traffic'),events:t('События','Events'),recovery:t('Восстановление','Recovery')});
  const tag=(str,kind='')=>`<span class="status-badge ${kind}">${E(str)}</span>`;
  const badges=()=>({ok:t('В порядке','OK'),warn:t('Проверить','Check'),unknown:t('Нет данных','Unknown'),unreachable:t('Нет пути','No path'),off:t('Выключено','Off'),na:t('Неприменимо','N/A'),
   absent:t('Нет','Absent'),present:t('Есть','Present'),unconfirmed:t('Не подтверждён','Unconfirmed')});
@@ -278,6 +278,7 @@ const panelMonitor=(()=>{
  const issueNames=()=>({
   snapshot:t('Связь с клиентом Tailscale','Tailscale client status'),
   self:t('Подключение роутера к Tailscale','Router connection to Tailscale'),
+  probe:t('Повторные потери связи при проверке','Repeated unanswered probes'),
   peer:t('Доступность устройства','Device availability'),
   route:t('Основной маршрут','Primary route'),
   ha_route:t('Путь через выбранную пару недоступен','No route via selected pair'),
@@ -305,7 +306,7 @@ const panelMonitor=(()=>{
   return unit(Math.floor(hours/24),'д','d')+' '+unit(hours%24,'ч','h');
  }
  function eventLog(){
-  const alerts=historyAlerts(),log=historyData?.events||[];
+  const alerts=historyAlerts(),log=historyData?.events||[],health=panelRecovery.alerts(data.recovery);
   function row(event){
    const ok=event.state==='recovered';
    const label=event.state==='changed'?t('Переключение','Switched'):ok?t('Восстановлено','Resolved'):event.kind==='key_soon'?t('Предупреждение','Warning'):
@@ -315,7 +316,9 @@ const panelMonitor=(()=>{
     tag(label,ok?'good':'warn')+'<small>'+(ok||event.duration>0?elapsed(event.duration):'')+'</small></div>';
   }
   return '<h2>'+t('Требуют внимания','Needs attention')+'</h2>'+
-   (alerts.length?'<div role="list">'+alerts.map(row).join('')+'</div>':'<p class="mon-note">'+t('Нет активных предупреждений.','No active alerts.')+'</p>')+
+   health.map(x=>'<p class="mon-attention">'+E(x)+'</p>').join('')+
+   (alerts.length?'<div role="list">'+alerts.map(row).join('')+'</div>':health.length?'':'<p class="mon-note">'+t('Нет активных предупреждений.','No active alerts.')+'</p>')+
+   '<button data-thermal type="button" class="link">'+t('Настроить уведомления о температуре и DNS','Configure temperature and DNS alerts')+'</button>'+
    '<h2>'+t('Журнал сетевых событий','Network event log')+'</h2>'+
    (historyData?(log.length?'<div role="list">'+log.map(row).join('')+'</div>':'<p class="mon-note">'+t('В журнале пока нет записей.','No events recorded yet.')+'</p>'):'')+
    '<p class="mon-note">'+t('Последние события с запуска панели. Время указано по часам браузера. Для устранённых сбоев показана длительность.','Recent events since the panel started. Times use the browser’s time zone. Resolved incidents include their duration.')+'</p>';
@@ -340,17 +343,17 @@ const panelMonitor=(()=>{
  }
  // Leave holes for missing intervals and breaks in each series. Position
  // samples by router timestamps even when the browser clock is different.
- function chart(root,kind,source=historyData.points){
+ function chart(root,kind,source=historyData.points,report=historyData){
   const speed=kind==='speed';
   const keys=speed?['rx','tx']:['latency','loss'];
   const legend=speed?[t('Приём','Download'),t('Передача','Upload')]:[t('Задержка','Latency'),t('Без ответа','Unanswered')];
   const format=speed?[rate,rate]:[ms,n=>metric(n)?n.toLocaleString(panelLocale,{maximumFractionDigits:1})+'%':'—'];
   if(kind==='peer'){keys.push('jitter');legend.push(t('Джиттер','Jitter'));format.push(ms)}
   const traces=['rx','tx','jitter'];
-  const end=historyData.server_time,span=periods[period],start=end-span,step=historyData.step;
+  const end=report.server_time,start=report.start??(end-periods[period]),span=end-start,step=report.step;
   // The server timestamps a bucket at its opening. The initial partial
   // bucket may begin just before the requested period.
-  const points=(source||[]).filter(p=>p.at>start-historyData.step&&p.at<=end);
+  const points=(source||[]).filter(p=>p.at>start-step&&p.at<=end);
   if(!points.some(p=>keys.some(k=>metric(p[k])))){
    root.innerHTML='<p class="mon-note">'+(speed?t('Ждём первых замеров скорости.','Waiting for the first traffic samples.'):t('Пока нет результатов фоновых проверок.','No background probes recorded yet.'))+'</p>';
    return;
@@ -359,13 +362,13 @@ const panelMonitor=(()=>{
   let max=1;
   for(const p of points)for(const k of scaledKeys)if(metric(p[k])&&p[k]>max)max=p[k];
   const x=p=>Math.max(0,(p.at-start)*600/span).toFixed(2);
-  const stampAt=at=>new Date(at*1000).toLocaleString(panelLocale,period==='week'?{day:'2-digit',month:'2-digit'}:{hour:'2-digit',minute:'2-digit'});
+  const stampAt=at=>new Date(at*1000).toLocaleString(panelLocale,span>86400?{day:'2-digit',month:'2-digit'}:{hour:'2-digit',minute:'2-digit'});
   function line(k,i){
    let prev=null,d='';
    for(const p of points){
     if(!metric(p[k])){prev=null;continue}
     const y=100-100*p[k]/(k==='loss'?100:max);
-    const adjacent=prev&&p.at-prev.at<=historyData.step*1.5;
+    const adjacent=prev&&p.at-prev.at<=step*1.5;
     d+=(adjacent?'L':'M')+x(p)+' '+y.toFixed(2)+(adjacent?'':'h0');
     prev=p;
    }
@@ -405,6 +408,85 @@ const panelMonitor=(()=>{
   show(points.length-1);
  }
 
+ let refreshDevices=null;
+ function mountDevices(root){
+  const titles={hour:t('Час','Hour'),day:t('Сутки','Day'),week:t('Неделя','Week'),month:t('30 дней','30 days')};
+  root.innerHTML=`<div class="mon-head"><h2>${sections().devices}</h2>
+   <div class="mon-period" role="group" aria-label="${t('Период','Time period')}">${Object.entries(titles).map(([v,n])=>`<button type="button" data-device-span="${v}">${n}</button>`).join('')}</div></div>
+   <div class="mon-controls mon-device-options"><label class="outlined-field"><span class="field-caption">${t('Устройство','Device')}</span>
+   <select id="mon-device" disabled></select></label><span id="mon-device-status"></span></div>
+   <div role="status" id="mon-device-note" class="mon-note"></div>
+   <div id="mon-device-report"></div>
+   <p class="mon-note">${t('Счётчики Tailscale показывают обмен этого роутера с узлом. Для LAN показаны счётчики Keenetic. Пропущенные интервалы и сбросы счётчиков исключены.','Tailscale counts traffic between this router and a peer. LAN shows Keenetic counters. Gaps and counter resets are excluded.')}</p>
+   <button type="button" class="link" data-device-store>${t('Настроить сохранение истории','Configure history storage')}</button>`;
+  const menu=$('#mon-device'),note=$('#mon-device-note'),body=$('#mon-device-report'),status=$('#mon-device-status');
+  const buttons=$$('[data-device-span]',root);
+  let device='',range='hour',seq=0,last=-Infinity;
+  const active=()=>menu.isConnected&&session.authenticated&&page==='monitor'&&tab==='devices'&&epoch&&ts().monitor_epoch===epoch;
+  function show(report){
+   const list=report.devices||[],w=report.window;
+   const source=row=>row.source==='lan'?'LAN':'Tailscale';
+   const opt=row=>`<option value="${E(row.id)}">${E([source(row),row.name,row.address].filter(Boolean).join(' · '))}</option>`;
+   replace(menu,(report.selected?'':`<option value="">${t('Выберите устройство','Select device')}</option>`)+list.map(opt).join(''));
+   menu.disabled=!list.length;
+   menu.value=device=report.selected||'';
+   const item=list.find(x=>x.id===device);
+   const stale=report.server_time-report.at>120;
+   status.innerHTML=!item||stale||(!report.online&&item.source==='tailscale')?'':goodBadge(item.online);
+   const messages=[];
+   if(!report.at)messages.push(t('Ждём первый минутный замер.','Waiting for the first minute sample.'));
+   else{
+    if(stale)messages.push(t('Замер устарел.','Sample is stale.'));
+    if(!report.lan_ok)messages.push(t('Нет свежих данных LAN.','No fresh LAN data.'));
+    if(!report.online)messages.push(t('Tailscale не подключён.','Tailscale disconnected.'));
+    if(report.limited)messages.push(t('Показаны первые 1024 устройства.','Showing the first 1,024 devices.'));
+    if(report.archive_error)messages.push(t('Ошибка архива. Проверьте накопитель.','Archive error. Check storage.'));
+    if(!item)messages.push(list.length?t('Выберите устройство из списка.','Select a listed device.'):t('Пока нет доступных устройств.','No devices available yet.'));
+   }
+   note.textContent=messages.join(' ');
+   note.classList.toggle('mon-attention',!!report.at&&!!messages.length);
+   if(!item||!w){body.replaceChildren();return}
+   const total=(key,title)=>`<div><strong>${title}</strong><span>${w.seconds?bytes(w[key]):'—'}</span></div>`;
+   const logs=(w.breaks||[]).map(b=>`<div class="mon-event" role="listitem"><time>${date(b.start)}</time><span>${b.end?date(b.end):'—'}</span>
+    ${tag(b.end?t('Восстановлено','Reconnected'):t('Нет связи','Disconnected'),b.end?'good':'warn')}<small>${elapsed((b.end||report.server_time)-b.start)}</small></div>`);
+   body.innerHTML=`<div class="mon-totals">${total('rx',t('Получено','Received'))}${total('tx',t('Отправлено','Sent'))}
+    <div><strong>${t('Время учёта','Measured time')}</strong><span>${elapsed(w.seconds)}</span></div></div>
+    <h2>${t('Средняя скорость','Average speed')} · ${elapsed(w.step)}</h2>
+    <div id="mon-device-speed"></div>
+    <p class="mon-note">${date(w.start)} — ${date(report.server_time)} · ${report.archived?t('Суточные итоги сохраняются','Daily totals saved'):t('До перезапуска панели','Until the panel restarts')}</p>
+    <h2>${t('Обрывы соединения','Disconnects')}</h2>
+    ${logs.length?'<div role="list">'+logs.join('')+'</div>':'<p class="mon-note">'+t('Нет подтверждённых обрывов за период.','No confirmed disconnects in this period.')+'</p>'}
+    <p class="mon-note">${t('Последние 16 отключений с запуска панели. Два замера подряд вне сети, включая переход в сон.','Last 16 disconnects since startup. Two offline samples in a row, including devices going to sleep.')}</p>`;
+   chart($('#mon-device-speed'),'speed',w.points,{start:w.start,step:w.step,server_time:report.server_time});
+  }
+  refreshDevices=async(force=false)=>{
+   if(!active()||document.hidden||(!force&&(performance.now()-last<30000||$('svg:focus',body))))return;
+   const request=++seq;
+   last=performance.now();
+   if(force){
+    body.replaceChildren();status.replaceChildren();
+    note.textContent=t('Загрузка…','Loading…');
+   }
+   for(const b of buttons)b.setAttribute('aria-pressed',String(b.dataset.deviceSpan===range));
+   try{
+    const reply=await api('/api/monitor/devices?'+new URLSearchParams({device,period:range,epoch}));
+    if(!active()||request!==seq)return;
+    if(reply?.epoch!==epoch||reply.period!==range||(device&&reply.selected&&device!==reply.selected))throw Error();
+    show(reply);
+   }catch{
+    if(active()&&request===seq){
+     status.replaceChildren();
+     last=performance.now()-20000;
+     note.classList.add('mon-attention');
+     note.textContent=t('Не удалось обновить данные устройства.','Could not update device traffic.');
+    }
+   }
+  };
+  menu.onchange=()=>{device=menu.value;void refreshDevices(true)};
+  for(const button of buttons)button.onclick=()=>{range=button.dataset.deviceSpan;void refreshDevices(true)};
+  $('[data-device-store]',root).onclick=()=>{switchTab('history');$('#mon-performance')?.scrollIntoView({block:'center'})};
+  void refreshDevices(true);
+ }
  function historyFrame(){
   const titles={hour:t('Час','Hour'),day:t('Сутки','Day'),week:t('Неделя','Week')};
   return '<div class="mon-head"><h2>'+t('Скорость соединения','Connection speed')+'</h2>'+
@@ -551,7 +633,7 @@ const panelMonitor=(()=>{
     (historyData.points?.length?t('. Выберите время на графике касанием, мышью или стрелками.','. Select a time on the chart by touch, mouse or arrow keys.'):''):'';
   message.classList.toggle('mon-attention',historyFailed||failed);
   message.hidden=!message.textContent;
-  if(tab==='events'){replace($('#mon-body'),eventLog());return}
+  if(tab==='events'){replace($('#mon-body'),eventLog());$('[data-thermal]',$('#mon-body')).onclick=()=>switchTab('recovery');return}
   for(const b of $$('[data-period]'))b.setAttribute('aria-pressed',String(period===b.dataset.period));
   syncWatch();
   const root=$('#mon-speed');
@@ -639,6 +721,7 @@ const panelMonitor=(()=>{
   if(!root)return;
   for(const b of $$('[data-mon]'))b.setAttribute('aria-pressed',String(tab===b.dataset.mon));
   root.dataset.section=tab;
+  if(tab==='devices'){mountDevices(root);return}
   if(tab==='ha'){panelSubnetHA.mount(root,epoch);return}
   if(tab==='path'){panelPathDiagnostics.mount(root,epoch);return}
   if(tab==='relay'){panelPeerRelay.mount(root,epoch);return}
@@ -689,7 +772,8 @@ const panelMonitor=(()=>{
   $('#mon-save').disabled=active||!snapshot;
   const w=notices();
   replace($('#mon-notice'),w.length?`<ul>${w.map(x=>`<li>${E(x)}</li>`).join('')}</ul>`:'');
-  replace($('#mon-alert-count'),String(historyAlerts().length||''));
+  replace($('#mon-alert-count'),String(historyAlerts().length+panelRecovery.alerts(data.recovery).length||''));
+  if(tab==='devices'){void refreshDevices?.();return}
   if(tab==='ha'){panelSubnetHA.tick();return}
   if(tab==='path'){panelPathDiagnostics.tick();return}
   if(tab==='relay'){panelPeerRelay.tick();return}
@@ -703,6 +787,7 @@ const panelMonitor=(()=>{
   replace($('#mon-body'),({map:networkMap,routes:routeList,history:latency,checks})[tab]());
  }
  function resetTools(){
+  refreshDevices=null;
   panelRecovery.reset();
   if(typeof panelSubnetHA!=='undefined')panelSubnetHA.reset();
   if(typeof panelPathDiagnostics!=='undefined')panelPathDiagnostics.reset();

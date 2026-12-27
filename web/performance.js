@@ -122,6 +122,7 @@ const panelPerformance=(()=>{
    <div class="perf-charts">${fields().map(f=>graph(data,f)).join('')}</div>
    <p class="mon-note">${date(historyStart(data))} — ${date(data.server_time)} · ${t('Средние за интервал. Загрузка Tailscale указана от мощности всех ядер.','Interval averages. Tailscale CPU is relative to all cores.')}</p>${observation(data)}
    ${available?`<label class="perf-save"><input type="checkbox" role="switch" id="mon-archive" ${saved?'checked':''}>${title}</label>`:''}
+   ${available&&saved&&typeof a.devices==='boolean'?`<label class="perf-save"><input type="checkbox" role="switch" id="mon-device-archive" ${a.devices?'checked':''}>${t('Сохранять суточный трафик устройств за 30 дней','Keep daily device traffic for 30 days')}</label>`:''}
    <p class="mon-note">${t('Панель собирает замеры каждую минуту, даже если браузер закрыт. История за семь дней хранится в памяти до перезапуска панели, если сохранение выключено.','The panel samples every minute, even with your browser closed. Unsaved history lasts up to seven days or until the panel restarts.')}
    ${saved?t('Последняя запись','Last saved')+' · '+date(a.saved)+' · '+t('Восстановлено','Restored')+' '+Number(a.restored||0):''}</p>
    ${a?.error?`<p role="alert" class="mon-attention">${t('Ошибка архива. Проверьте накопитель Entware.','Archive error. Check the Entware drive.')}</p>`:''}
@@ -131,19 +132,26 @@ const panelPerformance=(()=>{
   const toggle=root.querySelector('#mon-archive');
   if(focused)toggle.focus({preventScroll:true});
   const current=()=>root.isConnected&&root._report===data&&session===account&&session.authenticated&&toggle.isConnected;
-  toggle.onchange=async()=>{
-   const enabled=toggle.checked;
+  const devices=root.querySelector('#mon-device-archive');
+  const changed=async event=>{
+   const detail=event.target===devices;
+   const enabled=toggle.checked,saveDevices=!!devices?.checked;
    toggle.checked=!!saved;
-   const question=enabled?t('Записывать замеры этой сети на накопитель Entware каждые 15 минут и при штатной остановке панели? Имена и адреса устройств в архив не входят.','Save samples for this network to Entware storage every 15 minutes and on clean shutdown? The archive excludes device names and addresses.'):
+   if(devices)devices.checked=!!a.devices;
+   const question=detail?(saveDevices?t('Сохранять суточные итоги за 30 дней на накопителе Entware? Имена и адреса заменяются идентификаторами.','Save 30 days of daily totals on Entware storage? Identifiers replace names and addresses.'):t('Удалить суточные итоги устройств с накопителя? Общая история сети останется.','Delete daily device totals from storage? General network history is preserved.')):
+    enabled?t('Записывать замеры этой сети на накопитель Entware каждые 15 минут и при штатной остановке панели? Имена и адреса устройств в архив не входят.','Save samples for this network to Entware storage every 15 minutes and on clean shutdown? The archive excludes device names and addresses.'):
     t('Удалить сохранённые замеры этой сети с накопителя? Текущие графики останутся в памяти.','Delete saved samples for this network from storage? Current graphs remain in memory.');
    if(!current()||!window.confirm(question))return;
    toggle.disabled=true;
+   if(devices)devices.disabled=true;
    try{
-    const reply=await api('/api/monitor/archive',{enabled,confirm:true,revision:a.revision,epoch:data.epoch});
+    const reply=await api('/api/monitor/archive',{enabled,confirm:true,revision:a.revision,epoch:data.epoch,...(detail?{devices:saveDevices}:{})});
     if(current()&&reply?.enabled===enabled)toggle.checked=enabled;
    }catch(e){if(current())toast(e.message,true)}
-   finally{if(current()){toggle.disabled=false;reload()}}
+   finally{if(current()){toggle.disabled=false;if(devices)devices.disabled=false;reload()}}
   };
+  toggle.onchange=changed;
+  if(devices)devices.onchange=changed;
  }
  function fleet(root,routers,actions=()=>''){
   const f=fields(),health=t('В сети','Online'),rtt=t('Задержка','Latency'),lossText=t('Без ответа','Unanswered');

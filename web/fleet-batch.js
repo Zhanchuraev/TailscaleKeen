@@ -18,6 +18,17 @@ const fleetBatch=(()=>{
  const trialOK=p=>p?.owner===true&&id32(p.id)&&p.action==='settings'&&p.failed===false&&
   Number.isInteger(p.seconds)&&p.seconds>0&&p.seconds<=120;
  const label=node=>[node.name||node.id,node.ip].join(' · ');
+ // Only a named set of portable flags may persist. Never store peer responses.
+ function portable(raw){
+  return Object.fromEntries(fields.filter(k=>typeof raw?.[k]==='boolean').map(k=>[k,raw[k]]));
+ }
+ function templates(key){
+  try{
+   const list=JSON.parse(localStorage.getItem(key));
+   return Array.isArray(list)?list.slice(0,40).filter(row=>typeof row?.name==='string'&&row.name.trim()&&row.name.length<=48&&
+    Object.keys(portable(row.flags)).length).map(row=>({name:row.name,flags:portable(row.flags)})):[];
+  }catch{return []}
+ }
  const button=(key,title,primary=false)=>'<button type="button" data-batch="'+key+'"'+(primary?' class="primary"':'')+'>'+E(title)+'</button>';
 
  // A later peer can have changed since the group review. Bind the new
@@ -36,6 +47,8 @@ const fleetBatch=(()=>{
   const nodes=state.peers.filter(node=>state.ready&&node.id!==state.self.id&&eligible(node));
   let phase='edit',clock,current,rows=[],work=[];
   const selected=new Set(),values={};
+  const key='tsk-templates-v1:'+JSON.stringify([session.user,realm,state.self.id]);
+  const sources=[state.self,...nodes];
   const get=key=>root.querySelector('[data-batch="'+key+'"]');
   const active=()=>!abort.signal.aborted&&root.isConnected&&alive()&&state.realm===realm;
   const changed=()=>active()&&phase!=='end'&&(selected.size>0||Object.keys(values).length>0);
@@ -60,24 +73,83 @@ const fleetBatch=(()=>{
   }
   function edit(){
    phase='edit';
+   const saved=templates(key);
    root.innerHTML='<section class="fleet-control"><h3>'+t('Выберите роутеры','Select routers')+'</h3>'+
     '<p class="muted">'+t('В списке только те роутеры, которые сейчас в сети и разрешают этой панели управлять настройками. Настройки этого роутера сохранятся.','Only online remote routers with administrator access are listed. This router keeps its own settings.')+'</p>'+
     (nodes.length?nodes.map((node,i)=>'<label class="check-row"><input type="checkbox" data-batch-node="'+i+'"'+(selected.has(node)?' checked':'')+'><span>'+E(label(node))+'</span></label>').join('')+
-    '<div class="keyline"></div><h3>'+t('Подсети и DNS','Subnets and DNS')+'</h3>'+
+    '<div class="keyline"></div><h3>'+t('Источник настроек','Settings source')+'</h3>'+
+    '<div class="form-actions"><label>'+t('Роутер или шаблон','Router or template')+'<select data-template-source>'+
+     sources.map((r,i)=>'<option value="'+i+'">'+E(label(r))+'</option>').join('')+
+     saved.map((r,i)=>'<option value="t'+i+'">★ '+E(r.name)+'</option>').join('')+'</select></label>'+
+     button('copy',t('Заполнить','Load settings'))+button('remove',t('Удалить шаблон','Delete template'))+'</div>'+
+    '<p role="status" data-template-note class="muted"></p><h3>'+t('Подсети и DNS','Subnets and DNS')+'</h3>'+
     fields.map(k=>'<label>'+E(labels[k])+'<select name="'+k+'">'+
      [['',unchanged],['on',flag(true)],['off',flag(false)]].map(([value,title])=>
        '<option value="'+value+'"'+(value&&values[k]===(value==='on')?' selected':'')+'>'+E(title)+'</option>').join('')+'</select></label>').join('')+
     '<p class="muted">'+t('Изменятся только выбранные параметры. Опубликованные маршруты и Exit Node сохранятся.','Only selected settings will change. Published routes and Exit Node will stay as configured.')+'</p>'+
+    '<details><summary>'+t('Сохранить как шаблон','Save as template')+'</summary><div class="form-actions"><label>'+
+     t('Название шаблона','Template name')+'<input data-template-name maxlength="48"></label>'+button('save',t('Сохранить в браузере','Save in browser'))+'</div></details>'+
     '<div class="form-actions">'+button('review',t('Проверить изменения','Review changes'),true)+'</div>':
     '<p class="note">'+t('Нет доступных роутеров. На нужном роутере откройте «Доступ к роутеру» и проверьте роль этой панели.','No eligible routers. Open Router access on the destination and check the role granted to this panel.')+'</p>')+'</section>';
    if(!nodes.length)return;
    decorateFields(root);
-   function update(){get('review').disabled=!selected.size||!Object.keys(values).length}
+   const source=root.querySelector('[data-template-source]');
+   const note=root.querySelector('[data-template-note]');
+   const template=()=>source.value.startsWith('t')?saved[Number(source.value.slice(1))]:null;
+   function update(){
+    get('review').disabled=!selected.size||!Object.keys(values).length;
+    get('remove').hidden=!template();
+    get('save').disabled=!Object.keys(values).length;
+   }
+   source.onchange=update;
+   function store(rows){
+    try{localStorage.setItem(key,JSON.stringify(rows));edit();return true}
+    catch{note.textContent=t('Браузер не сохранил шаблон.','Browser storage is unavailable.');return false}
+   }
+   bind('save',()=>{
+    const name=root.querySelector('[data-template-name]').value.trim();
+    if(!name||saved.some(r=>r.name===name)||saved.length>=40){
+     note.textContent=t('Введите уникальное имя. Можно хранить до 40 шаблонов.','Enter a unique name. You can keep up to 40 templates.');return;
+    }
+    if(store([...saved,{name,flags:portable(values)}])){
+     const select=root.querySelector('[data-template-source]');
+     select.value='t'+saved.length;select.onchange();
+     root.querySelector('[data-template-note]').textContent=t('Шаблон сохранён.','Template saved.');
+    }
+   });
+   bind('remove',()=>{
+    const item=template();
+    if(item&&confirm(t('Удалить шаблон','Delete template')+' «'+item.name+'»?'))store(saved.filter(r=>r!==item));
+   });
+   bind('copy',async()=>{
+    if(phase!=='edit')return;
+    const item=template(),value=source.value,origin=item?.name||label(sources[Number(value)]);
+    phase='copy';
+    const controls=[...root.querySelectorAll('input,button,select')];
+    controls.forEach(c=>c.disabled=true);
+    note.textContent=t('Читаю настройки…','Reading settings…');
+    try{
+     let flags=item?.flags;
+     if(!item){
+      const node=sources[Number(value)];
+      const view=await api('/api/fleet-control',{realm,source:node.id},AbortSignal.any([abort.signal,AbortSignal.timeout(45000)]));
+      if(view?.source!==node.id||view.pending!==null||!/^[a-f0-9]{64}$/.test(view.revision))throw Error(incomplete);
+      flags=portable(view.network?.settings);
+      if(Object.keys(flags).length!==fields.length)throw Error(incomplete);
+     }
+     if(!active()||!source.isConnected)return;
+     fields.forEach(k=>delete values[k]);Object.assign(values,flags);
+     edit();
+     const select=root.querySelector('[data-template-source]');
+     select.value=value;select.onchange();
+     root.querySelector('[data-template-note]').textContent=origin+' · '+t('Загружено в форму. Выберите параметры и проверьте изменения.','Loaded into form. Select settings and review changes.');
+    }catch(e){if(active()&&source.isConnected){phase='edit';controls.forEach(c=>c.disabled=false);update();note.textContent=e.message}}
+   });
    for(const input of root.querySelectorAll('[data-batch-node]')){
     const node=nodes[Number(input.dataset.batchNode)];
     input.onchange=()=>{if(input.checked)selected.add(node);else selected.delete(node);update()};
    }
-   for(const select of root.querySelectorAll('select')){
+   for(const select of root.querySelectorAll('select[name]')){
     select.onchange=()=>{
      if(select.value==='')delete values[select.name];
      else values[select.name]=select.value==='on';

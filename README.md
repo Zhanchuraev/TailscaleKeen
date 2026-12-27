@@ -6,7 +6,14 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
-## TailscaleKeen 2.6.0
+## TailscaleKeen 2.11.0
+
+- [Network priority](docs/path-choice.md) for this router, authorized LAN clients and group selections. Preview and test overlapping private IPv4 paths with optional Tailscale and ZeroTier failover.
+- [Group settings and external backups](docs/portable.md). Copy preferences from another router or template, compare changes and store encrypted archives on USB or an HTTPS WebDAV server.
+- [Device traffic](docs/monitor-devices.md) over one hour, one day, a week or 30 days. Daily records on disk are opt-in.
+- [Users and security](docs/access.md). Additional panel accounts, roles, optional two-factor authentication, session controls and owner activity log.
+
+## Customize the system monitor
 
 Open **Status → System monitor** and select **Customize**. Choose the tiles you want, use the arrows to change the order, then select **Save**. Choose **Restore defaults → Save** to bring all five tiles back. Network health and warnings stay visible.
 
@@ -25,7 +32,7 @@ Upgrading the panel preserves the Tailscale client, existing routes and access p
 | Section | Workflow |
 | --- | --- |
 | Status → Network map | Filter devices by name, address or connection type. Select a peer to measure latency or open its device card. |
-| [Network priority](docs/path-choice.md) | Compare Tailscale and ZeroTier. For an eligible identical private prefix, preview a router-originated path, test it and confirm within 45 seconds. |
+| [Network priority](docs/path-choice.md) | Compare Tailscale and ZeroTier. For an eligible identical private prefix, preview a path for the router or authorized LAN clients, test it and confirm within 45 seconds. |
 | Network administration → Headscale → Network checks → Unadvertised | Select a device and choose obsolete approvals. “Select matches” includes filtered matches across pages. Check the full selection before confirming. |
 | [Access policy → Device isolation](docs/rooms.md) | Assign devices to groups, add directional grants and review the policy replacement. Keep independent access to the server. |
 | [Automation](docs/automation.md) | Schedule route publications and backups, monitor peer availability or switch between two local publication lists. |

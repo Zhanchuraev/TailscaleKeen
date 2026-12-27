@@ -378,6 +378,11 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 	}
 	p.peerSamples = monitorPeerBatch(ctx, snap, ids)
 	p.primaryQuality()
+	var lan []routerClient
+	var lanOK bool
+	if s.state == liveState {
+		lan, lanOK = monitorHotspot(ctx)
+	}
 	m.historyMu.Lock()
 	defer m.historyMu.Unlock()
 	if h.realm != realm || ctx.Err() != nil {
@@ -391,7 +396,9 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 	h.baseline = ticks
 	p.resources = &resources
 	h.add(at, p, monitorCounts(iface, metrics))
+	h.devices.sample(at.Unix(), realm, snap, lan, lanOK)
 	s.persistMonitor(h, false)
 	h.events.observe(at, snap, routing)
+	h.events.probeLoss(at, snap, h.monitoredIDs(), p.peerSamples)
 	h.events.checks(at, M{"mtu_state": mtu})
 }
