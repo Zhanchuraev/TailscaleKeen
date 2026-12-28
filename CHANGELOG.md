@@ -1,6 +1,10 @@
 # Изменения
 
-## 9.0.0
+## 9.0.1
+
+Выпуск объединяет изменения 9.0. Тег 9.0.0 не прошёл тест IPv6 из-за неподходящего имени виртуального интерфейса. Теперь проверяются отказ на чужом интерфейсе, работа с OpkgTun и отсутствие выхода IPv6 через провайдера.
+
+This release includes the full 9.0 update. The 9.0.0 tag stopped at an IPv6 test using the wrong tunnel name. The test now covers both interface rejection and the supported OpkgTun path, including a missing upstream.
 
 **Русский**
 
@@ -11,7 +15,7 @@
 - **Управление**. До 16 профилей серверов, редактор правил облачного Tailscale, аудит, сетевые потоки, вебхуки и локальная выдача сертификатов при поддержке сервером.
 - **Меню**. Основные разделы или экспертный режим, быстрые переходы на телефоне.
 
-[Инструкция и ограничения](https://github.com/Zhanchuraev/TailscaleKeen/blob/v9.0.0/docs/center-9.ru.md)
+[Инструкция и ограничения](https://github.com/Zhanchuraev/TailscaleKeen/blob/v9.0.1/docs/center-9.ru.md)
 
 **English**
 
@@ -22,7 +26,7 @@
 - Switch between up to 16 controllers. Manage supported cloud policy, audit and flow logs, webhooks and local certificates.
 - Choose Essentials or Expert navigation and use mobile shortcuts.
 
-[Setup and limits](https://github.com/Zhanchuraev/TailscaleKeen/blob/v9.0.0/docs/center-9.md)
+[Setup and limits](https://github.com/Zhanchuraev/TailscaleKeen/blob/v9.0.1/docs/center-9.md)
 
 ## 8.8.1
 

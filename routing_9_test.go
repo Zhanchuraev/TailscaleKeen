@@ -97,6 +97,7 @@ func TestNineIPv6Guards(t *testing.T) {
 	}
 	snap := M{"peers": []M{}}
 	check := func(want string) {
+		t.Helper()
 		err := n.checkPublicDestinations(snap, []netip.Prefix{netip.MustParsePrefix("2001:4860:4805::/48")})
 		got := ""
 		if err != nil {
@@ -106,10 +107,15 @@ func TestNineIPv6Guards(t *testing.T) {
 			t.Fatalf("got %s, expected %s", got, want)
 		}
 	}
+	check(publicRouteUnknown) // The panel requires a Keenetic OpkgTun interface.
+	n.tun = "opkgtun0"
 	check("")
 	route += "2001:4860:4805::/64 dev eth0\n"
 	check(publicRouteConflict)
 	route = "default dev tailscale0 table 52\n"
+	check(ipv6Unavailable)
+	route = "default dev opkgtun0\n"
+	addr = "2: opkgtun0 inet6 2606:4700:1::1/64 scope global"
 	check(ipv6Unavailable)
 	route = "default dev eth0\n"
 	addr = "2: eth0 inet6 2001:4860:4805::1/64 scope global"

@@ -6,7 +6,7 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
-## TailscaleKeen 9.0.0
+## TailscaleKeen 9.0.1
 
 - [My routers → Control center](docs/center-9.md). Compare settings, review alerts and publications, and update selected Entware utilities. Use Essentials or Expert in the gear menu.
 - [Files](docs/public-links.md). Resume metered downloads, customize the page, manage transfers and request multiple files. [Independent VPS snapshots](docs/center-9.md#independent-vps-file-copies) require a separate service. [USB exchange](docs/usb-transfer.md) supports a preferred router.

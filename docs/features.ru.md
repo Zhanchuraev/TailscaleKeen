@@ -1,6 +1,6 @@
 # Реестр функций TailscaleKeen и ZHeadscale
 
-Срез на 28 декабря 2026 года · [Панель 9.0.0](https://github.com/Zhanchuraev/TailscaleKeen/blob/a9b704693dcac4cbf7841fa3398a8b74ebece919/README.ru.md) · [Приложение 0.29.0, сборка 43](https://github.com/Zhanchuraev/ZHeadscale/blob/e8c34aaedfaf860d3c18f86b4838762b0e2c8a94/README.md) · [Инструкция](../README.ru.md)
+Срез на 28 декабря 2026 года · [Панель 9.0.1](https://github.com/Zhanchuraev/TailscaleKeen/blob/a9b704693dcac4cbf7841fa3398a8b74ebece919/README.ru.md) · [Приложение 0.29.0, сборка 43](https://github.com/Zhanchuraev/ZHeadscale/blob/e8c34aaedfaf860d3c18f86b4838762b0e2c8a94/README.md) · [Инструкция](../README.ru.md)
 
 [Разделы](#contents) · [Что уже сделано](#reuse) · [Итоги выпуска](#changes) · [Сравнение с Tailscale](#official) · [Как обновлять реестр](#maintain)
 
@@ -8,7 +8,7 @@
 
 | Проект | Пунктов | Есть | Частично | Нет |
 | --- | --- | --- | --- | --- |
-| TailscaleKeen 9.0.0 | 192 | 174 | 12 | 6 |
+| TailscaleKeen 9.0.1 | 192 | 174 | 12 | 6 |
 | ZHeadscale 0.29.0 · 43 | 38 | 34 | 4 | 0 |
 | Всего | 230 | 208 | 16 | 6 |
 
@@ -66,7 +66,7 @@
 
 ## Итоги выпуска
 
-Изменения до TailscaleKeen 9.0.0 включительно и ZHeadscale 0.29.0, сборка 43. В таблице отмечены границы каждого сценария.
+Изменения до TailscaleKeen 9.0.1 включительно и ZHeadscale 0.29.0, сборка 43. В таблице отмечены границы каждого сценария.
 
 | Изменение | Реестр | Статус | Результат и ограничения |
 | --- | --- | --- | --- |
