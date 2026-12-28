@@ -77,7 +77,8 @@ func (s *Service) servePublicChild(v usbVolume, root *os.File, g *linkGrant, w h
 		return true
 	}
 	items, more, err := v.items(f, p, page*usbPageSize)
-	if err != nil || g.ctx.Err() != nil || l.expired() || l.spent(g.count.Load()) {
+	view, count := g.pageQuota(r)
+	if err != nil || g.ctx.Err() != nil || l.expired() || view.spent(count) {
 		return false
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -89,7 +90,7 @@ func (s *Service) servePublicChild(v usbVolume, root *os.File, g *linkGrant, w h
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(20 * time.Second))
 	title := html.EscapeString(path.Base(p))
 	fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>%s</title><style>:root{color-scheme:light dark}body{max-width:48rem;margin:3rem auto;padding:0 1.25rem;font:16px/1.5 system-ui;overflow-wrap:anywhere}a{display:flex;align-items:center;gap:1em;justify-content:space-between;color:#008bd2;padding:.85rem 0;text-decoration:none;border-bottom:1px solid #8885}a:hover{text-decoration:underline}small{opacity:.82;white-space:nowrap}h1{font-size:1.55rem}</style><h1>%s</h1>`, title, title)
-	linkPageLimits(w, l, g.count.Load())
+	linkPageLimits(w, view, count)
 	row := func(label, detail, p string, n int) {
 		fmt.Fprintf(w, `<a href="%s"><span>%s</span><small>%s</small></a>`, linkChildPath(l, p, n), html.EscapeString(label), detail)
 	}

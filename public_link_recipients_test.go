@@ -62,7 +62,15 @@ func TestPublicDownloadRecipientAllowanceIsolation(t *testing.T) {
 		}
 	}
 	request("file", secret, 401)
+	viewer := httptest.NewRequest("GET", "/d/"+l.Token+"/page", nil)
+	viewer.SetBasicAuth("Аня", secret)
+	if view, used := g.pageQuota(viewer); view.Limit != 1 || used != 0 {
+		t.Fatal("incorrect personal allowance")
+	}
 	request("Аня", secret, 200)
+	if view, used := g.pageQuota(viewer); !view.spent(used) {
+		t.Fatal("page not exhausted")
+	}
 	request("Аня", secret, 404)
 	events := a.journal.rows(l.ID)
 	if len(events) != 1 || events[0].Peer != "127.0.0.1" || events[0].Login != "Аня" || !events[0].Complete || events[0].Bytes != 5 {

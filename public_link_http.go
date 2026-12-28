@@ -125,6 +125,10 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 			http.Error(w, "Password required", 401)
 			return
 		}
+		if view, count := grant.pageQuota(r); view.spent(count) {
+			reject()
+			return
+		}
 	}
 	if r.Context().Err() != nil || grant.ctx.Err() != nil || l.expired() {
 		reject()
@@ -166,12 +170,12 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		return
 	}
 	if sub {
-		count := grant.count.Load()
-		if grant.ctx.Err() != nil || l.spent(count) {
+		view, count := grant.pageQuota(r)
+		if grant.ctx.Err() != nil || view.spent(count) {
 			reject()
 			return
 		}
-		l.filePage(w, r, count)
+		view.filePage(w, r, count)
 		return
 	}
 	s.servePublicFile(grant, w, r, f, l)
@@ -346,6 +350,9 @@ func (s *Service) reserveAccountLocked(g *linkGrant, login string) bool {
 			return false
 		}
 		g.count.Add(1)
+		if q != nil && q.Limit > 0 {
+			g.charged[l.accountSlot(login)].Store(q.Used)
+		}
 		return true
 	}
 	return false

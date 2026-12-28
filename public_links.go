@@ -306,7 +306,7 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 		if e != nil {
 			return c, nil, e
 		}
-		exp, ok := nativeInteger(data["expires"], 0, 253402300799)
+		exp, ok := linkExpiry(data["expires"])
 		pwd := gs(data, "password")
 		if !ok || exp != 0 && int64(exp) <= time.Now().Unix() || pwd == "" && username != "" {
 			return c, nil, E("link_invalid")

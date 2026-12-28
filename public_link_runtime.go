@@ -30,6 +30,7 @@ type publicLinkRuntime struct {
 	connections  chan struct{}
 }
 type linkGrant struct {
+	charged [extraRecipients + 1]atomic.Int64
 	pace    linkPacer
 	upload  uploadThrottle
 	link    publicLink
@@ -284,6 +285,7 @@ func (s *Service) syncPublicLinks(c linkConfig, snap M, lan []string, prepared *
 		}
 		next := map[string]*linkGrant{}
 		for _, l := range set {
+			original := l
 			l = l.withoutStats()
 			prev := h.grant(l.Token)
 			if prev != nil && prev.link == l {
@@ -292,6 +294,10 @@ func (s *Service) syncPublicLinks(c linkConfig, snap M, lan []string, prepared *
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			next[l.Token] = &linkGrant{link: l, count: counts[l.ID], traffic: traffic[l.ID], ctx: ctx, cancel: cancel}
+			next[l.Token].charged[0].Store(original.Primary.Used)
+			for i, u := range original.Guests {
+				next[l.Token].charged[i+1].Store(u.Allowance.Used)
+			}
 		}
 		if prior := h.grants.Swap(&next); prior != nil {
 			for k, v := range *prior {

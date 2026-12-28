@@ -84,6 +84,32 @@ func (l *publicLink) recipientRows() []M {
 	return rows
 }
 
+// Keep the durable reservation under shares.mu as the final check. The
+// snapshot here also covers HEAD, landing pages and directory listings.
+func (l *publicLink) accountSlot(name string) int {
+	for i, u := range l.Guests {
+		if name != "" && name == u.Name {
+			return i + 1
+		}
+	}
+	return 0
+}
+func (g *linkGrant) pageQuota(r *http.Request) (publicLink, int64) {
+	l := g.link
+	count := g.count.Load()
+	if l.Password != "" {
+		name, _, _ := r.BasicAuth()
+		if _, q := l.lookupLogin(name); q != nil && q.Limit > 0 {
+			used := g.charged[l.accountSlot(name)].Load()
+			if l.Limit == 0 || q.Limit-used < l.Limit-count {
+				l.Limit = q.Limit
+				return l, used
+			}
+		}
+	}
+	return l, count
+}
+
 // A zero limit disables future charging. Retain previous reservations so
 // resetting access or changing a password never silently resets a quota.
 func (l *publicLink) editRecipient(p M) bool {
@@ -130,10 +156,22 @@ func (l *publicLink) editRecipient(p M) bool {
 	return false
 }
 
+func linkExpiry(value any) (int64, bool) {
+	switch v := value.(type) {
+	case float64:
+		if v >= 0 && v <= 253402300799 && v == float64(int64(v)) {
+			return int64(v), true
+		}
+	case int:
+		return int64(v), v >= 0 && int64(v) <= 253402300799
+	}
+	return 0, false
+}
+
 func (l *publicLink) setDelivery(p M) bool {
 	paused, ok := p["paused"].(bool)
 	speed, valid := nativeInteger(p["speedKiB"], 0, 1048576)
-	end, hasEnd := nativeInteger(p["expires"], 0, 253402300799)
+	end, hasEnd := linkExpiry(p["expires"])
 	n := len(p)
 	if flag, present := p["proxyAddress"]; present {
 		trust, isBool := flag.(bool)

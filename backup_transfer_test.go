@@ -21,7 +21,7 @@ func TestStoreCompareDifferentPasswords(t *testing.T) {
 	passA, passB := "testing first archive", "testing second archive"
 	store := storeTestPair{}
 	var err error
-	store[first], err = storeSeal(passA, first, M{"schema": 1, "remote": true, "settings": M{"hostname": "after", "routes": []string{"10.12.0.0/24"}}})
+	store[first], err = storeSeal(passA, first, storeItem(M{"hostname": "after", "routes": []string{"10.12.0.0/24"}}, 1, true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +41,36 @@ func TestStoreCompareDifferentPasswords(t *testing.T) {
 	q["op"], q["confirmed"] = "import", true
 	if _, err = s.storeOperation(t.Context(), store, q); err == nil || err.Error() != storeMergeRequired {
 		t.Fatal("unsafe blind import", err)
+	}
+}
+
+func TestStorePartialRoutesRequireNewReader(t *testing.T) {
+	if storeItem(M{"routes": []string{}}, 1, false)["schema"] != 1 || storeItem(M{"accept_dns": true}, 1, true)["schema"] != 1 {
+		t.Fatal("ordinary or legacy snapshots lost compatibility")
+	}
+	const pass = "archive test secret"
+	partial := storeItem(M{"routes": []string{}}, 1, true)
+	if partial["schema"] != 2 {
+		t.Fatal("empty partial list must never reach old restore")
+	}
+	buf, err := storeSeal(pass, storeTestFile, partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := storeOpen(pass, storeTestFile, buf)
+	if err != nil || item["schema"] != float64(2) || !gb(item, "remote") {
+		t.Fatal("schema 2 round trip", err)
+	}
+	for _, bad := range []M{
+		{"schema": float64(2), "settings": M{"routes": []any{}}},
+		{"schema": float64(2), "remote": false, "settings": M{"routes": []any{}}},
+		{"schema": float64(2), "remote": true, "settings": M{"accept_dns": true}},
+		{"schema": float64(2), "remote": true, "settings": M{"routes": []any{"8.8.8.8/32"}}},
+		{"schema": float64(1), "remote": true, "settings": M{"routes": []any{}}},
+	} {
+		if storeSchemaValid(bad) {
+			t.Fatal("accepted inconsistent route metadata", bad)
+		}
 	}
 }
 

@@ -66,6 +66,40 @@ func storeSeal(password, name string, item M) ([]byte, error) {
 	return a.Seal(header, nil, raw, []byte(name)), nil
 }
 
+// A peer exports private routes only. Even an empty list is partial.
+// Older panels replace all routes on import and only accept schema 1.
+// Keep the envelope unchanged, but make those readers reject partial lists.
+func storeItem(settings M, created int64, remote bool) M {
+	item := M{"schema": 1, "created_at": created, "settings": settings}
+	if remote {
+		item["remote"] = true
+		if _, ok := settings["routes"]; ok {
+			item["schema"] = 2
+		}
+	}
+	return item
+}
+
+func storeSchemaValid(item M) bool {
+	if v, present := item["remote"]; present && v != true {
+		return false
+	}
+	routes, present := gm(item, "settings")["routes"]
+	if !gb(item, "remote") || !present {
+		return item["schema"] == float64(1)
+	}
+	list, ok := netStrings(routes)
+	if item["schema"] != float64(2) || !ok || len(list) > fleetNetLimit {
+		return false
+	}
+	for _, route := range list {
+		if !fleetNetPrivate(route) {
+			return false
+		}
+	}
+	return true
+}
+
 func storeOpen(password, name string, buf []byte) (M, error) {
 	bad := E(storeUnreadable, 422)
 	if !storeName.MatchString(name) || len(buf) < 48 || len(buf) > storeMax || string(buf[:4]) != "TSK1" {
@@ -81,7 +115,7 @@ func storeOpen(password, name string, buf []byte) (M, error) {
 	}
 	defer clear(raw)
 	var item M
-	if json.Unmarshal(raw, &item) != nil || item["schema"] != float64(1) || !backupSettingsValid(gm(item, "settings")) {
+	if json.Unmarshal(raw, &item) != nil || !storeSchemaValid(item) || !backupSettingsValid(gm(item, "settings")) {
 		return nil, bad
 	}
 	for k := range gm(item, "settings") {
@@ -235,10 +269,7 @@ func (s *Service) storeOperation(ctx context.Context, storage backupStorage, p M
 		now := time.Now().UTC()
 		id := policyRevision(M{"source": source})[:12]
 		name := fmt.Sprintf("tsk-%s-%s-%s.tskb", now.Format("20060102T150405Z"), id, randHex(12))
-		item := M{"schema": 1, "created_at": now.Unix(), "settings": settings}
-		if gs(p, "source") != "" {
-			item["remote"] = true
-		}
+		item := storeItem(settings, now.Unix(), gs(p, "source") != "")
 		if !backupSettingsValid(settings) {
 			return nil, E(storeInvalid)
 		}
