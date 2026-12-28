@@ -1222,3 +1222,18 @@ test('Advanced upload confirms arrivals once and refuses a changed prefix on the
  await page.click('#stop');await page.waitForSelector('#stop',{state:'hidden'});
  assert.deepEqual(actions,['status','cancel']);assert.ok(await page.isEnabled('#files'));
 });
+
+test('Guest editor owns the only confirmation synchronously before the queued close event',async t=>{
+ const {page,writes}=await panel(t,'en',[{...sample,folder:true,protected:true,recipients:[{name:'file',limit:0,used:0},{name:'guest',limit:3,used:1}]}]);
+ await page.click(cmd('people'));
+ const result=await page.locator(cmd('user-1')).evaluate(button=>{
+  button.click();
+  const root=document.querySelector('#public-links');
+  const scope=root.querySelector('dialog[open] [name=subfolder]');
+  scope.value='../notes';
+  scope.dispatchEvent(new Event('input',{bubbles:true}));
+  return [root.querySelectorAll('#pl-review-title').length,root.querySelectorAll('[data-pl=apply]').length,root.querySelector('[data-pl=apply]').disabled];
+ });
+ assert.deepEqual(result,[1,1,true]);
+ assert.equal(writes.length,0);
+});

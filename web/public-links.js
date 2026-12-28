@@ -165,6 +165,9 @@ const publicLinks=(()=>{
    <div class="pl-url" hidden></div></div>`;
  }
  function confirm(root,title,details,apply,prepare){
+  // close() queues its event. A replacement must own the review title and
+  // controls immediately, even before the previous close handler runs.
+  root.querySelectorAll('dialog[aria-labelledby="pl-review-title"]:not([open])').forEach(old=>old.remove());
   const box=document.createElement('dialog');
   box.setAttribute('aria-labelledby','pl-review-title');
   box.innerHTML=`<div class="dialog-head"><h2 id="pl-review-title">${title}</h2></div>
