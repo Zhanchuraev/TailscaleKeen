@@ -265,3 +265,128 @@ func TestUSBPlanVPSRoundTripAndAuthenticatedRestore(t *testing.T) {
 		t.Fatal("damaged archive published")
 	}
 }
+
+func TestUSBExchangePriorityPairAndInterval(t *testing.T) {
+	_, v, _, _ := usbManagerFixture(t)
+	spec := usbPlanSpec{Kind: "exchange", Label: "Team", Volume: v.ID, Path: "local", Conflict: "local", Minutes: 15, Source: usbSnapshotSource{Peer: "node2", Realm: strings.Repeat("a", 64), Volume: v.ID, Path: "remote", Directory: true}}
+	reverse := spec
+	reverse.Path, reverse.Source.Path = spec.Source.Path, spec.Path
+	if !spec.valid() || spec.interval() != 15*time.Minute || spec.pair(false) == reverse.pair(true) {
+		t.Fatal("mismatched priority or schedule")
+	}
+	reverse.Conflict = "peer"
+	reverse.Minutes = 0
+	if !reverse.valid() || reverse.pair(false) != spec.pair(true) || spec.pair(false) != reverse.pair(true) {
+		t.Fatal("paired priorities")
+	}
+	backup := usbPlan{usbPlanSpec: usbPlanSpec{Kind: "backup", Volume: v.ID, Path: ""}, Versions: []usbVersion{{Name: "remote"}}}
+	if !reverse.priorityOverlap(backup) || spec.priorityOverlap(backup) {
+		t.Fatal("overlapping backup version")
+	}
+	backup.Kind = "exchange"
+	backup.Path = "remote/nested"
+	if !reverse.priorityOverlap(backup) {
+		t.Fatal("overlapping exchange")
+	}
+	backup.Path = "remote2"
+	if reverse.priorityOverlap(backup) {
+		t.Fatal("unrelated directory blocked")
+	}
+	store := usbPlanStore{Plans: []usbPlan{{usbPlanSpec: spec, ID: "plan", Next: 100}}}
+	if store.due(100) != "plan" || store.due(99) != "" {
+		t.Fatal("minute schedule")
+	}
+	store.Plans[0].Paused = true
+	if store.due(100) != "" {
+		t.Fatal("paused plan ran")
+	}
+	spec.Hours = 1
+	if spec.valid() {
+		t.Fatal("ambiguous schedule")
+	}
+	spec.Hours = 0
+	spec.Minutes = 1
+	if spec.valid() {
+		t.Fatal("unapproved frequency")
+	}
+	spec.Kind, spec.Conflict, spec.Minutes = "sync", "", 15
+	if spec.valid() {
+		t.Fatal("minute schedule leaked into other plan types")
+	}
+}
+
+func TestUSBExchangePriorityPreservesPreviousFile(t *testing.T) {
+	a, v, _, _ := usbManagerFixture(t)
+	ctx := t.Context()
+	const name = "nested/stock.csv"
+	usbTestWrite(t, v.root, "local/"+name, "old")
+	usbTestWrite(t, v.root, "remote/"+name, "new")
+	reader := func(dir string) usbSnapshotReader {
+		return usbSnapshotReader{disk: v, usbSnapshotSource: usbSnapshotSource{Volume: v.ID, Path: dir, Directory: true}}
+	}
+	local, remote := reader("local"), reader("remote")
+	merge := func(policy string) []usbExchangeItem {
+		t.Helper()
+		src, e := remote.index(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		dst, e := local.index(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		tasks, _, e := usbMergeEntries(ctx, policy, remote, local, src, dst)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return tasks
+	}
+	if len(merge("local")) != 0 {
+		t.Fatal("priority reversed")
+	}
+	tasks := merge("peer")
+	if len(tasks) != 1 || tasks[0].oldStamp == "" || !usbConflictSuffix.MatchString(tasks[0].dest) {
+		t.Fatal(tasks)
+	}
+	item := tasks[0]
+	write := func(file, text string) { t.Helper(); usbTestWrite(t, v.root, "local/"+file, text) }
+	check := func(file, text string) {
+		t.Helper()
+		data, e := os.ReadFile(filepath.Join(v.root, "local", file))
+		if e != nil || string(data) != text {
+			t.Fatal(file, string(data), e)
+		}
+	}
+	swap := func(allow bool) error { return a.swapUSBExchange(ctx, local, item, func() bool { return allow }) }
+	write(item.dest, "bad")
+	if swap(true) == nil {
+		t.Fatal("accepted altered content")
+	}
+	write(item.dest, "new")
+	if swap(false) == nil {
+		t.Fatal("accepted stale realm")
+	}
+	check(name, "old")
+	tasks = merge("peer")
+	if len(tasks) != 1 || !tasks[0].reuse {
+		t.Fatal("did not recover fully staged file")
+	}
+	item = tasks[0]
+	if e := swap(true); e != nil {
+		t.Fatal(e)
+	}
+	check(name, "new")
+	check(item.dest, "old")
+	if len(merge("peer")) != 0 {
+		t.Fatal("repeated conflict")
+	}
+	write(name, "local edit")
+	item = merge("peer")[0]
+	write(item.dest, "new")
+	write(name, "later edit")
+	if swap(true) == nil {
+		t.Fatal("overwrote a concurrent edit")
+	}
+	check(name, "later edit")
+	check(item.dest, "new")
+}

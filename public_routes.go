@@ -168,9 +168,10 @@ func (s *Service) publicConfig(snap M) (M, error) {
 	if !ok || !routeArgFits(rows) {
 		return nil, E(publicUnknown, 409)
 	}
+	inputs := routeSet(strList(cfg["entries"]))
 	for _, r := range rows {
 		p, e := netip.ParsePrefix(r)
-		if e != nil || !listPrefix(p) {
+		if e != nil || !allowedListOrigin(p, inputs) {
 			return nil, E(publicUnknown, 409)
 		}
 	}
@@ -193,6 +194,9 @@ func (s *Service) publicView(snap M) (M, error) {
 		"accept": gb(gm(snap, "prefs"), "RouteAll"), "lan_required": s.checkLANSettings(M{"accept_routes": false}, snap) != nil}
 	view["input_revision"] = policyRevision(M{"realm": lanPeerRealm(snap), "settings": cfg, "prefs": gm(snap, "prefs")})
 	view["catalog"] = cfg["catalog"]
+	if received := primaryIPv6(snap); len(received) != 0 {
+		view["received_ipv6"] = received
+	}
 	view["live"] = live
 	view["dns_missing"] = cfg["missing"]
 	s.publicDNS.include(cfg, view)
@@ -321,9 +325,10 @@ func (s *Service) applyPublicMode(record M, restoreOnly bool) (M, error) {
 		}
 	}
 	var prefixes []netip.Prefix
+	inputs := routeSet(strList(after["entries"]))
 	for _, r := range strList(after["owned"]) {
 		p, e := netip.ParsePrefix(r)
-		if e != nil || !listPrefix(p) {
+		if e != nil || !allowedListOrigin(p, inputs) {
 			return nil, E(publicInvalid)
 		}
 		prefixes = append(prefixes, p)

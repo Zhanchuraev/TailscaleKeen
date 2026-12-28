@@ -44,6 +44,7 @@ type usbPlanSpec struct {
 	Path       string            `json:"path"`
 	Source     usbSnapshotSource `json:"source"`
 	Hours      int               `json:"hours"`
+	Minutes    int               `json:"minutes,omitempty"`
 	Days       int               `json:"days"`
 }
 type usbVersion struct {
@@ -77,7 +78,36 @@ type usbPlanStore struct {
 }
 type usbDiskReader func() ([]usbVolume, error)
 
+// Only priority mode can replace files. Do not silently give it write
+// access to another exchange or to saved versions on the receiving disk.
+func (spec usbPlanSpec) priorityOverlap(other usbPlan) bool {
+	if spec.Kind != "exchange" || spec.Conflict != "peer" || spec.Volume != other.Volume {
+		return false
+	}
+	switch other.Kind {
+	case "exchange":
+		return pathIntersects(spec.Path, other.Path)
+	case "backup", "sync":
+		if strings.HasPrefix(strings.ToLower(other.Path)+"/", strings.ToLower(spec.Path)+"/") {
+			return true
+		}
+		for _, ver := range other.Versions {
+			if pathIntersects(spec.Path, path.Join(other.Path, ver.Name)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (spec usbPlanSpec) interval() time.Duration {
+	return time.Duration(spec.Hours)*time.Hour + time.Duration(spec.Minutes)*time.Minute
+}
+
 func (spec usbPlanSpec) valid() bool {
+	if spec.Minutes != 0 && (spec.Minutes != 15 || spec.Kind != "exchange" || spec.Hours != 0) {
+		return false
+	}
 	if spec.VPSRateKiB < 0 || spec.VPSRateKiB > 1048576 || !spec.VPS && (spec.VPSRateKiB != 0 || spec.VPSResume) {
 		return false
 	}
@@ -103,7 +133,7 @@ func (spec usbPlanSpec) valid() bool {
 	}
 	switch spec.Kind {
 	case "exchange":
-		return spec.Path != "" && spec.Path != usbEntware && src.Path != usbEntware && src.Directory && lanPeerID.MatchString(src.Peer) && serviceScopeRE.MatchString(src.Realm) && (spec.Conflict == "skip" || spec.Conflict == "both")
+		return spec.Path != "" && spec.Path != usbEntware && src.Path != usbEntware && src.Directory && lanPeerID.MatchString(src.Peer) && serviceScopeRE.MatchString(src.Realm) && slices.Contains([]string{"skip", "both", "local", "peer"}, spec.Conflict)
 	case "shared", "sync":
 		return src.Directory && lanPeerID.MatchString(src.Peer) && serviceScopeRE.MatchString(src.Realm) && (spec.Kind != "shared" || spec.Hours == 0)
 	case "backup":
@@ -221,6 +251,9 @@ func (a *App) usbPlanPreview(ctx context.Context, s usbPlanStore, p M, disks usb
 		return spec, nil, E("usb_quota", 409)
 	}
 	for _, other := range s.Plans {
+		if spec.priorityOverlap(other) || other.priorityOverlap(usbPlan{usbPlanSpec: spec}) {
+			return spec, nil, E("usb_mirror_plan", 409)
+		}
 		if strings.EqualFold(other.Label, spec.Label) || other.Kind == spec.Kind && other.Source == spec.Source && spec.Volume == other.Volume && spec.Path == other.Path {
 			return spec, nil, E("usb_exists", 409)
 		}
@@ -363,7 +396,7 @@ func (a *App) usbPlanAction(ctx context.Context, session *Session, q M, disks us
 			return nil, changed
 		}
 		plan := usbPlan{usbPlanSpec: spec, ID: randHex(16), Status: "idle", Binding: gs(preview, "binding")}
-		if spec.Hours > 0 {
+		if spec.interval() > 0 {
 			plan.Next = time.Now().Unix()
 		}
 		s.Plans = append(s.Plans, plan)

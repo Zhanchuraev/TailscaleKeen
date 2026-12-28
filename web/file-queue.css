@@ -67,3 +67,8 @@
  #public-links .actions button {height:auto;white-space:normal}
  #public-links .pl-row .actions>button {flex:1 1 auto;max-width:100%;overflow-wrap:normal}
 }
+
+#public-links .pl-logo-controls {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#public-links .pl-logo-controls label,#public-links .pl-logo-controls input {min-width:0;max-width:100%}
+#public-links [data-pl=logo] {object-fit:contain}
+#public-links [data-pl=streams] progress {width:min(235px,100%);accent-color:var(--link)}

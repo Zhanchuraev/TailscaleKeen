@@ -732,3 +732,29 @@ test('Leaving the journal discards late replies',async t=>{
  await page.waitForTimeout(100);
  assert.equal(await page.locator('[data-journal-rows]').count(),0);
 });
+
+test('Owner checks drift and archive without starting a sync or package upgrade',async t=>{
+ const {page}=await start(t,'ru',{peers:[{...office,role:'admin',extras:{packages:true,files:true,publish:true}}]});
+ const sent=[];
+ await page.route('**/api/fleet-hub',route=>{
+  sent.push(route.request().postDataJSON());
+  return route.fulfill({json:{revision:'a'.repeat(64),settings:{snat:true},hub:{config:{fields:['snat'],targets:['peer1'],archive:true,auto:false},state:{peer1:'drift'},history:[{kind:'sync_ok',at:1730000000,source:'peer1'}]}}});
+ });
+ await page.route('**/api/fleet-extra',route=>{
+  const q=route.request().postDataJSON();sent.push(q.params);
+  return route.fulfill({json:q.kind==='files'?{links:[{name:'report.zip',active:true,protected:true,available:true}]}:{packages:[{allowed:false,name:'libc',old:'1',next:'2'},{allowed:true,name:'tree',old:'3',next:'4'}]}});
+ });
+ await page.evaluate(()=>{session.role='owner';location.hash='overview'});
+ await page.waitForSelector('[data-fleet-open]',{state:'detached'});
+ await page.evaluate(()=>location.hash='fleet');
+ await page.click('[data-fleet-tab=hub]');
+ await page.waitForSelector('[data-compare]');
+ assert.equal(await page.isChecked('[data-sync=auto]'),false);
+ await page.click('[data-hub=alerts]');await page.waitForSelector('.fleet-hub');
+ await page.click('[data-hub=links]');await page.waitForSelector('[data-links] .fleet-hub');
+ await page.click('[data-hub=packages]');await page.click('[data-load]');
+ await page.waitForSelector('[data-upgrade]');
+ assert.equal(await page.locator('[data-upgrade]').count(),1);
+ await fits(page);
+ assert.ok(sent.every(x=>['list','view','links'].includes(x.action)));
+});

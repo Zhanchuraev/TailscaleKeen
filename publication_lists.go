@@ -10,13 +10,13 @@ import (
 )
 
 const (
-	listV6          = "IPv6 хранится в списке. Для публикации добавьте домен или публичный IPv4."
+	listV6          = "Включите публикацию IPv6 в редакторе списка или добавьте домен либо IPv4."
 	listRoutes      = "Список маршрутов не помещается в одну команду Tailscale. Уменьшите объём объявлений."
 	listOverlap     = "Один адрес попадает под разные политики. Устраните пересечение списков."
 	listUnavailable = "Политика списка недоступна или её параметры изменились. Проверьте подключения роутера."
 	listConflict    = "Для отдельных политик списков выберите общий выход «Как настроено в роутере»."
 	listFirewall    = "Не удалось безопасно применить правила списков. Проверьте политики и сетевой фильтр роутера."
-	listWarning     = "Публикуются только IPv4. Проверьте адреса и политики. Общие IP могут затронуть другие сайты."
+	listWarning     = "Проверьте адреса и политики. Общие IP могут затронуть другие сайты."
 )
 
 // A named list is a draft until associated with a policy and explicitly enabled.
@@ -44,7 +44,8 @@ func validListEntry(value string) bool {
 		if p.Addr().Is4() {
 			return listPrefix(p)
 		}
-		// IPv6 is stored and exported only. Never feed it to the IPv4 policy engine.
+		// A stored IPv6 prefix is not an advertisement. Apply stricter
+		// checks in the catalog before the owner can explicitly enable it.
 		return p.Bits() >= 24 && netip.MustParsePrefix("2000::/3").Contains(p.Addr()) && !p.Overlaps(netip.MustParsePrefix("2001:db8::/32"))
 	}
 	return siteDomain(value) == value && !strings.ContainsAny(value, ":/")
@@ -71,8 +72,9 @@ type listResolution struct {
 // Find two original entries by witness IP, using the same DNS snapshot as the
 // plan. Avoid retaining provenance for every address on the successful path.
 type listConflictError struct {
-	cause *Error
-	rows  []M
+	cause  *Error
+	rows   []M
+	groups []conflictGroup
 }
 
 func (e *listConflictError) Error() string { return e.cause.Error() }
@@ -109,7 +111,7 @@ func describeListOverlap(raw any, answers map[string][]string, witness netip.Add
 					for _, m := range matches {
 						m["address"] = address
 					}
-					return &listConflictError{fail, matches}
+					return &listConflictError{fail, matches, listConflicts(raw, answers)}
 				}
 				break
 			}
@@ -203,6 +205,11 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 		anyValid := false
 		for _, entry := range strList(row["entries"]) {
 			if strings.Contains(entry, ":") {
+				if gb(row, "ipv6") {
+					// Static IPv6 stays out of the IPv4 compactor and policy marks.
+					pool[netip.MustParsePrefix(entry)] = "system"
+					anyValid = true
+				}
 				continue
 			}
 			var ips []netip.Prefix

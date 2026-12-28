@@ -22,14 +22,20 @@ func (n *networkRuntime) checkPublicDestinations(snap M, prefixes []netip.Prefix
 	if !netTun.MatchString(n.tun) || snap["peers"] == nil {
 		return E(publicRouteUnknown, 409)
 	}
+	ipv4, ipv6 := false, false
 	for _, p := range prefixes {
+		if publicV6Prefix(p) {
+			ipv6 = true
+			continue
+		}
+		ipv4 = true
 		if !p.Addr().Is4() || p != p.Masked() || p.Bits() < 14 || !p.Addr().IsGlobalUnicast() || p.Addr().IsPrivate() {
 			return E(publicRouteConflict, 409)
 		}
 	}
 	intersects := routeOverlapCheck(prefixes)
 	overlaps := func(p netip.Prefix) bool {
-		return p.Addr().Is4() && p.Bits() > 0 && intersects(p)
+		return p.Bits() > 0 && intersects(p)
 	}
 	for _, peer := range nativeMaps(snap["peers"]) {
 		for _, key := range []string{"PrimaryRoutes", "AllowedIPs"} {
@@ -50,6 +56,14 @@ func (n *networkRuntime) checkPublicDestinations(snap M, prefixes []netip.Prefix
 				}
 			}
 		}
+	}
+	if ipv6 {
+		if err := n.checkPublicV6(intersects); err != nil {
+			return err
+		}
+	}
+	if !ipv4 {
+		return nil
 	}
 	addresses, err := n.addresses()
 	if err != nil || len(addresses) == 0 {

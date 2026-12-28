@@ -55,29 +55,50 @@ const networkAdmin=(()=>{
  const slots=(name,text,placeholder='',extra='')=>`<label>${text}<input id="admin-${name}" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="${E(placeholder)}" required ${extra}></label>`;
  const password=(name,text)=>slots(name,text,'','type="password" maxlength="4096"');
  const clear=el=>{for(const input of $$('input[type=password]',el))input.value=''};
- // One slot per panel origin. Only the router can open this opaque value.
+ // The most recent profile stays v1 compatible. Other controller tokens are never auto-selected.
  const storageKey='ts-panel-admin-v1';
  const forgetLabel=()=>t('Забыть токен','Forget token');
  const sealed=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{39,5600}$/.test(value);
  function activeControl(){
   try{return new URL(data?.tailscale?.prefs?.ControlURL).origin}catch{return ''}
  }
- function readSaved(){
+ const sameProfile=(a,b)=>a?.server===b?.server&&a?.provider===b?.provider&&a?.control===b?.control;
+ function checkedProfile({provider,server,savedToken,control,auto}={}){
   try{
-   const {provider,server,savedToken,control,auto}=JSON.parse(localStorage.getItem(storageKey));
-   if(!sealed(savedToken)||typeof server!=='string'||server.length>280||typeof control!=='string')return null;
+   if(!sealed(savedToken)||typeof server!=='string'||server.length>280||typeof control!=='string'||control.length>280)return null;
    const url=new URL(server);
    if(provider==='tailscale'?server!==cloud:provider!=='headscale'||url.protocol!=='https:'||
       url.origin!==server||!allowedHost(url.hostname)||(url.port&&url.port!=='8443'))return null;
    return {provider,server,savedToken,control,auto:auto===true};
   }catch{return null}
  }
- function writeSaved({provider,server,savedToken},auto,control=activeControl()){
-  if(!sealed(savedToken))return false;
+ function profiles(){
   try{
-   localStorage.setItem(storageKey,JSON.stringify({provider,server,savedToken,control,auto}));
-   return readSaved()?.savedToken===savedToken;
+   const row=JSON.parse(localStorage.getItem(storageKey)),first=checkedProfile(row);
+   if(!first)return [];
+   const list=[first];
+   if(Array.isArray(row.others))for(const item of row.others.slice(0,15)){
+    const profile=item&&checkedProfile(item);
+    if(profile&&!list.some(v=>sameProfile(v,profile)))list.push({...profile,auto:false});
+   }
+   return list;
+  }catch{return []}
+ }
+ function readSaved(){return profiles()[0]}
+ function storeProfiles(list){
+  if(list.length>16)return false;
+  try{
+   if(!list.length)localStorage.removeItem(storageKey);
+   else{
+    const others=list.slice(1).map(v=>({...v,auto:undefined}));
+    localStorage.setItem(storageKey,JSON.stringify({...list[0],auto:list[0].auto||undefined,others:others.length?others:undefined}));
+   }
+   return profiles().length===list.length&&(!list.length||readSaved()?.savedToken===list[0].savedToken);
   }catch{return false}
+ }
+ function writeSaved({provider,server,savedToken},auto,control=activeControl()){
+  const entry=checkedProfile({provider,server,savedToken,auto,control});
+  return !!entry&&storeProfiles([entry,...profiles().filter(v=>!sameProfile(v,entry))]);
  }
  function pauseSaved(){
   const entry=readSaved();
@@ -207,10 +228,10 @@ const networkAdmin=(()=>{
    window.removeEventListener('storage',storageChanged);
    forget();
   }
-  function removeSaved(){
+  function removeSaved(entry){
    if(flight)return;
-   try{localStorage.removeItem(storageKey)}
-   catch{toast(t('Не удалось удалить токен. Проверьте настройки браузера.','Could not forget the token. Check browser settings.'),true);return}
+   const kept=profiles().filter(v=>!sameProfile(v,entry)||v.savedToken!==entry.savedToken);
+   if(!storeProfiles(kept)){toast(t('Не удалось удалить токен. Проверьте настройки браузера.','Could not forget the token. Check browser settings.'),true);return}
    signIn();
    toast(t('Токен удалён из этого браузера.','Token removed from this browser.'));
   }
@@ -221,6 +242,12 @@ const networkAdmin=(()=>{
    root.innerHTML='<p role="status">'+E(uiText('Загрузка…'))+' · '+E(entry.server)+'</p>';
    renew();
    void refreshList();
+  }
+  function switchProfile(v){
+   if(flight||!alive()||v.control!==activeControl())return;
+   const valid=profiles().some(p=>sameProfile(p,v)&&v.savedToken===p.savedToken);
+   if(!valid||!writeSaved(v,false,v.control)){signIn(t('Проверьте сохранённые профили.','Review saved profiles.'));return}
+   resume(v);
   }
   function storageChanged(event){
    if(!alive()||(event.key!==storageKey&&event.key!==null))return;
@@ -239,9 +266,35 @@ const networkAdmin=(()=>{
   abandon=dispose;
   document.addEventListener('visibilitychange',checkTime);
   window.addEventListener('storage',storageChanged);
+  function certMarkup(){
+   return owner.role==='owner'?`<details class="admin-local-cert"><summary>${t('HTTPS-сертификат этого роутера','This router’s HTTPS certificate')}</summary>
+    <p>${t('Только для собственного имени роутера в официальном Tailscale. Подключение к другому серверу управления не меняет локальный профиль.','Only for this router’s own name on official Tailscale. Selecting a different administration server does not switch the local profile.')}</p>
+    ${actionButton('cert-view',t('Проверить сертификат','Check certificate'))}<div id="cert-info" aria-live="polite"></div></details>`:'';
+  }
+  function bindCertificate(){
+   const button=$('#cert-view'),el=$('#cert-info');
+   if(!button||!el)return;
+   button.onclick=()=>load();
+   async function load(revision){
+    if(flight||!alive()||!el.isConnected||owner.role!=='owner'||button.disabled)return;
+    const c=flight=new AbortController();
+    const timeout=setTimeout(()=>c.abort(),40000);
+    button.disabled=true;el.textContent=uiText('Загрузка…');
+    try{
+     const info=await api('/api/admin',revision?{action:'certIssue',revision,expect:'certIssue'}:{action:'certView'},c.signal);
+     if(!alive()||!el.isConnected)return;
+     el.innerHTML=`<p><strong>${E(info.domain)}</strong> · ${info.installed?E(formatDate(info.expires)):t('Сертификат не выгружен','No exported certificate')}</p>
+      ${info.installed?`<p>${t('Папка на роутере','Router folder')} · <code>${E(info.path)}</code> · cert.pem, key.pem</p>`:''}
+      <p class="muted small">${t('Имя попадёт в публичный журнал сертификатов. Для загрузки обновлённой пары перезапустите своё приложение.','Certificate transparency logs will include the name. Reload your application to use the current pair.')}</p>
+      ${actionButton('cert-issue',info.installed?t('Обновить файлы','Refresh files'):t('Выпустить сертификат','Issue certificate'))}`;
+     $('#cert-issue').onclick=()=>{if(window.confirm(t('Запросить сертификат для ','Request certificate for ')+info.domain+'?'))load(info.revision)};
+    }catch(error){if(el.isConnected)el.textContent=error.message}
+    finally{clearTimeout(timeout);button.disabled=false;if(flight===c)flight=null}
+   }
+  }
   function signIn(message='',target=null){
    forget();
-   const stored=readSaved();
+   const savedList=profiles(),stored=savedList[0];
    const router=data?.tailscale?.self?.HostName||data?.tailscale?.prefs?.Hostname||'';
    const active=data?.tailscale?.prefs?.ControlURL||'';
    let server='',official=false;
@@ -259,10 +312,10 @@ const networkAdmin=(()=>{
    }
    root.innerHTML=`<section class="surface admin-connect">
     <h2>${t('Доступ администратора','Administrator access')}</h2>
-    ${stored?`<div class="admin-saved">
-     <div><strong>${t('Сохранённый токен','Saved token')}</strong><div dir="ltr" class="muted small">${E(stored.server)}</div></div>
-     <div class="actions">${stored.control===activeControl()?actionButton('admin-resume',t('Войти с сохранённым токеном','Use saved token'),'primary'):''}${actionButton('admin-forget',forgetLabel(),'text-link')}</div>
-    </div>`:''}
+    ${savedList.map((item,i)=>`<div class="admin-saved">
+     <div><strong>${item.provider==='tailscale'?'Tailscale':'Headscale'}</strong><div dir="ltr" class="muted small">${E(item.server)}</div></div>
+     <div class="actions">${item.control===activeControl()?actionButton(i?'admin-resume-'+i:'admin-resume',t('Войти с сохранённым токеном','Use saved token'),i?'':'primary'):''}${actionButton(i?'admin-forget-'+i:'admin-forget',forgetLabel(),'text-link')}</div>
+    </div>`).join('')}
     ${router?`<p>${t('Роутер','Router')} · <strong>${E(router)}</strong></p>`:''}
     <p>${stored?t('Для входа с другим токеном проверьте адрес сервера и введите новый ключ.','To use a different token, check the server address and enter the new key.'):t('Проверьте адрес сервера и введите API-токен администратора. Ключ для подключения устройств не подходит.','Verify the server address and enter an administrator API token. Device registration keys cannot be used.')}</p>
     ${location.protocol==='http:'&&!['127.0.0.1','[::1]','localhost'].includes(location.hostname)?`<p class="small muted" id="admin-http-note">${t('До роутера токен передаётся по HTTP без шифрования. Используйте доверенную сеть.','HTTP sends the token to the router without encryption. Use a trusted network.')}</p>`:''}
@@ -273,7 +326,7 @@ const networkAdmin=(()=>{
      ${password('token',t('API-токен администратора','Administrator API token'))}
      <label class="check-row" id="admin-remember-row"><input type="checkbox" id="admin-remember" checked>
       <span>${t('Запомнить токен в этом браузере','Remember token in this browser')}
-       <small>${stored?t('После входа новый токен заменит сохранённый.','Signing in will replace the saved token.'):t('В следующий раз вводить токен не придётся. На общем устройстве отключите эту опцию.','Skip token entry next time. Turn off on a shared device.')}</small></span></label>
+       <small>${stored?t('До 16 серверов. Новый токен заменит только токен этого сервера.','Up to 16 servers. Only the token for this server will be replaced.'):t('В следующий раз вводить токен не придётся. На общем устройстве отключите эту опцию.','Skip token entry next time. Turn off on a shared device.')}</small></span></label>
      <p id="admin-sign-error" role="alert" class="error">${E(message)}</p>
      <button id="admin-connect" class="primary" type="submit">${t('Подключиться','Connect')}</button>
     </form>
@@ -281,12 +334,13 @@ const networkAdmin=(()=>{
      <p id="admin-head-help">${t('Выполните на сервере Headscale 0.30 для выпуска ключа на 90 дней.','Run this on the Headscale 0.30 server to issue a key valid for 90 days.')} <code>headscale api keys create -e 90d</code></p>
      <p id="admin-ts-help"><a href="https://console.tailscale.com/admin/settings/keys" target="_blank" rel="noopener noreferrer">${t('Открыть раздел Keys в Tailscale','Open Keys in Tailscale')}</a> · API access tokens</p>
     </details>
-   </section>`;
-   decorateFields(root);
-   if(stored){
-    if($('#admin-resume'))$('#admin-resume').onclick=()=>resume(stored);
-    $('#admin-forget').onclick=removeSaved;
-   }
+   ${certMarkup()}</section>`;
+   decorateFields(root);bindCertificate();
+   savedList.forEach((v,i)=>{
+    const b=$(i?'#admin-resume-'+i:'#admin-resume');
+    if(b)b.onclick=()=>switchProfile(v);
+    $(i?'#admin-forget-'+i:'#admin-forget').onclick=()=>removeSaved(v);
+   });
    const form=$('#admin-login'),provider=$('#admin-provider'),address=$('#admin-server'),token=$('#admin-token');
    const submit=$('#admin-connect'),err=$('#admin-sign-error');
    const trust=$('#admin-trusted');
@@ -355,10 +409,11 @@ const networkAdmin=(()=>{
     checkTime();throw Error(t('Сеанс управления недоступен.','Administration session unavailable.'));
    }
    renew();
+   if(login.provider==='tailscale')action=({getPolicy:'cloudRead',checkPolicy:'cloudCheck',getPolicyBackup:'cloudBackup',applyPolicy:'cloudApply'})[action]||action;
    const controller=flight=new AbortController();
    const cutoff=setTimeout(()=>controller.abort(),45000);
    root.setAttribute('aria-busy','true');
-   try{return await api('/api/admin',{...fields,...login,action},controller.signal)}
+   try{return await api('/api/admin',action==='controllerJournal'?{action}:{...fields,...login,action},controller.signal)}
    finally{
     clearTimeout(cutoff);
     if(flight===controller){flight=null;root.removeAttribute('aria-busy')}
@@ -413,9 +468,11 @@ const networkAdmin=(()=>{
 
   const devicesLabel=t('Устройства','Devices'),usersLabel=t('Пользователи','Users'),routesLabel=t('Маршруты','Routes');
   function dashboard(loadedPolicy=null){
-   const hs=login.provider==='headscale';
+   const hs=login.provider==='headscale',cloudOwner=!hs&&owner.role==='owner';
+   const alternatives=profiles().filter(v=>v.control===activeControl()&&(v.provider!==login.provider||v.server!==login.server));
    root.innerHTML=`<div class="section-heading admin-header">
     <div><h2>${hs?'Headscale':'Tailscale'}</h2><span class="muted" dir="ltr">${E(login.server)}</span></div>
+    ${alternatives.length?`<label class="admin-profile-switch">${t('Сменить сервер','Switch server')}<select id="admin-switch"><option value="">${E(login.server)}</option>${alternatives.map((v,i)=>`<option value="${i}">${E(v.server)}</option>`).join('')}</select></label>`:''}
     <div class="actions">${hs&&owner.role==='owner'&&!stale?actionButton('admin-care',careTitle):''}${actionButton('admin-refresh',uiText('Обновить'))}${actionButton('admin-disconnect',uiText('Отключить'))}${login.savedToken&&readSaved()?.savedToken===login.savedToken?actionButton('admin-forget',forgetLabel(),'text-link'):''}</div>
    </div>
    <p role="status" id="admin-status"></p>
@@ -424,28 +481,46 @@ const networkAdmin=(()=>{
     <button id="admin-devices" type="button" aria-pressed="${section==='devices'}">${devicesLabel} <span class="pill">${state.devices.length}</span></button>
     <button id="admin-users" type="button" aria-pressed="${section==='users'}">${usersLabel} <span class="pill">${state.users.length}</span></button>
     ${hs?`<button id="admin-policy" type="button" aria-pressed="${section==='policy'}">${t('Правила доступа','Access rules')}</button>`:''}
+    ${cloudOwner?`<button id="admin-cloud-policy" type="button" aria-pressed="${section==='policy'}">${t('Правила доступа','Access rules')}</button>
+      <button id="admin-cloud" type="button" aria-pressed="${section==='cloud'}">${t('Журналы и вебхуки','Logs and webhooks')}</button>`:''}
     ${hs?`<button id="admin-health" type="button" aria-pressed="${section==='health'}">${t('Проверка сети','Network checks')}</button>`:''}
+    ${owner.role==='owner'?`<button id="admin-journal" type="button" aria-pressed="${section==='journal'}">${t('История изменений','Change history')}</button>`:''}
    </div>
-   ${section==='policy'||section==='health'?'':`<div class="section-heading admin-tools">
+   ${section==='policy'||section==='health'||section==='cloud'||section==='journal'?'':`<div class="section-heading admin-tools">
     <input id="admin-filter" class="search" type="search" autocomplete="off" placeholder="${t('Имя, адрес или пользователь','Name, address or user')}" aria-label="${t('Поиск в списке','Search this list')}" maxlength="160">
     ${hs&&!stale?`<div class="actions">${owner.role==='owner'?actionButton('admin-batch',section==='users'?t('Изменить имена','Edit names'):t('Переименовать','Rename devices')):''}${actionButton('admin-new-user',t('Добавить пользователя','Add user'),section==='users'?'primary':'')}${state.users.length?actionButton('admin-register',t('Зарегистрировать устройство','Register device'),section==='devices'?'primary':''):''}</div>`:''}
    </div>`}
-   <div id="admin-results"></div>
+   <div id="admin-results"></div>${certMarkup()}
    <dialog id="admin-editor" aria-labelledby="admin-title"></dialog>`;
-   dialog=$('#admin-editor');
+   bindCertificate();dialog=$('#admin-editor');
    dialog.oncancel=e=>{if(flight)e.preventDefault()};
    dialog.onclose=function(){if(!this.open){clear(this);this.replaceChildren()}};
    const canLeave=()=>!policy||policy.draft===policy.policy||window.confirm(t('Сбросить черновик правил доступа?','Discard your access rule draft?'));
+   if($('#admin-switch')){
+    decorateFields($('.admin-header',root));
+    $('#admin-switch').onchange=e=>{
+     const select=e.target,target=select.value===''?null:alternatives[Number(select.value)];
+     select.value='';
+     if(target&&!flight&&canLeave())switchProfile(target);
+    };
+   }
    if($('#admin-care'))$('#admin-care').onclick=showCare;
    if($('#admin-batch'))$('#admin-batch').onclick=editBatch;
    $('#admin-disconnect').onclick=()=>{if(canLeave()){pauseSaved();signIn()}};
-   if($('#admin-forget'))$('#admin-forget').onclick=()=>{if(canLeave())removeSaved()};
+   if($('#admin-forget'))$('#admin-forget').onclick=()=>{if(canLeave()&&readSaved()?.savedToken===login.savedToken)removeSaved(readSaved())};
    $('#admin-refresh').onclick=()=>{if(!flight&&canLeave()){policy=null;void refreshList()}};
-   for(const tab of hs?['users','devices','policy','health']:['users','devices'])$('#admin-'+tab).onclick=()=>{
+   const tabs=hs?['users','devices','policy','health']:cloudOwner?['users','devices','policy','cloud']:['users','devices'];
+   if(owner.role==='owner')tabs.push('journal');
+   for(const tab of tabs){
+    const selector=tab==='policy'&&!hs?'#admin-cloud-policy':'#admin-'+tab;
+    $(selector).onclick=()=>{
     if(flight||section===tab||!canLeave())return;
     policy=null;
-    section=tab;query='';dashboard();$('#admin-'+tab).focus();
-   };
+    section=tab;query='';dashboard();$(selector).focus();
+    };
+   }
+   if(section==='cloud'&&cloudOwner)return cloudTools();
+   if(section==='journal'&&owner.role==='owner')return void controllerJournal();
    if(section==='policy'){
     if(loadedPolicy){policy={...loadedPolicy,draft:loadedPolicy.policy,kind:'grants',restore:false};showPolicy()}
     else if(!stale)void readPolicy();
@@ -460,6 +535,133 @@ const networkAdmin=(()=>{
    results();
   }
 
+  async function controllerJournal(){
+   const el=$('#admin-results'),identity=login;
+   status(uiText('Загрузка…'));
+   try{
+    const reply=await send('controllerJournal');
+    if(login!==identity||!connected()||!el.isConnected)return;
+    const actionLabels={
+     applyPolicy:t('Правила доступа','Access rules'),cloudApply:t('Правила доступа','Access rules'),cloudCreate:t('Создание вебхука','Create webhook'),
+     cloudDelete:t('Удаление вебхука','Delete webhook'),cloudUpdate:t('Подписки вебхука','Webhook subscriptions'),cloudTest:t('Проверка вебхука','Test webhook'),
+     register:t('Регистрация','Register'),routes:routesLabel,revokeUnused:t('Отзыв маршрутов','Withdraw routes'),rename:t('Имя устройства','Device name'),
+     delete:t('Удаление устройства','Delete device'),authorize:t('Одобрение устройства','Device approval'),expire:t('Срок ключа','Key expiration'),
+     tags:t('Изменение тегов','Edit tags'),createUser:t('Новый пользователь','Create user'),deleteUser:t('Удаление пользователя','Delete user'),
+     updateUser:t('Изменение пользователя','Update user'),invite:t('Приглашение','Invitation'),inviteRevoke:t('Отзыв приглашения','Revoke invitation'),
+     roomSchedule:t('Доступ групп','Group access'),peerSchedule:t('Доступ устройств','Device access'),certIssue:t('Сертификат HTTPS','HTTPS certificate')
+    };
+    status('');
+    el.innerHTML=`<p class="muted small">${t('До 128 недавних операций через эту панель на всех серверах. Код HTTP относится к ответу панели. Для изменений вне панели откройте аудит Tailscale.','Up to 128 recent operations from this panel across all servers. HTTP status reflects the panel response. See Tailscale audit for external changes.')}</p>`;
+    if(!reply.events.length){el.insertAdjacentHTML('beforeend',`<p>${t('Пока нет записей.','No records yet.')}</p>`);return}
+    el.insertAdjacentHTML('beforeend',table([t('Время','Time'),t('Сервер','Server'),t('Пользователь','User'),t('Действие','Action'),'HTTP'],
+     reply.events.map(item=>[E(formatDate(new Date(item.at*1000).toISOString())),E(item.provider)+'<small>'+E(item.target||'')+'</small>',E(item.user),E(actionLabels[item.action]||item.action),E(String(item.status))])));
+   }catch(error){if(login===identity&&connected()&&el.isConnected)status(error.message,true)}
+  }
+
+  function cloudTools(){
+   const pane=$('#admin-results'),identity=login,valid=()=>connected()&&login===identity&&section==='cloud'&&pane.isConnected;
+   if(stale||!valid())return;
+   const desc=t('Подключённый токен определяет сеть. Доступ зависит от разрешений API и тарифного плана.','The connected token determines the tailnet. Access depends on API scopes and plan.');
+   const actions=[
+    ['cloudAudit',t('Аудит изменений','Configuration audit')],
+    ['cloudTraffic',t('Сетевые потоки','Network flows')],
+    ['cloudHooks',t('Вебхуки','Webhooks')],
+    ['cloudStatus',t('Отправка журналов','Log streaming')]
+   ];
+   pane.innerHTML=`<section class="admin-cloud-tools"><p class="muted small">${desc}</p>
+   <div class="section-heading">
+    <label>${t('Раздел','View')}<select id="cloud-kind">${actions.map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
+    <div id="cloud-period-row"><label>${t('Период','Period')}<select id="cloud-period"><option value="5">5 ${t('минут','minutes')}</option><option value="60">1 ${t('час','hour')}</option><option value="1440">24 ${t('часа','hours')}</option></select></label></div>
+    <div id="cloud-stream-row" hidden><label>${t('Тип журнала','Log type')}<select id="cloud-stream"><option value="configuration">${actions[0][1]}</option><option value="network">${actions[1][1]}</option></select></label></div>
+    ${actionButton('cloud-read',uiText('Обновить'),'primary')}
+   </div>
+   <div id="cloud-table" aria-live="polite"></div></section>`;
+   decorateFields(pane);
+   const area=$('#cloud-table'),kind=$('#cloud-kind'),period=$('#cloud-period'),stream=$('#cloud-stream'),refresh=$('#cloud-read');
+   const hookLabel=t('Добавить вебхук','Add webhook');
+   function change(){
+    if(!valid())return;
+    area.replaceChildren();status('');
+    $('#cloud-period-row').hidden=!['cloudAudit','cloudTraffic'].includes(kind.value);
+    $('#cloud-stream-row').hidden=kind.value!=='cloudStatus';
+   }
+   kind.onchange=period.onchange=stream.onchange=change;
+   refresh.onclick=()=>load();
+   async function load(){
+    if(!valid()||flight)return;
+    const action=kind.value,minutes=Number(period.value),name=stream.value;
+    status(uiText('Загрузка…'));area.replaceChildren();refresh.disabled=true;
+    try{
+     const fields=action==='cloudStatus'?{name}:action==='cloudHooks'?{}:{minutes};
+     const data=await send(action,fields);
+     if(!valid()||action!==kind.value||minutes!==Number(period.value)||name!==stream.value)return;
+     status('');
+     if(action==='cloudHooks'){hooks(data);return}
+     if(action==='cloudStatus'){
+      area.innerHTML=table([t('События','Entries'),t('Отправлено','Sent'),t('Ошибки запросов','Failed requests'),t('Активность','Last activity')],
+       [[E(String(data.numEntriesSent)),E(bytes(data.numBytesSent)),E(data.numFailedRequests+' / '+data.numTotalRequests),E(formatDate(data.lastActivity))]]);
+      return;
+     }
+     if(!data.rows.length){area.textContent=t('Нет записей за этот период.','No records in this period.');return}
+     const hdr=t('Время','Time');
+     area.innerHTML=(data.truncated?`<p class="note warn">${t('Показаны последние 250 записей ответа.','Showing the last 250 response entries.')}</p>`:'')+
+      (action==='cloudAudit'?table([hdr,t('Инициатор','Actor'),t('Действие','Action'),t('Объект','Target'),t('Источник','Origin')],
+        data.rows.map(v=>[formatDate(v.time),v.actor,v.action,v.target,v.origin].map(E))):
+       table([hdr,t('Узел','Node'),t('Источник','Source'),t('Назначение','Destination'),t('Трафик','Traffic')],
+        data.rows.map(v=>[E(formatDate(v.time)),E(v.node)+'<small>'+E(v.type)+' · '+E(v.proto)+'</small>',E(v.src),E(v.dst),E('↓ '+bytes(v.rx)+' · ↑ '+bytes(v.tx))])));
+    }catch(error){if(valid())status(error.message,true)}
+    finally{refresh.disabled=false}
+   }
+   function hooks(data){
+    const labels={cloudUpdate:t('Подписки','Subscriptions'),cloudTest:t('Тест','Test'),cloudDelete:t('Удалить','Delete'),cloudCreate:hookLabel};
+    area.innerHTML=actionButton('cloud-create',hookLabel)+table([t('Адрес','Host'),t('Подписки','Subscriptions'),t('Действия','Actions')],data.hooks.map((v,i)=>[
+     E(v.host)+'<small>ID '+E(v.id)+'</small>',E((v.events||[]).join(', ')),`<div class="actions">${['cloudUpdate','cloudTest','cloudDelete'].map(k=>actionButton(k+i,labels[k],'text-link')).join('')}</div>`
+    ]));
+    $('#cloud-create').onclick=()=>edit('cloudCreate');
+    data.hooks.forEach((v,i)=>['cloudUpdate','cloudTest','cloudDelete'].forEach(k=>$('#'+k+i).onclick=()=>edit(k,v)));
+    function edit(op,hook){
+     const editing=op==='cloudCreate'||op==='cloudUpdate';
+     const hint=op==='cloudTest'?t('Tailscale отправит тестовое событие на этот адрес.','Tailscale will send a test event to this address.'):
+      op==='cloudDelete'?t('Доставка всех событий на этот адрес прекратится.','All event delivery to this address will stop.'):
+      t('Отмеченные события сети будут отправляться на этот адрес.','Selected tailnet events will be sent to this address.');
+     if(hook&&op==='cloudUpdate'&&(hook.events||[]).some(k=>!data.events.includes(k))){status(t('Есть неизвестные события. Измените подписку в Tailscale.','This subscription includes unknown events. Edit in Tailscale.'),true);return}
+     openEditor(labels[op],`<p>${hint}</p><form id="cloud-hook-form">${hook?`<strong>${E(hook.host)} · ID ${E(hook.id)}</strong>`:slots('endpoint','HTTPS','https://example.org/hook','type="url" maxlength="2048"')}
+      ${editing?`<div class="admin-cloud-events">${data.events.map((key,i)=>`<label class="check-row"><input type="checkbox" data-event="${i}" ${hook?.events?.includes(key)?'checked':''}><span>${E(key)}</span></label>`).join('')}</div>`:''}
+      <label class="check-row"><input id="cloud-ack" type="checkbox" required><span>${t('Подтверждаю действие','I confirm this action')}</span></label>
+      <div class="dialog-actions"><button type="submit" class="primary">${labels[op]}</button>${actionButton('admin-cancel',uiText('Отмена'))}</div></form>`);
+     const curr=dialog;
+     $('#admin-cancel').onclick=()=>curr.close();
+     $('#cloud-hook-form').onsubmit=async e=>{
+      e.preventDefault();if(!valid()||flight||!curr.open||!$('#cloud-ack').checked)return;
+      const fields=hook?{id:hook.id,revision:hook.revision}:{endpoint:$('#admin-endpoint').value.trim()};
+      if(editing){
+       fields.events=$$('input[data-event]:checked',curr).map(b=>data.events[Number(b.dataset.event)]);
+       if(!fields.events.length){$('#admin-editor-error').textContent=t('Выберите событие.','Select an event.');return}
+      }
+      lockEditor();
+      try{
+       const result=await send(op,{...fields,expect:op});
+       if(!valid()||dialog!==curr)return;
+       if(result.signing){
+        openEditor(hookLabel,`<p>${t('Сохраните секрет проверки подписи. Повторно он не отображается.','Save the signing secret. It will not be shown again.')}</p><input aria-label="Webhook secret" id="cloud-secret" type="password" readonly autocomplete="off"><div class="dialog-actions">${actionButton('cloud-copy',t('Скопировать','Copy'))}${actionButton('admin-cancel',uiText('Закрыть'))}</div>`);
+        const box=$('#cloud-secret');box.value=result.signing;result.signing='';
+        $('#cloud-copy').onclick=async()=>{
+         try{
+          if(!window.isSecureContext||!navigator.clipboard?.writeText)throw Error();
+          await navigator.clipboard.writeText(box.value);
+          if(box.isConnected)$('#cloud-copy').textContent=t('Скопировано','Copied');
+         }catch{if(box.isConnected){box.type='text';box.select();$('#cloud-copy').textContent=t('Скопируйте вручную','Copy manually')}}
+        };
+        $('#admin-cancel').onclick=()=>curr.close();
+       }else curr.close();
+       if(op==='cloudTest')status(t('Тест запрошен. Проверьте получение.','Test requested. Check receipt.'));
+       else if(kind.value==='cloudHooks')await load();
+      }catch(error){if(valid()){curr.close();area.replaceChildren();status(error.message+' '+t('Обновите список перед повтором.','Refresh before retrying.'),true)}}
+     };
+    }
+   }
+   change();
+  }
   function healthReport(){
    const root=$('#admin-results'),now=Date.parse(snapshot),week=7*86400000;
    const categories=[
@@ -649,7 +851,7 @@ const networkAdmin=(()=>{
     const result=await send('getPolicy');
     if(!connected()||login!==owner)return;
     if(!['database','file'].includes(result?.mode)||typeof result.policy!=='string'||!result.revision)
-     throw Error(t('Сервер не вернул правила Headscale.','Headscale did not return a policy.'));
+     throw Error(t('Сервер не вернул правила.','The server did not return a policy.'));
     policy={...result,draft:result.policy,kind:result.policy.startsWith(roomHeader)?'grants':'acls',restore:false};
     showPolicy();
     status(saved?t('Изменения применены. Правила загружены заново.','Changes applied. Policy reloaded.'):'');
@@ -864,8 +1066,8 @@ const networkAdmin=(()=>{
     <div class="section-heading">
      <label>${t('Раздел правил','Rule section')}<select id="policy-kind">${Object.entries(policyKinds).map(([k,name])=>`<option value="${k}">${name}</option>`).join('')}</select></label>
      <button id="policy-add" type="button">${t('Добавить','Add')}</button>
-     ${actionButton('policy-rooms',roomTitle)}
-     ${!file&&owner.role==='owner'?actionButton('peer-window',peerTitle):''}
+     ${login.provider==='headscale'?actionButton('policy-rooms',roomTitle):''}
+     ${login.provider==='headscale'&&!file&&owner.role==='owner'?actionButton('peer-window',peerTitle):''}
     </div>
     ${p.policy.startsWith(peerHeader)?`<p class="note warn">${t('Действует временное разрешение. Закройте его в «Обслуживании Headscale» до редактирования правил.','A temporary rule is active. Close it in Headscale maintenance before editing the policy.')}</p>`:''}
     ${file?`<p class="note warn">${t('Headscale читает правила из файла. Для сохранения через API администратору сервера нужно перенести правила в базу данных. Здесь можно проверить и скачать черновик.','Headscale reads the policy from a file. To save via API, the server administrator must move the policy to the database. You can check and download a draft here.')}</p>`:''}
@@ -890,7 +1092,7 @@ const networkAdmin=(()=>{
    decorateFields(el);source.value=p.draft;
    kind.onchange=()=>{p.kind=kind.value;policyRows()};
    $('#policy-add').onclick=()=>editPolicy();
-   $('#policy-rooms').onclick=()=>void editRooms();
+   if($('#policy-rooms'))$('#policy-rooms').onclick=()=>void editRooms();
    if($('#peer-window'))$('#peer-window').onclick=()=>schedulePeer(p);
    source.oninput=()=>{
     p.draft=source.value;p.restore=false;
@@ -905,7 +1107,7 @@ const networkAdmin=(()=>{
    $('#policy-download').onclick=()=>{
     const url=URL.createObjectURL(new Blob([p.draft],{type:'text/plain;charset=utf-8'}));
     const link=document.createElement('a');
-    link.href=url;link.download=p.draft===p.policy?'headscale.hujson':'headscale-draft.hujson';link.click();
+    link.href=url;link.download=login.provider+(p.draft===p.policy?'':'-draft')+'.hujson';link.click();
     setTimeout(()=>URL.revokeObjectURL(url),2000);
    };
    $('#policy-revert').onclick=()=>{
@@ -917,7 +1119,7 @@ const networkAdmin=(()=>{
   function policySummary(){
    const p=policy,changed=p.draft!==p.policy,big=policySize(p.draft)>256*1024;
    $('#policy-revert').disabled=!changed||p.uncertain;
-   $('#policy-rooms').disabled=p.uncertain||big||p.policy.startsWith(peerHeader);
+   if($('#policy-rooms'))$('#policy-rooms').disabled=p.uncertain||big||p.policy.startsWith(peerHeader);
    if($('#peer-window'))$('#peer-window').disabled=p.uncertain||big||changed||!p.policy.trim()||p.policy.startsWith(peerHeader);
    $('#policy-check').disabled=p.uncertain||big||!p.draft.trim();
    $('#policy-summary').textContent=[
@@ -954,7 +1156,7 @@ const networkAdmin=(()=>{
    if(policyBusy())return;
    const p=policy,draft=p.draft;
    if(!draft.trim()||policySize(draft)>256*1024)return;
-   policyFeedback(t('Headscale проверяет правила…','Headscale is checking the policy…'));
+   policyFeedback(t('Проверка правил…','Checking the policy…'));
    try{
     if(draft.includes(roomHeader))roomPlan(draft,policyTree(draft));
     const result=await send('checkPolicy',{revision:p.revision,policy:draft});

@@ -18,7 +18,7 @@ func (c linkConfig) offlineEdit(action string, next publicLink) bool {
 	if action == "delivery" {
 		return next.Paused
 	}
-	if action == "recipient" {
+	if action == "recipient" || action == "presentation" {
 		return true
 	}
 	if action != "options" {

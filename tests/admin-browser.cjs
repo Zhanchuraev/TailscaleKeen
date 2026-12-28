@@ -37,6 +37,13 @@ async function fixture(t,{width=1280,origin='http://127.0.0.1:18092',lang='en',s
    const body=req.postDataJSON();
    assert.equal(req.method(),'POST');
    assert.equal(req.headers()['x-csrf-token'],'csrf-fixture');
+   if(['certView','certIssue','controllerJournal'].includes(body.action)){
+    assert.equal(role,'owner');
+    assert.deepEqual(Object.keys(body).sort(),body.action==='certIssue'?['action','expect','revision']:['action']);
+    app.calls.push(body);
+    if(body.action==='controllerJournal')return send({events:[{at:1700000000,provider:'headscale',action:'applyPolicy',target:'a123',user:'owner',status:200}]});
+    return send({domain:'demo.example.ts.net',revision:'fixture-revision',installed:body.action==='certIssue',expires:'2030-01-01T10:00:00Z',path:'/opt/state/current'});
+   }
    if(Object.hasOwn(body,'savedToken')){
     assert.equal(saving,true);
     assert.equal(body.savedToken,wrapped);
@@ -1046,4 +1053,84 @@ for(const users of [true,false])test('Batch name edits require review and a sepa
  await page.click('#admin-care');await page.click('#care-history');await page.click('[data-batch-undo]');
  assert.equal(await page.isDisabled('#batch-commit'),true);await page.check('#batch-ack');await page.click('#batch-commit');
  await page.waitForSelector('#batch-done');assert.equal(calls.at(-1).ticket,'two');assert.equal(calls.at(-1).id,'entry');
+});
+
+test('Saved controllers switch explicitly and are forgotten independently without sending credentials to another server',async t=>{
+ const app=await fixture(t,{saving:true,width:320,role:'owner'}),{page,calls}=app;
+ await connect(app);
+ await page.click('#admin-disconnect');
+ await page.fill('#admin-server','https://second.example.org');
+ await page.check('#admin-trusted');
+ await page.fill('#admin-token',secret);
+ await page.click('#admin-connect');
+ await page.locator('#admin-refresh').waitFor();
+ await page.click('#admin-disconnect');
+ assert.equal(await page.locator('.admin-saved').count(),2);
+ await fits(page);
+ await page.click('#admin-resume-1');await page.locator('#admin-refresh').waitFor();
+ assert.equal(calls.at(-1).server,app.server);
+ assert.equal(calls.at(-1).savedToken,wrapped);
+ await fits(page);
+ await page.selectOption('#admin-switch','0');await page.locator('.admin-header').filter({hasText:'second.example.org'}).waitFor();
+ assert.equal(calls.at(-1).server,'https://second.example.org');
+ await page.selectOption('#admin-switch','0');await page.locator('#admin-refresh').waitFor();
+ assert.equal(calls.at(-1).server,app.server);
+ await page.click('#admin-forget');
+ assert.equal(await page.locator('.admin-saved').count(),1);
+ assert.match(await page.innerText('.admin-saved'),/second\.example\.org/);
+ await page.click('#admin-forget');await checkSaved(page,false);
+});
+for(const [lang,width] of [['ru',320],['en',1200]])test('Tailscale owner uses explicit guarded cloud ACL and masked webhook routes '+lang,async t=>{
+ const app=await fixture(t,{saving:true,width,lang,role:'owner'}),{page,calls}=app;
+ let draft=policyFixture;
+ app.guard=async(body,r,send)=>{
+  if(body.action==='cloudRead'){await send({mode:'database',policy:draft,revision:'a'.repeat(32)});return true}
+  if(body.action==='cloudCheck'){await send({valid:true,issues:[],ticket:'b'.repeat(32)});return true}
+  if(body.action==='cloudApply'){draft=body.policy;await send({ok:true});return true}
+  if(body.action==='cloudHooks'){await send({hooks:[{id:'one',host:'endpoint.example.org',events:['nodeCreated'],revision:'a'.repeat(32)}],events:['nodeCreated','policyUpdate']});return true}
+  if(body.action==='cloudCreate'){await send({ok:true,id:'two',signing:'secret-only-once'});return true}
+  if(body.action==='cloudAudit'){await send({rows:[{time:'2024-06-11T00:00:00Z',actor:'alice',origin:'admin',target:'node',action:'Edit'}]});return true}
+  if(body.action==='cloudTraffic'){await send({rows:[{time:'2024-06-11T00:00:00Z',node:'abc',type:'LAN',proto:'tcp',src:'host',dst:'router',rx:0,tx:22}]});return true}
+  return false;
+ };
+ await connect(app,true);assert.equal(calls.length,1);
+ await page.click('#admin-cloud-policy');await page.locator('#policy-check').waitFor();
+ assert.equal(await page.locator('#policy-rooms,#peer-window').count(),0);
+ await page.click('#policy-code summary');
+ const changed=policyFixture.replace('group:a','group:b');
+ await page.fill('#policy-source',changed);await page.click('#policy-check');
+ await page.locator('#policy-ack').waitFor();await fits(page);
+ assert.ok(await page.isDisabled('#policy-apply'));await page.check('#policy-ack');await page.click('#policy-apply');
+ await page.waitForFunction(()=>document.querySelector('#policy-revert')?.disabled===true);
+ assert.equal(draft,changed);assert.deepEqual(calls.map(x=>x.action),['list','cloudRead','cloudCheck','cloudApply','cloudRead']);
+ await page.click('#admin-cloud');
+ await page.click('#cloud-read');await page.locator('#cloud-table').filter({hasText:'alice'}).waitFor();await fits(page);
+ await page.selectOption('#cloud-kind','cloudTraffic');await page.click('#cloud-read');
+ await page.locator('#cloud-table').filter({hasText:'tcp'}).waitFor();
+ await page.selectOption('#cloud-kind','cloudHooks');await page.click('#cloud-read');
+ await page.locator('#cloud-table').filter({hasText:'endpoint.example.org'}).waitFor();await fits(page);
+ await page.click('#cloud-create');await page.fill('#admin-endpoint','https://sample.example.org/hook');
+ await page.check('[data-event="1"]');await page.check('#cloud-ack');await fits(page);
+ await page.click('#cloud-hook-form button[type=submit]');
+ await page.locator('#cloud-secret').waitFor();
+ assert.equal(await page.inputValue('#cloud-secret'),'secret-only-once');
+ await page.click('#admin-cancel');
+ assert.equal(await page.evaluate(()=>JSON.stringify(localStorage).includes('secret-only-once')),false);
+ assert.equal(calls.find(v=>v.action==='cloudCreate').expect,'cloudCreate');
+ await clean(page);
+});
+
+test('The certificate action and consolidated journal never forward a controller token',async t=>{
+ const app=await fixture(t,{width:320,saving:true,role:'owner'}),{page,calls}=app;
+ await connect(app);
+ await page.click('#admin-journal');await page.locator('#admin-results').filter({hasText:'a123'}).waitFor();
+ await page.click('.admin-local-cert summary');await page.click('#cert-view');
+ await page.locator('#cert-issue').waitFor();
+ assert.equal(calls.filter(v=>v.action==='certIssue').length,0);
+ page.once('dialog',d=>d.dismiss());await page.click('#cert-issue');
+ assert.equal(calls.filter(v=>v.action==='certIssue').length,0);
+ page.once('dialog',d=>d.accept());await page.click('#cert-issue');
+ await page.locator('#cert-info').filter({hasText:'cert.pem'}).waitFor();
+ assert.deepEqual(calls.at(-1),{action:'certIssue',expect:'certIssue',revision:'fixture-revision'});
+ await fits(page);await clean(page);
 });

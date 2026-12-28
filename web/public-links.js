@@ -107,7 +107,7 @@ const publicLinks=(()=>{
    ${s.externalCheck===false?`<p>${t('Чтобы появилась кнопка «Проверить из интернета», настройте службу проверки на отдельном VPS в сети Tailscale и подключите её к панели.','To enable “Check from the internet”, set up the check service on a separate VPS in your Tailscale network and connect it to this panel.')}</p>`:''}</details>`;
  }
  const limitReached=r=>r.exhausted||r.limit>0&&r.downloads>=r.limit;
- const receiveWarning=t('Отправитель сможет загрузить один файл. Содержимое папки и загруженный файл по этой ссылке недоступны.','The sender can upload one file. This link cannot list the folder or download its contents.');
+ const receiveWarning=t('Отправитель сможет добавлять файлы без доступа к содержимому папки.','The sender can upload files without listing or downloading folder contents.');
  const folderWarning=t('Ссылка откроет доступ ко всем файлам и вложенным папкам, включая те, которые вы добавите позже.','The link will give access to all files and subfolders, including those you add later.');
  function autoStatus(s,r,ready){
   if(!r.autoCheck)return '';
@@ -135,13 +135,15 @@ const publicLinks=(()=>{
     <div>${accessSummary(r)} · ${date(r.expires)}</div>
     <div class="muted small" data-pl="stats">${receive?t('Использовано','Used'):t('Скачиваний','Downloads')} · ${E(r.downloads)}${r.limit?' / '+E(r.limit):''}
      ${r.bytes!=null?` · ${receive?t('Принято','Received'):t('Передано','Sent')} ${E(bytes(r.bytes))}`:''}</div>
-    ${receive?`<div class="muted small">${t('До','Up to')} ${E(r.uploadMiB)} ${t('МиБ','MiB')} · <bdi>${E(r.uploadName)}</bdi></div>
+    ${receive?`<div class="muted small">${r.limit>1?t('Каждый файл до','Each file up to'):t('До','Up to')} ${E(r.uploadMiB)} ${t('МиБ','MiB')} · <bdi>${E(r.uploadName)}</bdi></div>
      ${exhausted?`<div class="muted small">${t('Проверьте файл на USB, затем отзовите ссылку для работы с папкой.','Check the file on USB, then revoke this link to manage the folder.')}</div>`:''}`:''}
     ${r.speedKiB?`<div class="muted small">${E(r.speedKiB)} ${t('КиБ/с','KiB/s')}</div>`:''}
     ${autoStatus(s,r,ready)}
     ${receive?'':`<div class="pl-domain-actions">
      ${button('delivery',t('Срок, скорость и пауза','Expiry, speed and pause'),'text-link')}
      ${r.protected&&!expired?button('people',t('Пользователи','Users')+' · '+(r.recipients?.length||1),'text-link'):''}
+     ${button('presentation',t('Страница и докачка','Page and resume'),'text-link')}
+     ${button('transfers',t('Активные скачивания','Active downloads')+' · '+(r.transfers?.length||0),'text-link')}
      ${button('journal',t('Журнал скачиваний','Download history'),'text-link')}</div>`}</div>
    <div class="actions">
     ${ready&&!warning&&!r.folder&&!receive?`<label class="check-row pl-page-choice"><input type="checkbox" data-pl="page"><span>${t('Страница с кнопкой скачивания','Page with a download button')}</span></label>`:''}
@@ -152,6 +154,7 @@ const publicLinks=(()=>{
      ready?button('check',t('Проверить ссылку','Check link')):''}
     <div class="pl-actions-secondary">${expired||receive?'':button('options',t('Параметры','Settings'),'text-link')}
      ${expired||r.folder||receive?'':button('replace',t('Заменить файл','Replace file'),'text-link')}
+     ${session.role==='owner'&&!r.folder&&!r.limit&&!r.paused&&!receive&&!r.expires&&!r.speedKiB&&!(r.recipients?.length>1)&&!r.recipients?.[0]?.speedKiB&&!r.recipients?.[0]?.limit&&ready&&!warning?`<button type="button" class="text-link" data-mirror-id="${E(r.id)}" data-mirror-revision="${E(s.revision)}">${t('Копия на VPS','VPS copy')}</button>`:''}
      ${button('revoke',t('Отозвать','Revoke'),'text-link')}</div></div>
    ${!expired&&warning?`<div class="pl-result note warn">${E(warning)} ${t('Нажмите «Изменить домен».','Select “Change domain”.')}</div>`:''}
    ${!expired&&r.mode==='keendns'&&!warning&&r.setup==='conflict'?`<div class="pl-result note warn">${t('Имя или порт заняты. Проверьте веб-приложения в разделе','Name or port in use. Review web applications under')} ${nativeLink()}.</div>`:''}
@@ -222,6 +225,100 @@ const publicLinks=(()=>{
    }catch{toast(t('Браузер запретил копирование. Проверьте разрешение.','Allow clipboard access in this browser.'),true)}
   };
  }
+ function presentation(root,r,submit){
+  const old=r.presentation||{};
+  let patch,logo=old.logo||'',pending=false,invalid=false;
+  confirm(root,t('Сохранить','Save'),`<h3>${t('Страница скачивания','Download page')} · <bdi>${E(r.name)}</bdi></h3>
+   <label>${t('Заголовок над именем файла','Page heading')}<input type="text" name="pageTitle" value="${E(old.title||'')}" maxlength="90"></label>
+   <div class="pl-logo-controls"><label>${t('Логотип PNG','PNG logo')}<input type="file" name="pageLogo" accept="image/png"></label>
+    ${button('clear-logo',t('Убрать логотип','Remove logo'),'text-link')}</div>
+   <div class="pl-person"><img data-pl="logo" width="56" height="56" alt="" hidden><bdi data-pl="sample"></bdi></div>
+   <div class="muted small">${t('PNG до 6 КиБ и 256 × 256 пикселей. Для файла передайте адрес страницы, для папки — обычную ссылку.','PNG up to 6 KiB and 256 × 256 pixels. Share the page URL for a file or the usual link for a folder.')}</div>
+   ${check('preview',t('Открывать в браузере','Allow browser preview'),t('PDF, фото, аудио и видео. Только для получателей без лимита скачиваний. Поддержка зависит от браузера.','PDF, images, audio and video on unlimited downloads only. Format support varies by browser.'),old.preview)}
+   ${check('resume',t('Разрешить докачку с лимитом','Allow resume with a quota'),t('В течение часа по запросу If-Range. Повтор с начала расходует новую попытку. После изменения ссылки или перезапуска докачка недоступна.','Resume with If-Range for one hour. Restarting from the beginning uses another slot. Link changes and panel restarts invalidate checkpoints.'),old.resume)}
+   ${check('archive',t('Сохранять журнал скачиваний','Save download history'),t('До 128 передач на накопителе Entware, включая логины и IP. Отключение удаляет архив этой ссылки.','Keep up to 128 transfers on the Entware drive, including usernames and IPs. Disabling clears this link’s archive.'),old.archive)}
+   <p class="small muted">${t('Изменения остановят текущие передачи.','Saving changes stops current transfers.')}</p>
+   <p class="note warn" role="alert" data-pl="warning" hidden></p>`,()=>submit({action:'presentation',id:r.id,presentation:patch}),box=>{
+    const fld=name=>$('[name='+name+']',box),field=fld('pageLogo'),img=control(box,'logo'),note=control(box,'warning');
+    let seq=0;
+    decorateFields(box);
+    function update(){
+     const title=fld('pageTitle').value;
+     patch={title,logo,preview:fld('preview').checked,resume:fld('resume').checked,archive:fld('archive').checked};
+     const long=new TextEncoder().encode(title).length>180;
+     note.hidden=!(invalid||long);
+     note.textContent=long?t('Сократите заголовок до 180 байт.','Shorten the heading to 180 bytes.'):t('Выберите PNG до 6 КиБ и 256 × 256 пикселей.','Choose a PNG up to 6 KiB and 256 × 256 pixels.');
+     const unchanged=Object.keys(patch).every(k=>patch[k]===(old[k]??(typeof patch[k]==='boolean'?false:'')));
+     control(box,'apply').disabled=long||invalid||pending||unchanged;
+     img.hidden=!logo;
+     if(logo)img.src='data:image/png;base64,'+logo;else img.removeAttribute('src');
+     control(box,'sample').textContent=title||r.name;
+     control(box,'clear-logo').disabled=!logo&&!invalid&&!pending;
+    }
+    control(box,'clear-logo').onclick=()=>{seq++;logo='';pending=false;invalid=false;field.value='';update()};
+    field.onchange=async()=>{
+     const file=field.files[0];if(!file)return;
+     const id=++seq;pending=true;invalid=false;update();
+     try{
+      if(file.type!=='image/png'||file.size>6144)throw Error();
+      const raw=new Uint8Array(await file.arrayBuffer());
+      if(raw.length<24||raw[0]!==137||String.fromCharCode(...raw.slice(1,4))!=='PNG')throw Error();
+      const size=new DataView(raw.buffer);if(size.getUint32(16)>256||size.getUint32(20)>256)throw Error();
+      const value=btoa(String.fromCharCode(...raw));
+      const probe=new Image();probe.src='data:image/png;base64,'+value;await probe.decode();
+      if(id===seq)logo=value;
+     }catch{if(id===seq)invalid=true}
+     finally{if(id===seq){pending=false;update()}}
+    };
+    box.oninput=box.onchange=update;update();
+   });
+ }
+ function transfers(root,r,revision){
+  const title=t('Активные скачивания','Active downloads');
+  confirm(root,t('Закрыть','Close'),`<h3>${title} · <bdi>${E(r.name)}</bdi></h3>
+   <p class="small muted">${t('Средняя скорость с начала запроса. Для фрагмента показан объём этого ответа.','Average speed since the request started. A partial response shows only that segment.')}</p>
+   <div data-pl="streams"></div><p data-pl="stream-error" class="note warn" hidden></p>`,()=>{},box=>{
+    const stream=control(box,'streams'),warning=control(box,'stream-error');
+    control(box,'back').hidden=true;
+    let timer,sequence=0;
+    const valid=()=>box.open&&root.isConnected&&box.isConnected;
+    const render=rows=>{
+     stream.innerHTML=rows.length?rows.map((entry,i)=>`<div class="pl-person">
+      <div><strong><bdi>${E(entry.login||t('Без пароля','Anonymous'))}</bdi></strong> · ${E(date(entry.started))}<div>
+       ${E(bytes(entry.bytes))} / ${E(bytes(entry.size))} · ${E(bytes(entry.speed))}${t('/с','/s')}</div>
+       <progress max="${E(entry.size||1)}" value="${E(entry.bytes)}" aria-label="${t('Передано','Sent')}"></progress></div>
+      ${button('stop-'+i,t('Остановить','Stop'),'text-link')}</div>`).join(''):`<p>${t('Сейчас никто не скачивает файлы.','No downloads in progress.')}</p>`;
+     rows.forEach((entry,i)=>{
+      control(box,'stop-'+i).onclick=()=>{
+       box.close();
+       confirm(root,t('Остановить скачивание','Stop download'),`<p>${E(entry.login||t('Без пароля','Anonymous'))} · ${E(r.name)}</p><p>${t('Остановка не возвращает потраченную попытку. Остальные скачивания продолжатся.','This does not restore a charged attempt. Other downloads will continue.')}</p>`,async()=>{
+        try{await api(endpoint,{action:'cancel-transfer',id:r.id,transfer:entry.id,revision,confirm:true});toast(t('Остановка запрошена.','Stop requested.'))}
+        catch(e){toast(message(e),true)}
+        if(root.isConnected&&$('#public-links')===root&&!$('dialog[open]',root))transfers(root,{...r,transfers:[]},revision);
+       });
+      };
+     });
+    };
+    async function poll(){
+     if(!valid())return;
+     const req=++sequence;
+     try{
+      if(!document.hidden){
+       const result=await api(endpoint,{action:'view',id:r.id});
+       if(valid()&&req===sequence){
+        const focus=document.activeElement?.dataset?.pl;
+        render(result.transfers||[]);
+        if(focus?.startsWith('stop-'))control(box,'apply').focus();
+        warning.hidden=true;
+       }
+      }
+     }catch(e){if(valid()){warning.textContent=message(e);warning.hidden=false;return}}
+     if(valid())timer=setTimeout(poll,2500);
+    }
+    render(r.transfers||[]);
+    timer=setTimeout(poll,50);box.addEventListener('close',()=>{clearTimeout(timer);sequence++});
+   });
+ }
  function delivery(root,r,submit){
   const local=unix=>{
    if(!unix)return '';
@@ -255,7 +352,8 @@ const publicLinks=(()=>{
  function journal(root,r){
   const rows=r.journal||[];
   confirm(root,t('Обновить','Refresh'),`<h3>${t('Журнал скачиваний','Download history')} · <bdi>${E(r.name)}</bdi></h3>
-   <p class="small muted">${t('Последние 128 передач по всем ссылкам с запуска панели. Показаны записи этого файла или папки. IP принадлежит подключившемуся прокси.','Last 128 transfers across all links since startup, filtered to this file or folder. The IP belongs to the connecting proxy.')}</p>
+   <p class="small muted">${t('Последние 128 передач по всем ссылкам, отфильтрованные для этой публикации.','Last 128 transfers across all links, filtered for this publication.')} ${r.presentation?.archive?t('Архив на накопителе Entware.','Saved on the Entware drive.'):t('В памяти до перезапуска.','In memory until restart.')}</p>
+   ${r.archiveError?`<p class="note warn">${t('Ошибка архива. Проверьте накопитель Entware.','Archive error. Check the Entware drive.')}</p>`:''}
    ${rows.length?rows.map(e=>`<div class="pl-person"><div><strong>${E(e.login||t('Без пароля','Anonymous'))}</strong> · ${E(date(e.time))}
      ${e.client?`<div>${t('Клиент по данным VPS','Client reported by VPS')} · ${E(e.client)}</div>`:''}<div class="small muted">${t('IP прокси','Proxy IP')} · ${E(e.peer||'—')}</div></div><div>${E(bytes(e.bytes))} · ${e.partial?t('Фрагмент','Partial'):e.complete?t('Завершено','Complete'):t('Прервано','Interrupted')}</div></div>`).join(''):`<p>${t('Скачиваний пока нет','No transfers yet')}</p>`}`,async()=>{
     try{const item=(await api(endpoint)).links.find(link=>link.id===r.id);if(root.isConnected&&item)journal(root,item)}
@@ -265,7 +363,9 @@ const publicLinks=(()=>{
  function people(root,r,submit){
   const users=r.recipients||[];
   const row=(user,i)=>`<div class="pl-person"><div><strong><bdi>${E(user.name)}</bdi></strong> ${i?'':t('· Основной','· Primary')}
-   <div class="muted small">${t('По лимиту','Charged')} · ${E(user.used)} / ${user.limit||'∞'}</div></div>
+   <div class="muted small">${t('По лимиту','Charged')} · ${E(user.used)} / ${user.limit||'∞'}</div>
+    ${user.speedKiB?`<div>${E(user.speedKiB)} ${t('КиБ/с','KiB/s')}</div>`:''}
+    ${r.folder?`<div><bdi>${E(user.subfolder||t('Вся папка','Entire folder'))}</bdi></div>`:''}</div>
    <div class="actions">${button('user-'+i,t('Изменить','Edit'),'text-link')}
     ${i?button('drop-'+i,t('Удалить','Remove'),'text-link'):''}</div></div>`;
   confirm(root,t('Добавить пользователя','Add user'),`<p><bdi>${E(r.name)}</bdi></p>
@@ -290,7 +390,9 @@ const publicLinks=(()=>{
     ${secretButtons()}<div id="pl-login-hint" class="muted small">${user?t('Если оставить поле пустым, пароль сохранится.','Leave blank to keep the current password.'):t('Укажите уникальный логин и пароль от 8 до 128 байт.','Choose a unique username and an 8–128 byte password.')}</div>`}
    <p role="status" id="pl-credentials-error" class="dialog-error"></p>
    <label>${t('Личный лимит скачиваний','Personal download limit')}<input type="number" name="quota" min="0" max="1000000" required value="${E(user?.limit||0)}"></label>
-   <p class="small muted">${t('0 — без личного лимита. Попытка учитывается с начала передачи. При лимите докачка отключена. Уже учтено','0 disables the individual limit. Transfers count from the start. No resume with a limit. Already charged')} · ${E(user?.used||0)}</p>
+   <label>${t('Личная скорость, КиБ/с','Personal speed, KiB/s')}<input type="number" name="personalSpeed" min="0" max="1048576" step="1" required value="${E(user?.speedKiB||0)}"></label>
+   ${r.folder&&!primary?`<label>${t('Только подпапка','Restrict to subfolder')}<input type="text" name="subfolder" maxlength="512" placeholder="${t('Вся папка','Entire folder')}" value="${E(user?.subfolder||'')}"></label><p class="small muted">${t('Путь внутри публикации, например Docs/2026. Оставив поле пустым, вы открываете весь каталог.','Relative path such as Docs/2026. A blank field gives access to the entire shared folder.')}</p>`:''}
+   <p class="small muted">${t('0 — без личного лимита. Попытка учитывается с начала передачи. Докачка включается в настройках страницы. Уже учтено','0 disables the individual limit. Transfers count from the start. Enable resume in page settings. Already charged')} · ${E(user?.used||0)}</p>
    <p data-pl="impact" hidden class="note warn">${t('Личный лимит уже исчерпан.','The personal limit has already been reached.')}</p>`,
     ()=>submit({action:'recipient',id:r.id,recipient}),box=>{
      const name=$('[name=username]',box),pass=$('[name=password]',box),quota=$('[name=quota]',box);
@@ -303,9 +405,15 @@ const publicLinks=(()=>{
       }
       const limit=Number(quota.value);
       recipient={mode:user?(pass?.value?'update':'quota'):'add',name:name.value,limit};
+      const speed=$('[name=personalSpeed]',box),sub=$('[name=subfolder]',box);
+      const personal=Number(speed.value),scope=sub?.value||'';
+      const changedSpeed=personal!==(user?.speedKiB||0),changedScope=scope!==(user?.subfolder||'');
+      if(changedSpeed)recipient.speedKiB=personal;
+      if(changedScope)recipient.subfolder=scope;
+      valid=valid&&speed.validity.valid&&(!scope||new TextEncoder().encode(scope).length<=512&&scope.split('/').every(part=>part&&part[0]!=='.'&&!part.includes('\\')));
       if(pass?.value)recipient.password=pass.value;
       control(box,'impact').hidden=!limit||limit>(user?.used||0);
-      control(box,'apply').disabled=!valid||!name.value||!quota.validity.valid||!!user&&!pass?.value&&limit===user.limit;
+      control(box,'apply').disabled=!valid||!name.value||!quota.validity.valid||!!user&&!pass?.value&&limit===user.limit&&!changedSpeed&&!changedScope;
      }
      box.oninput=box.onchange=update;update();
      box.addEventListener('close',()=>{if(pass)pass.value='';recipient=null});
@@ -316,7 +424,7 @@ const publicLinks=(()=>{
   return `<div class="serve-fields">
    <label>${t('Лимит скачиваний','Download limit')}<input type="number" name="limit" inputmode="numeric" min="0" max="1000000" step="1" value="${E(r.limit||'')}" placeholder="${t('Без ограничений','Unlimited')}" aria-describedby="pl-limit-hint"></label>
   </div>
-  <p id="pl-limit-hint" class="muted small">${t('Оставьте поле пустым или укажите 0 для неограниченного доступа. При лимите учитывается каждое начатое скачивание, докачка отключена. Для папки лимит общий.','Leave blank or enter 0 for unlimited downloads. With a limit, each started download counts and resume is disabled. A folder shares one limit across all files.')}</p>
+  <p id="pl-limit-hint" class="muted small">${t('Оставьте поле пустым или укажите 0 для неограниченного доступа. При лимите учитывается каждое начатое скачивание. Докачка настраивается отдельно. Для папки лимит общий.','Leave blank or enter 0 for unlimited downloads. With a limit, each started download counts. Resume is a separate option. A folder shares one limit across all files.')}</p>
   ${s.externalCheck||r.autoCheck?check('autoCheck',t('Проверять из интернета каждый час','Check from the internet every hour'),s.externalCheck?
    t('VPS получит только домен и одноразовый код. Проверка не расходует лимит.','The VPS receives only the domain and a one-time code. Checks do not count as downloads.'):
    t('Служба недоступна. Проверки возобновятся после подключения VPS.','Checks will resume when the VPS is available.'),r.autoCheck):''}`;
@@ -482,7 +590,7 @@ const publicLinks=(()=>{
    reset();
    root.innerHTML=`<div class="section-heading"><h2 id="public-title">${t('Публичные ссылки','Public links')} <span class="pill">${s.links.length}</span></h2>
     <div class="actions">${button('new',t('Создать ссылку','Create link'),'primary')}${button('request',t('Запросить файл','Request file'))}${button('reload',t('Обновить','Refresh'))}</div></div>
-    <p>${t('Поделитесь файлом или папкой с USB либо запросите один файл. Нужен HTTPS на роутере или VPS.','Share a USB file or folder, or request a single upload. HTTPS is required on the router or VPS.')}</p>
+    <p>${t('Поделитесь файлом или папкой с USB либо запросите до 16 файлов. Нужен HTTPS на роутере или VPS.','Share a USB file or folder, or request up to 16 files. HTTPS is required on the router or VPS.')}</p>
     ${s.externalCheck===true?`<p class="muted small">${t('Для проверки из интернета роутер отправляет на VPS только домен и одноразовый код. Ссылка, пароль и содержимое файла не передаются.','For an internet check, the router sends only the domain and a one-time code to the VPS. The link, password and file contents stay private.')}</p>`:''}
     ${dnsHint(s)}${help(s)}<p class="note warn" role="alert" hidden data-pl="error"></p>
     ${s.links.length?s.links.map((r,i)=>row(s,r,i)).join(''):`<p class="empty">${t('Нет публичных ссылок','No public links')}</p>`}`;
@@ -506,6 +614,8 @@ const publicLinks=(()=>{
     if(options)options.onclick=()=>settings(root,s,r,submit);
     if(!r.uploadMiB){
      control(node,'delivery').onclick=()=>delivery(root,r,submit);
+     control(node,'presentation').onclick=()=>presentation(root,r,submit);
+     control(node,'transfers').onclick=()=>transfers(root,r,s.revision);
      control(node,'journal').onclick=()=>journal(root,r);
      if(control(node,'people'))control(node,'people').onclick=()=>people(root,r,submit);
     }
@@ -549,6 +659,7 @@ const publicLinks=(()=>{
     if(secret&&updated?.protected)offerCopy(root,updated,data.recipient?.name||loginName(updated),secret);
     toast({
      recipient:t('Доступ пользователя обновлён.','User access updated.'),
+     presentation:t('Параметры страницы сохранены.','Page settings saved.'),
      delivery:t('Условия публикации сохранены.','Delivery settings saved.'),
      revoke:t('Ссылка отозвана','Link revoked'),
      options:t('Параметры ссылки сохранены.','Link settings saved.'),
@@ -624,7 +735,7 @@ const publicLinks=(()=>{
     <label>${request?t('Дата окончания','Expires'):t('Дата окончания (необязательно)','Expires (optional)')}<input type="datetime-local" name="expires" aria-describedby="pl-help"></label>
    </div>
    <p class="muted small" id="pl-help">${request?t('Передайте логин и пароль отдельно от ссылки. Ссылка действует не более 7 дней. Через VPS нужен HTTPS-прокси с POST на /u/.','Send the username and password separately from the link. The link can last up to 7 days. VPS requires HTTPS proxy support for POST to /u/.'):t('Время местное. Пустая дата означает бессрочный доступ.','Time is local. Leave the date empty for no expiry.')}</p>
-   ${request?`<div class="serve-fields"><label>${t('Максимальный размер, МиБ','Maximum size, MiB')}<input type="number" min="1" max="2048" step="1" name="uploadMiB" value="128" required></label></div>`:accessFields(s)}`}
+   ${request?`<div class="serve-fields"><label>${t('Максимальный размер, МиБ','Maximum size, MiB')}<input type="number" min="1" max="2048" step="1" name="uploadMiB" value="128" required></label><label>${t('Количество файлов','Number of files')}<input type="number" min="1" max="16" step="1" name="uploadCount" value="1" required></label></div>`:accessFields(s)}`}
    <p class="muted small" data-pl="file-hint">${t('Если файл находится в папке с общим доступом, сначала сохраните его копию в отдельной папке на USB.','If the file is in a shared folder, first copy it to a separate folder on USB.')}</p>
    <div data-pl="picker"></div>
    <p class="note warn" role="alert" hidden data-pl="error"></p>
@@ -687,7 +798,7 @@ const publicLinks=(()=>{
     const invalid=domainError(s,r);
     f.domain.setCustomValidity(saved?'':invalid);
     $('#pl-validation',form).textContent=r.domain&&invalid?saved?invalid+' '+t('Измените домен в списке ссылок или выберите новый адрес.','Change the domain in the links list or choose a new address.'):invalid:'';
-    ok=ok&&!missing&&!used&&!invalid&&(request?f.password.validity.valid&&f.expires.validity.valid&&f.uploadMiB.validity.valid:f.limit.validity.valid);
+    ok=ok&&!missing&&!used&&!invalid&&(request?f.password.validity.valid&&f.expires.validity.valid&&f.uploadMiB.validity.valid&&f.uploadCount.validity.valid:f.limit.validity.valid);
    }
    $('[type=submit]',form).disabled=!ok;
   }
@@ -718,10 +829,11 @@ const publicLinks=(()=>{
    if(credentials.password&&f.username.value)credentials.username=f.username.value;
    const summary=accessSummary({protected:!!credentials.password,username:credentials.username});
    if(request){
-    const uploadMiB=Number(f.uploadMiB.value);
+    const uploadMiB=Number(f.uploadMiB.value),count=Number(f.uploadCount.value);
     const payload={action:'request',...file,mode,domain,port,bind:mode==='vps'?'':bind,peer:mode==='vps'?peer:'',...credentials,expires,uploadMiB};
+    if(count>1)payload.uploadCount=count;
     confirm(root,t('Разрешить приём','Allow upload'),`<p><bdi>${E(file.path)}</bdi> · ${E(domain)} · ${modeName(mode)}</p>
-     <p>${t('Один файл до','One file up to')} ${E(uploadMiB)} ${t('МиБ','MiB')} · ${date(expires)}</p><p>${summary}</p>
+     <p>${count===1?t('Один файл до','One file up to'):count+t(' файлов, каждый до',' files, each up to')} ${E(uploadMiB)} ${t('МиБ','MiB')} · ${date(expires)}</p><p>${summary}</p>
      <p class="note warn">${receiveWarning} ${t('Доступ откроется через интернет по ссылке и паролю.','Anyone on the internet with the link and password can upload.')}</p>`,()=>submit(payload));
     return;
    }

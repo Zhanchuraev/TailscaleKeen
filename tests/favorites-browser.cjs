@@ -192,3 +192,24 @@ for (const width of [320,1280]) test('custom menu, recovery, shortcuts and profi
  await open();await page.click('#menu-layout [data-reset]');await page.click('#menu-layout [data-save]');
  assert.equal(await hidden.count(),0);
 });
+
+test('Essentials remembers the menu, mobile shortcuts respect visibility and search reveals advanced sections',async t=>{
+ const {page:p}=await fixture(t,320);
+ await p.click('#theme');
+ await p.selectOption('#navigation-mode select','basic');
+ await p.click('#appearance-close');
+ await p.waitForSelector('#phone-pages a[href="#fleet"]');
+ assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await p.reload();
+ await p.waitForSelector('#phone-pages a[href="#fleet"]');
+ await p.click('#menu');
+ const entry=p.locator('#nav a[data-page="awg"]');
+ assert.equal(await entry.isVisible(),false);
+ await p.fill('.nav-find input','AmneziaWG');
+ assert.equal(await entry.isVisible(),true);
+ await p.fill('.nav-find input','');
+ await p.keyboard.press('Escape');
+ await p.click('#theme');
+ await p.selectOption('#navigation-mode select','expert');
+ assert.equal(await p.locator('#phone-pages').isVisible(),false);
+});

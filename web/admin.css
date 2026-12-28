@@ -144,3 +144,18 @@
 #batch-list input[type=text]{min-width:0;width:100%}
 #batch-list,#care-key-list{max-height:min(52vh,500px);overflow:auto;padding-right:6px}
 #batch-list .check-row span{min-width:0;overflow-wrap:anywhere}
+
+#admin-shell .admin-cloud-tools .outlined-field{max-width:320px}
+#admin-shell .admin-cloud-tools .section-heading{align-items:flex-end;margin-bottom:18px}
+#admin-shell .admin-cloud-tools .section-heading>div{max-width:100%}
+#admin-shell .admin-cloud-tools [hidden]{display:none}
+#admin-shell .admin-cloud-events{max-height:34vh;overflow-y:auto;margin:14px 0;padding-right:6px}
+#admin-shell .admin-cloud-events .check-row{min-height:32px;overflow-wrap:anywhere}
+#admin-shell .admin-cloud-events .check-row span{min-width:0}
+#admin-shell .admin-local-cert{padding:16px 0;border-top:1px solid var(--line);margin-top:24px}
+#admin-shell .admin-local-cert p{max-width:72ch;overflow-wrap:anywhere}
+#admin-shell .admin-local-cert code{white-space:normal;user-select:all;overflow-wrap:anywhere}
+#admin-shell #cloud-create{margin-bottom:16px}
+
+#admin-shell .admin-profile-switch{min-width:0;width:min(380px,100%);max-width:100%}
+#admin-shell .admin-header .outlined-field{min-width:0;max-width:100%}

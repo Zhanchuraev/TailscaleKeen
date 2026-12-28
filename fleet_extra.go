@@ -10,6 +10,7 @@ import (
 // Extra permissions never follow from a network role. omitzero on the grant
 // keeps a legacy access file and its revision unchanged until explicitly edited.
 type fleetExtras struct {
+	Packages bool `json:"packages,omitempty"`
 	Topology bool `json:"topology,omitempty"`
 	Probe    bool `json:"probe,omitempty"`
 	Files    bool `json:"files,omitempty"`
@@ -36,10 +37,16 @@ var fleetLocalExtras = fleetExtras{Probe: true, Files: true, Publish: true, Serv
 
 func (x fleetExtras) valid() bool { return !x.Publish || x.Files }
 func (x fleetExtras) covers(next fleetExtras) bool {
+	if next.Packages && !x.Packages {
+		return false
+	}
 	return (!next.Topology || x.Topology) && (!next.Probe || x.Probe) && (!next.Files || x.Files) && (!next.Publish || x.Publish) && (!next.Services || x.Services)
 }
 func (x fleetExtras) label() string {
 	var names []string
+	if x.Packages {
+		names = append(names, "Обновление утилит Entware")
+	}
 	if x.Files {
 		names = append(names, "USB и Taildrop")
 	}
@@ -73,6 +80,8 @@ func (x fleetExtras) allows(kind, role string) bool {
 		return false
 	}
 	switch kind {
+	case "packages":
+		return role == "admin" && x.Packages
 	case "topology":
 		return role == "admin" && x.Topology
 	case "files":
@@ -120,11 +129,13 @@ func (c fleetExtraCommand) valid() bool {
 		return false
 	}
 	switch c.Kind {
+	case "packages":
+		return hubPackageRequest(c.Params)
 	case "topology":
 		return len(c.Params) == 1 && c.Params["action"] == "paths"
 	case "probe":
 		host := gs(c.Params, "host")
-		return len(c.Params) == 2 && gs(c.Params, "action") == "head" && host != "" && len(host) <= 253 && siteDomain(host) == host && proxyWebName(host) == host
+		return len(c.Params) == 2 && (gs(c.Params, "action") == "head" || gs(c.Params, "action") == "sample") && host != "" && len(host) <= 253 && siteDomain(host) == host && proxyWebName(host) == host
 	case "files", "services", "route-sync":
 		return true // Dedicated dispatchers enforce per-action schemas.
 	case "journal":
@@ -144,6 +155,11 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 	var data any
 	var err error
 	switch c.Kind {
+	case "packages":
+		if !rights.Packages {
+			return &fleetExtraResult{Error: "denied"}
+		}
+		data, err = s.hubPackages(ctx, c.Params)
 	case "topology":
 		if !rights.Topology {
 			return &fleetExtraResult{Error: "denied"}
@@ -164,7 +180,19 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 		if !rights.Probe {
 			return &fleetExtraResult{Error: "denied"}
 		}
-		data = diagnoseSite(ctx, gs(c.Params, "host"), snap, s.tun)
+		if gs(c.Params, "action") == "sample" {
+			// A HEAD grant never opts a panel into downloading traffic.
+			opts, e := s.toolSettings(lanPeerRealm(snap))
+			if e != nil || !opts.AllowSample {
+				return &fleetExtraResult{Error: "denied"}
+			}
+			if !s.tools.sampleGate.take(time.Now()) {
+				return &fleetExtraResult{Error: "busy"}
+			}
+			data = sampleWebsite(ctx, gs(c.Params, "host"))
+		} else {
+			data = diagnoseSite(ctx, gs(c.Params, "host"), snap, s.tun)
+		}
 	case "route-sync":
 		data, err = s.acceptRouteExchange(snap, source, c.Params)
 	case "journal":
@@ -225,7 +253,9 @@ func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
 	var out *fleetExtraResult
 	self := idOf(gm(snap, "self"))
 	if id == self {
-		out = s.runFleetExtra(ctx, snap, id, cmd, fleetLocalExtras)
+		rights := fleetLocalExtras
+		rights.Packages = true
+		out = s.runFleetExtra(ctx, snap, id, cmd, rights)
 	} else {
 		addr := catalogPeer(snap, id)
 		if !addr.IsValid() {

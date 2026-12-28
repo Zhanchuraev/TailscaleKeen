@@ -567,6 +567,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet, http.MethodHead:
 		a.write(w, r, a.doGet(r))
 	case http.MethodPost:
+		if r.URL.Path == "/api/usb-replica" || r.URL.Path == "/api/fleet-hub" {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(dropTimeout + time.Minute))
+		}
 		a.write(w, r, a.doPost(r))
 	default:
 		a.write(w, r, jsonReply(405, M{"error": "Метод не поддерживается"}))
@@ -934,7 +937,19 @@ func (a *App) doPost(r *http.Request) (response reply) {
 		result, err = svc.routeSync(r.Context(), data)
 	case path == "/api/backup-schedule":
 		result, err = svc.backupSchedule(r.Context(), data)
+	case path == "/api/fleet-hub" || path == "/api/usb-replica":
+		if session.role != "owner" || r.URL.RawQuery != "" {
+			return errReply(E(fleetDenied, 403), generic)
+		}
+		if path == "/api/fleet-hub" {
+			result, err = svc.fleetHub(r.Context(), data)
+		} else {
+			result, err = svc.usbReplica(r.Context(), data)
+		}
 	case path == "/api/fleet-extra":
+		if gs(data, "kind") == "packages" && session.role != "owner" {
+			return errReply(E(fleetDenied, 403), generic)
+		}
 		if gs(data, "kind") == "route-sync" {
 			return errReply(E(fleetDenied, 403), generic)
 		}
@@ -971,9 +986,9 @@ func (a *App) doPost(r *http.Request) (response reply) {
 		rp.cookie = clearCookie
 		return rp
 	case path == "/api/actions/plan":
-		result, err = svc.plan(data)
+		result, err = svc.planFor(data, session.role == "owner")
 		if conflict, ok := err.(*listConflictError); ok && gs(data, "action") == "public_routes" {
-			return jsonReply(409, M{"error": listOverlap, "route_conflict": conflict.rows})
+			return jsonReply(409, M{"error": listOverlap, "route_conflict": conflict.rows, "route_conflicts": conflict.groups})
 		}
 	case path == "/api/awg/generate", path == "/api/awg/export":
 		if len(data) != 0 {

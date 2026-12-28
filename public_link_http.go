@@ -79,7 +79,7 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		return
 	}
 	grant := h.grant(token)
-	if grant == nil || (grant.link.UploadMiB > 0) != upload || upload && sub || grant.ctx.Err() != nil || grant.link.expired() || h.dead.Load() || grant.link.spent(grant.count.Load()) || sub && !grant.link.Folder && (child != "page" || len(r.Header.Values("Range")) != 0) {
+	if grant == nil || (grant.link.UploadMiB > 0) != upload || upload && sub || grant.ctx.Err() != nil || grant.link.expired() || h.dead.Load() || grant.link.spent(grant.count.Load()) && !grant.link.Presentation.Resume || sub && !grant.link.Folder && child != "preview" && (child != "page" || len(r.Header.Values("Range")) != 0) {
 		reject()
 		return
 	}
@@ -88,7 +88,7 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 			reject()
 			return
 		}
-		if !grant.upload.allow(time.Now()) {
+		if !grant.upload.permit(time.Now(), max(8, int(grant.link.Limit)*3+2)) {
 			http.Error(w, "Busy", http.StatusTooManyRequests)
 			return
 		}
@@ -125,7 +125,13 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 			http.Error(w, "Password required", 401)
 			return
 		}
-		if view, count := grant.pageQuota(r); view.spent(count) {
+	}
+	if view, count := grant.pageQuota(r); view.spent(count) {
+		login := ""
+		if l.Password != "" {
+			login, _, _ = r.BasicAuth()
+		}
+		if tag, _ := grant.resumes.resume(r, login, "", false); !l.Presentation.Resume || tag == "" {
 			reject()
 			return
 		}
@@ -156,9 +162,15 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 			return
 		}
 		if !post {
+			l.Downloads = grant.count.Load()
 			l.uploadPage(w, r)
 			return
 		}
+		if !grant.receiving.CompareAndSwap(false, true) {
+			http.Error(w, "Busy", http.StatusConflict)
+			return
+		}
+		defer grant.receiving.Store(false)
 		s.receivePublicFile(v, f, h, grant, w, r, caller)
 		return
 	}
@@ -169,7 +181,7 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		}
 		return
 	}
-	if sub {
+	if sub && child != "preview" {
 		view, count := grant.pageQuota(r)
 		if grant.ctx.Err() != nil || view.spent(count) {
 			reject()
@@ -178,12 +190,16 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		view.filePage(w, r, count)
 		return
 	}
-	s.servePublicFile(grant, w, r, f, l)
+	s.servePublicFile(grant, w, r, f, l, child == "preview")
 }
 
 // Unlimited links count completed 200 responses. Limited links charge
 // at the start of a GET, including an interrupted download.
 type linkWriter struct {
+	transfer        *linkTransfer
+	personal        *linkPacer
+	personalSpeed   int
+	resumable       bool
 	limited         bool
 	stream, request context.Context
 	reserve         func() bool
@@ -197,7 +213,9 @@ type linkWriter struct {
 func (w *linkWriter) WriteHeader(n int) {
 	if w.status == 0 {
 		if w.limited {
-			w.Header().Set("Accept-Ranges", "none")
+			if !w.resumable {
+				w.Header().Set("Accept-Ranges", "none")
+			}
 			if n == http.StatusOK && w.reserve != nil && !w.reserve() {
 				w.status = http.StatusNotFound
 				w.denied = true
@@ -227,9 +245,12 @@ func (w *linkWriter) Write(b []byte) (int, error) {
 		size := len(b)
 		if speed := w.grant.link.SpeedKiB; speed > 0 {
 			size = min(size, speed*128)
-			if !w.grant.pace.wait(w.stream, w.request, size, speed) {
-				return sent, io.ErrClosedPipe
-			}
+		}
+		if w.personalSpeed > 0 {
+			size = min(size, w.personalSpeed*128)
+		}
+		if !w.paceChunk(size) {
+			return sent, io.ErrClosedPipe
 		}
 		if w.stream.Err() != nil || w.request.Err() != nil {
 			return sent, io.ErrClosedPipe
@@ -237,6 +258,9 @@ func (w *linkWriter) Write(b []byte) (int, error) {
 		_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(45 * time.Second))
 		n, e := w.ResponseWriter.Write(b[:size])
 		w.written += int64(n)
+		if w.transfer != nil {
+			w.transfer.sent.Add(int64(n))
+		}
 		sent += n
 		if e != nil {
 			return sent, e
@@ -248,13 +272,45 @@ func (w *linkWriter) Write(b []byte) (int, error) {
 	}
 	return sent, nil
 }
-func (s *Service) servePublicFile(g *linkGrant, w http.ResponseWriter, r *http.Request, f *os.File, l publicLink) {
+func (s *Service) servePublicFile(g *linkGrant, w http.ResponseWriter, r *http.Request, f *os.File, l publicLink, preview bool) {
 	name := path.Base(l.Path)
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-	// Keep a stable URL across replacements, but invalidate stale range requests.
-	w.Header().Set("ETag", `"`+policyRevision(M{"id": l.ID, "path": l.Path, "volume": l.Volume, "size": l.Size, "mtime": l.Modified})+`"`)
-	ctx := g.ctx
+	login := ""
+	if l.Password != "" {
+		login, _, _ = r.BasicAuth()
+	}
+	_, quota := l.lookupLogin(login)
+	limited := l.Limit > 0 || quota != nil && quota.Limit > 0
+	disposition, kind := "attachment", "application/octet-stream"
+	if preview {
+		if kind = l.preview(f, name); limited || kind == "" {
+			http.NotFound(w, r)
+			return
+		}
+		disposition = "inline"
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	}
+	object := policyRevision(M{"id": l.ID, "path": l.Path, "volume": l.Volume, "size": l.Size, "mtime": l.Modified})
+	etag := `"` + object + `"`
+	resume := limited && l.Presentation.Resume && r.Method == http.MethodGet
+	offset := int64(0)
+	if resume {
+		if len(r.Header.Values("If-Range")) > 0 || (r.Header.Get("Range") != "" && r.Header.Get("Range") != "bytes=0-") {
+			etag, offset = g.resumes.resume(r, login, object, true)
+			if etag == "" || offset <= 0 || offset >= l.Size {
+				http.NotFound(w, r)
+				return
+			}
+		} else {
+			etag = `"` + randHex(20) + `"`
+		}
+	}
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Content-Type", kind)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": name}))
+	ctx, abort := context.WithCancel(g.ctx)
+	defer abort()
 	if l.Expires > 0 {
 		c, cancel := context.WithDeadline(ctx, time.Unix(l.Expires, 0))
 		defer cancel()
@@ -271,14 +327,15 @@ func (s *Service) servePublicFile(g *linkGrant, w http.ResponseWriter, r *http.R
 			<-done
 		}
 	}()
-	login := ""
-	if l.Password != "" {
-		login, _, _ = r.BasicAuth()
+	out := &linkWriter{ResponseWriter: w, grant: g, limited: limited, stream: ctx, request: r.Context(), resumable: resume}
+	if quota != nil && quota.SpeedKiB > 0 {
+		out.personal = &g.accountPace[l.accountSlot(login)]
+		out.personalSpeed = quota.SpeedKiB
 	}
-	_, quota := l.lookupLogin(login)
-	limited := l.Limit > 0 || quota != nil && quota.Limit > 0
-	out := &linkWriter{ResponseWriter: w, grant: g, limited: limited, stream: ctx, request: r.Context()}
-	if limited {
+	if offset > 0 {
+		out.reserve = func() bool { return false }
+	}
+	if limited && offset == 0 {
 		r = r.Clone(r.Context())
 		r.Header.Del("Range")
 		r.Header.Del("If-Range")
@@ -286,11 +343,20 @@ func (s *Service) servePublicFile(g *linkGrant, w http.ResponseWriter, r *http.R
 			out.reserve = func() bool { return s.reserveLinkDownload(g, login) }
 		}
 	}
+	if r.Method == http.MethodGet {
+		active := &s.shares.public.transfers
+		out.transfer = active.begin(l, login, offset, abort)
+		defer active.end(out.transfer)
+	}
 	http.ServeContent(out, r, name, time.Unix(0, l.Modified), f)
 	if g.traffic != nil && r.Method == http.MethodGet && (out.status == 200 || out.status == 206) {
 		g.traffic.Add(out.written)
 	}
-	complete := out.written == l.Size && ctx.Err() == nil && r.Context().Err() == nil
+	complete := offset+out.written == l.Size && ctx.Err() == nil && r.Context().Err() == nil
+	if resume && !out.transfer.stopped.Load() && (out.status == 200 || out.status == 206) && offset+out.written < l.Size && out.written > 0 && ctx.Err() == nil {
+		g.resumes.save(etag, login, object, offset, offset+out.written)
+	}
+
 	if r.Method == http.MethodGet && (out.status == 200 || out.status == 206) {
 		s.shares.public.journal.record(&l, r, out, login, complete)
 	}

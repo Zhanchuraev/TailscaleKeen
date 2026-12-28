@@ -8,6 +8,28 @@ const panelFavorites = (() => {
     let key = '', items = new Set(), folded = false, toggle, group;
 
     let hidden = new Set(), menuButton, menuDialog, filter, compact = false;
+    let quick, mode, basic = false;
+    const common = ['overview','monitor','exit','peers','files','routes','publish','fleet','system','diagnostics'];
+    function installModes() {
+        const label=document.createElement('label');
+        label.id='navigation-mode';
+        label.append(text('Режим меню','Navigation mode'));
+        mode=document.createElement('select');
+        mode.innerHTML='<option value="basic">'+text('Основные разделы','Essentials')+'</option><option value="expert">'+text('Экспертный','Expert')+'</option>';
+        mode.onchange=()=>{
+            basic=mode.value==='basic';
+            try {localStorage.setItem(menuKey()+':mode',mode.value)} catch {}
+            applyMenu();
+        };
+        label.append(mode);
+        $('#appearance .drawer-links').before(label);
+        quick=document.createElement('nav');
+        quick.id='phone-pages';
+        quick.setAttribute('aria-label',text('Быстрый переход','Shortcuts'));
+        quick.innerHTML=[['overview','monitor',text('Обзор','Overview')],['peers','devices',text('Клиенты','Clients')],['files','folder',text('Файлы','Files')],['fleet','lan',text('Роутеры','Routers')]].map(([id,symbol,name])=>
+            '<a href="#'+id+'">'+(symbol==='folder'?'<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M2 5h8l2 3h10v12H2z"/></svg>':icon(symbol))+'<span>'+name+'</span></a>').join('');
+        $('#app').append(quick);
+    }
     function filterMenu() {
         const query = filter?.value.trim().toLocaleLowerCase() || '';
         let count = 0;
@@ -16,8 +38,9 @@ const panelFavorites = (() => {
             const title = $('.nav-group-title', section)?.textContent || '';
             for (const a of $$('a', section)) {
                 const show = !query || (title+' '+a.textContent).toLocaleLowerCase().includes(query);
+                a.classList.toggle('nav-expert', basic&&!query&&a.dataset.page!==page&&!!a.dataset.page&&!common.includes(a.dataset.page));
                 a.classList.toggle('nav-miss', !show);
-                if (show && !a.classList.contains('nav-hidden')) { matched = true; count++; }
+                if (show && !a.matches('.nav-hidden,.nav-expert,[hidden]')) { matched = true; count++; }
             }
             section.classList.toggle('nav-miss', !!query && !matched);
         }
@@ -39,7 +62,7 @@ const panelFavorites = (() => {
             if (e.key === 'Escape' && filter.value) {
                 e.preventDefault(); e.stopPropagation(); filter.value = ''; filterMenu();
             } else if (e.key === 'Enter' && filter.value.trim()) {
-                const first = $('#nav a[data-page]:not(.nav-hidden):not(.nav-miss)');
+                const first = $('#nav a[data-page]:not(.nav-hidden):not(.nav-miss):not([hidden])');
                 if (first) { e.preventDefault(); first.click(); }
             }
         };
@@ -53,11 +76,24 @@ const panelFavorites = (() => {
     function readMenu() {
         let ids;
         compact = false;
+        basic = false;
+        try {basic=localStorage.getItem(menuKey()+':mode')==='basic'} catch {}
         try { compact = localStorage.getItem(menuKey()+':compact') === '1'; } catch {}
         try { ids = JSON.parse(localStorage.getItem(menuKey())); } catch {}
         hidden = new Set(Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && available(id)) : []);
     }
     function applyMenu() {
+        if(mode)mode.value=basic?'basic':'expert';
+        document.documentElement.classList.toggle('nav-basic',basic);
+        if(quick) {
+            quick.hidden=!basic||session.role==='viewer';
+            for(const a of $$('a',quick)){
+                const id=a.hash.substring(1);
+                a.hidden=hidden.has(id);
+                if(id===page)a.setAttribute('aria-current','page');
+                else a.removeAttribute('aria-current');
+            }
+        }
         $('#nav').classList.toggle('nav-compact', compact);
         for (const link of navLinks()) {
             link.classList.toggle('nav-hidden', hidden.has(link.dataset.page) && link.dataset.page !== page);
@@ -106,6 +142,10 @@ const panelFavorites = (() => {
         dialog.showModal();
     }
     function reset() {
+        quick?.remove();mode?.closest('#navigation-mode')?.remove();
+        mode=quick=null;basic=false;
+        document.documentElement.classList.remove('nav-basic');
+        $$('#nav .nav-expert').forEach(el=>el.classList.remove('nav-expert'));
         menuDialog?.remove();
         menuButton?.remove();
         menuDialog = menuButton = null;
@@ -196,6 +236,7 @@ const panelFavorites = (() => {
         key = account;
         addFilter();
         readMenu();
+        installModes();
         menuButton = document.createElement('button');
         menuButton.id = 'menu-customize';
         menuButton.className = 'text-link';
@@ -223,7 +264,7 @@ const panelFavorites = (() => {
     }
 
     window.addEventListener('storage', event => {
-        if (key && (event.key === menuKey() || event.key === menuKey()+':compact' || event.key === null)) { readMenu(); applyMenu(); }
+        if (key && (event.key === menuKey() || event.key === menuKey()+':mode' || event.key === menuKey()+':compact' || event.key === null)) { readMenu(); applyMenu(); }
         if (!key || (event.key !== key && event.key !== null)) return;
         const active = group?.contains(document.activeElement);
         read();

@@ -155,3 +155,53 @@
  #menu-layout .menu-choices{overflow:visible}
  .nav-find{padding-block:4px}
 }
+
+/* Navigation is per account. Search and favourites stay reachable in both layouts. */
+#nav a.nav-expert,#phone-pages{display:none!important}
+#navigation-mode {display:block;margin:16px 0}
+#navigation-mode select{max-width:100%;width:100%}
+#nav .nav-group:not(#nav-favorites):not(:has(a[data-page]:not([hidden],.nav-hidden,.nav-expert,.nav-miss))){display:none}
+#nav .nav-group a[aria-current=page]{box-shadow:inset 3px 0 var(--blue);background:color-mix(in srgb,var(--blue) 10%,var(--sidebar));color:var(--link);font-weight:500}
+#nav .nav-group a:not([aria-current]):hover{background-color:color-mix(in srgb,var(--blue) 6%,var(--sidebar))}
+#nav .nav-group-title{letter-spacing:.012em}
+#nav.nav-filtered .nav-group a.nav-miss{display:none!important}
+.hub-menu{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:18px 0}
+.hub-menu button[aria-pressed=true]{background:var(--action);color:var(--blue-text);border-color:var(--action)}
+.hub-menu select{max-width:100%;width:auto;min-width:0}
+.hub-content{min-width:0;max-width:100%}
+.hub-content section{padding-block:12px;border-top:1px solid var(--line)}
+.hub-content section h3{margin:0;overflow-wrap:anywhere}
+.hub-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:16px;padding:12px 0}
+.hub-grid fieldset{margin:0;min-width:0;border:1px solid var(--line);border-radius:4px;padding:8px 16px}
+.hub-grid legend{padding-inline:6px;color:var(--muted)}
+.hub-content .check-row{min-height:36px;overflow-wrap:anywhere}
+.replica-dialog{width:min(500px,calc(100vw - 24px));overflow-wrap:anywhere}
+.replica-dialog label{display:block;margin-block:14px}
+.replica-dialog :is(input,textarea,select){max-width:100%;width:100%}
+.replica-dialog [role=alert]:empty{display:none}
+[data-replica-manager]{margin-top:16px}
+@media(max-width:760px) {
+ .hub-menu{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .hub-menu select,.hub-menu .outlined-field{grid-column:1/-1;width:100%}
+ .hub-menu button,.hub-content .check-row,.hub-content button{height:auto;min-height:44px;min-width:0;white-space:normal;padding-inline:8px}
+ #fleet-content .fleet-hub,#fleet-content .fleet-hub :is(tbody,tr){display:block;width:100%}
+ #fleet-content .fleet-hub thead{display:none}
+ #fleet-content .fleet-hub tr{padding:10px 0;border-bottom:1px solid var(--line)}
+ #fleet-content .fleet-hub td{width:100%;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0;white-space:normal;border:none;overflow-wrap:anywhere}
+ #fleet-content .fleet-hub td[data-label]::before{content:attr(data-label);color:var(--muted);font-size:13px}
+ #fleet-content .fleet-hub td small{width:100%;text-align:right}
+ #main .serve-tabs button{min-height:44px}
+ #main .hub-content :is(input[type=text],select),.replica-dialog :is(input,select,textarea){font-size:16px}
+}
+@media(max-width:760px) and (min-height:480px){
+ .nav-basic #app:has(#phone-pages:not([hidden])) #main{padding-bottom:calc(86px + env(safe-area-inset-bottom))}
+ .nav-basic #app:not(:has(.sidebar.open)):not(:has(input:focus,textarea:focus)) #phone-pages:not([hidden]){
+  position:fixed;bottom:0;left:0;right:0;display:flex!important;align-items:stretch;z-index:6;
+  padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background:var(--bg);border-top:1px solid var(--line)
+ }
+ #phone-pages a:not([hidden]){display:flex;flex:1;align-items:center;justify-content:center;flex-direction:column;gap:3px;min-height:58px;font-size:12px;text-decoration:none;color:var(--muted)}
+ #phone-pages a[aria-current]{color:var(--link);box-shadow:inset 0 2px var(--blue)}
+ .nav-basic #toasts{bottom:calc(70px + env(safe-area-inset-bottom))}
+}
+@media(prefers-reduced-motion:reduce){.hub-menu button,#nav a,#phone-pages a{transition:none}}

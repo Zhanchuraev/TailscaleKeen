@@ -118,6 +118,9 @@ func (a *adminAPI) policyIssues(body []byte) []M {
 // Only these three calls are possible. Never follow a redirect or expose
 // file paths, credentials, arbitrary headers or the full problem body.
 func (a *adminAPI) requestPolicy(text, rev string, check bool) (doc adminPolicyDocument, issues []M, err error) {
+	if a.cloud {
+		return a.cloudPolicy(text, rev, check)
+	}
 	method, path := http.MethodGet, "/policy"
 	var body io.Reader
 	if text != "" {
@@ -386,6 +389,9 @@ func (a *adminAPI) policyRequest(q adminRequest) (any, error) {
 	if apply && !writable {
 		return nil, errPolicyReadOnly
 	}
+	if a.cloud && (!cloudObject(q.Policy) || strings.Contains(q.Policy, adminRoomHeader) || strings.Contains(q.Policy, adminPeerMarker)) {
+		return nil, errAdminRequest
+	}
 	rooms, err := readAdminRooms(q.Policy)
 	if err != nil {
 		return nil, err
@@ -461,7 +467,10 @@ func (a *adminAPI) policyRequest(q adminRequest) (any, error) {
 	if rooms != nil && err == nil && readback.Policy != nil && *readback.Policy != q.Policy {
 		return nil, errRoomSave
 	}
-	if err != nil || readback.Mode != "database" || readback.Revision != saved.Revision || *readback.Policy != q.Policy {
+	if a.cloud && saved.Revision == "" {
+		saved.Revision = readback.Revision
+	}
+	if err != nil || readback.Mode != "database" || readback.Revision == current.Revision || readback.Revision != saved.Revision || *readback.Policy != q.Policy {
 		return nil, errPolicyUnknown
 	}
 	stage.Revision = saved.Revision

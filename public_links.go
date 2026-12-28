@@ -28,6 +28,7 @@ type linkOrigin struct {
 	Realm  string
 }
 type publicLink struct {
+	Presentation linkPresentation `json:",omitzero"`
 	linkOrigin
 	ID, Token, Password                string
 	Username                           string `json:",omitempty"`
@@ -170,7 +171,7 @@ func (c linkConfig) validate() error {
 		if !l.validDelivery() || l.Username != "" && (l.Password == "" || !validLinkUsername(l.Username)) {
 			return E("link_invalid")
 		}
-		if l.UploadMiB != 0 && (!l.Folder || l.Password == "" || l.Expires <= 0 || l.Limit != 1 || l.Downloads > 1 || l.AutoCheck || l.UploadMiB < 1 || l.UploadMiB > 2048) {
+		if l.UploadMiB != 0 && (!l.Folder || l.Password == "" || l.Expires <= 0 || l.Limit < 1 || l.Limit > 16 || l.Downloads > l.Limit || l.AutoCheck || l.UploadMiB < 1 || l.UploadMiB > 2048) {
 			return E("link_invalid")
 		}
 		if l.Folder {
@@ -294,6 +295,15 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 		} else if _, exists := data["username"]; exists {
 			return c, nil, E("link_invalid")
 		}
+		amount := 1
+		if raw, set := data["uploadCount"]; set && upload {
+			n, ok := nativeInteger(raw, 1, 16)
+			if !ok {
+				return c, nil, E("link_request")
+			}
+			size--
+			amount = n
+		}
 		if upload && size != 13 || !upload && size != 12 && size != 15 {
 			return c, nil, E("link_invalid")
 		}
@@ -317,7 +327,7 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 			if !ok || pwd == "" || exp == 0 || int64(exp) > time.Now().Add(7*24*time.Hour).Unix() {
 				return c, nil, E("link_request")
 			}
-			l.Folder, l.UploadMiB, l.Limit = true, cap, 1
+			l.Folder, l.UploadMiB, l.Limit = true, cap, int64(amount)
 		}
 		if size == 15 {
 			folder, ok := data["folder"].(bool)
@@ -350,6 +360,22 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 			return c, nil, e
 		}
 		return next, &next.Links[index], nil
+	} else if action == "presentation" {
+		l := &next.Links[index]
+		a := gm(data, "presentation")
+		archive, ok1 := a["archive"].(bool)
+		preview, ok2 := a["preview"].(bool)
+		resume, ok3 := a["resume"].(bool)
+		title, ok4 := a["title"].(string)
+		logo, ok5 := a["logo"].(string)
+		if len(data) != 5 || len(a) != 5 || !(ok1 && ok2 && ok3 && ok4 && ok5) || l.UploadMiB != 0 {
+			return c, nil, E("link_invalid")
+		}
+		l.Presentation = linkPresentation{Archive: archive, Preview: preview, Resume: resume, Title: title, Logo: logo}
+		if err := next.validate(); err != nil {
+			return c, nil, err
+		}
+		return next, l, nil
 	} else if action == "recipient" || action == "delivery" {
 		l := &next.Links[index]
 		if len(data) != 5 || l.UploadMiB > 0 {
@@ -451,6 +477,9 @@ func linkDomainHint(status, config string) string {
 	return linkDomain("files." + name + "." + domain + port)
 }
 func (s *Service) publicLinks(data M) (M, error) {
+	if gs(data, "action") == "view" && len(data) == 2 && linkIDPattern.MatchString(gs(data, "id")) {
+		return M{"transfers": s.shares.public.transfers.rows(gs(data, "id"))}, nil
+	}
 	if gs(data, "action") == "check" || gs(data, "action") == "external-check" {
 		return s.checkPublicLink(data)
 	}
@@ -480,6 +509,12 @@ func (s *Service) publicLinks(data M) (M, error) {
 	lan := linkLAN()
 	disks, _ := usbDisks()
 	if data != nil {
+		if gs(data, "action") == "cancel-transfer" {
+			if len(data) != 5 || data["confirm"] != true || gs(data, "revision") != cfg.revision() || !a.public.transfers.stop(gs(data, "id"), gs(data, "transfer")) {
+				return nil, E("link_changed", 409)
+			}
+			return M{"stopped": true}, nil
+		}
 		next, link, e := cfg.change(data, snap, lan, disks)
 		if e != nil {
 			return nil, e
@@ -544,6 +579,7 @@ func (s *Service) publicLinks(data M) (M, error) {
 		ip = addr.String()
 	}
 	peers, _ := lanServicePeerRows(snap)
+	s.syncLinkJournal(cfg, false)
 	rows := make([]M, 0, len(cfg.Links))
 	for _, l := range cfg.Links {
 		f, e := l.open(disks)
@@ -564,6 +600,9 @@ func (s *Service) publicLinks(data M) (M, error) {
 			row["recipients"], row["speedKiB"], row["paused"] = l.recipientRows(), l.SpeedKiB, l.Paused
 			row["journal"] = a.public.journal.rows(l.ID)
 			row["proxyAddress"] = l.ProxyAddress
+			row["presentation"] = l.Presentation
+			row["archiveError"] = l.Presentation.Archive && a.public.journal.failed()
+			row["transfers"] = a.public.transfers.rows(l.ID)
 		}
 	}
 	_, enabled := s.probePeer(snap)

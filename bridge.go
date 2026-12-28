@@ -110,6 +110,9 @@ func (s *Service) checkLANSettings(p, snap M) error {
 }
 
 func (s *Service) plan(fields M) (M, error) {
+	return s.planFor(fields, false)
+}
+func (s *Service) planFor(fields M, owner bool) (M, error) {
 	action := gs(fields, "action")
 	params := M{}
 	if v, exists := fields["params"]; exists {
@@ -223,6 +226,17 @@ func (s *Service) plan(fields M) (M, error) {
 				return nil, err
 			}
 		case "fleet-access":
+			if !owner {
+				old, next, e := s.fleetChange(params, snap)
+				if e != nil {
+					return nil, e
+				}
+				for _, g := range next.Grants {
+					if g.Extras.Packages && !old.extras(g.ID).Packages {
+						return nil, E(fleetDenied, 403)
+					}
+				}
+			}
 			if err = s.planFleetAccess(params, snap, preview); err != nil {
 				return nil, err
 			}

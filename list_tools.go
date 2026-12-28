@@ -18,6 +18,8 @@ import (
 const securePort = "42587"
 
 type probeRule struct {
+	Sites   []string `json:"sites,omitempty"`
+	Speed   bool     `json:"speed,omitempty"`
 	Key     string   `json:"key"`
 	Host    string   `json:"host"`
 	Primary string   `json:"primary"`
@@ -26,13 +28,15 @@ type probeRule struct {
 	Smart   bool     `json:"smart,omitempty"`
 }
 type resolverSettings struct {
-	Enabled bool        `json:"enabled"`
-	Journal bool        `json:"journal"`
-	Rules   []dnsRule   `json:"rules"`
-	Clients []string    `json:"clients"`
-	Checks  []probeRule `json:"checks"`
+	AllowSample bool        `json:"allowSample,omitempty"`
+	Enabled     bool        `json:"enabled"`
+	Journal     bool        `json:"journal"`
+	Rules       []dnsRule   `json:"rules"`
+	Clients     []string    `json:"clients"`
+	Checks      []probeRule `json:"checks"`
 }
 type toolRuntime struct {
+	sampleGate      routeSampleGate
 	pool            *dnsPool
 	mu              sync.Mutex
 	config          sync.Mutex
@@ -46,18 +50,19 @@ type toolRuntime struct {
 	wake            chan struct{}
 }
 type sourceHealth struct {
-	Times      map[string]routeTiming `json:"times,omitempty"`
-	Selected   string                 `json:"selected,omitempty"`
-	Challenger string                 `json:"challenger,omitempty"`
-	Main       string                 `json:"main"`
-	Next       string                 `json:"backup"`
-	Errors     int                    `json:"errors"`
-	Success    int                    `json:"success"`
-	Switched   bool                   `json:"switched"`
-	Last       int64                  `json:"last"`
-	PrimaryMS  int64                  `json:"primary_ms"`
-	BackupMS   int64                  `json:"backup_ms"`
-	Lead       int                    `json:"lead"`
+	Measurements map[string][]siteMeasure `json:"measurements,omitempty"`
+	Times        map[string]routeTiming   `json:"times,omitempty"`
+	Selected     string                   `json:"selected,omitempty"`
+	Challenger   string                   `json:"challenger,omitempty"`
+	Main         string                   `json:"main"`
+	Next         string                   `json:"backup"`
+	Errors       int                      `json:"errors"`
+	Success      int                      `json:"success"`
+	Switched     bool                     `json:"switched"`
+	Last         int64                    `json:"last"`
+	PrimaryMS    int64                    `json:"primary_ms"`
+	BackupMS     int64                    `json:"backup_ms"`
+	Lead         int                      `json:"lead"`
 }
 
 func (c resolverSettings) valid() bool {
@@ -82,7 +87,7 @@ func (c resolverSettings) valid() bool {
 		seen[client] = true
 	}
 	for _, r := range c.Checks {
-		if !validWebName(r.Host) || !peerfeed.ValidKey(r.Key) || seen[r.Key] || !lanPeerID.MatchString(r.Primary) || !r.allowed(nil) {
+		if !r.validSites() || !peerfeed.ValidKey(r.Key) || seen[r.Key] || !lanPeerID.MatchString(r.Primary) || !r.allowed(nil) {
 			return false
 		}
 		seen[r.Key] = true
@@ -266,20 +271,35 @@ func (s *Service) listTools(ctx context.Context, p M) (M, error) {
 		k, host, id := gs(p, "key"), gs(p, "host"), gs(p, "backup")
 		primary := gs(gm(lan, "public_primary"), k)
 		r := probeRule{Key: k, Primary: primary, Host: host, Backup: id}
+		expected := 6
 		if raw, exists := p["others"]; exists {
 			others, valid := lanGroupStrings(raw)
-			if !valid || len(p) != 7 {
+			if !valid {
 				return nil, E(dnsSettingsBad)
 			}
 			r.Others = others
-		} else if len(p) != 6 {
+			expected++
+		}
+		if raw, exists := p["sites"]; exists {
+			extra, valid := netStrings(raw)
+			if !valid || len(extra) == 0 {
+				return nil, E(dnsSettingsBad)
+			}
+			r.Sites = extra
+			expected++
+		}
+		if _, exists := p["speed"]; exists {
+			if !gb(p, "speed") {
+				return nil, E(dnsSettingsBad)
+			}
+			r.Speed = true
+			expected++
+		}
+		if len(p) != expected || !r.validSites() || !r.eligible(pairs[k]) {
 			return nil, E(dnsSettingsBad)
 		}
-		if !validWebName(host) || !r.eligible(pairs[k]) {
-			return nil, E(dnsSettingsBad)
-		}
-		times := r.measure(ctx, func(ctx context.Context, id, host string) routeTiming { return s.timedSource(ctx, realm, id, host) })
-		return M{"primary": times[primary], "backup": times[id], "times": times}, nil
+		times, measurements := r.measureAll(ctx, r.sources(), s.measureProbe(realm))
+		return M{"primary": times[primary], "backup": times[id], "times": times, "measurements": measurements}, nil
 	case "clear":
 		if len(p) != 4 || !gb(p, "confirm") {
 			return nil, E(dnsSettingsBad)
@@ -428,17 +448,7 @@ func (s *Service) probeLists(ctx context.Context) {
 		return
 	}
 	rev := c.stamp()
-	// Reuse the result of a site check for all matching lists in this round.
-	var results sync.Map
-	probe := func(ctx context.Context, id, host string) routeTiming {
-		key := [2]string{id, host}
-		if result, ok := results.Load(key); ok {
-			return result.(routeTiming)
-		}
-		value := s.timedSource(ctx, realm, id, host)
-		results.Store(key, value)
-		return value
-	}
+	probe := s.measureProbe(realm)
 	for _, r := range c.Checks {
 		lan := s.lanCurrent()
 		if gs(lan, "peer_realm") != realm || gs(gm(lan, "public_primary"), r.Key) != r.Primary {
@@ -450,14 +460,15 @@ func (s *Service) probeLists(ctx context.Context) {
 		if !valid || ctx.Err() != nil {
 			return
 		}
-		times := r.measureGranted(ctx, checkPairs(lan)[r.Key], probe)
+		times, measurements := r.measureAll(ctx, checkPairs(lan)[r.Key], probe)
 		if ctx.Err() != nil {
 			return
 		}
 		s.tools.mu.Lock()
 		if s.tools.revision == rev && s.tools.realm == realm {
 			old := s.tools.health[r.Key]
-			h := r.step(old, times, time.Now().Unix())
+			h := r.choose(old, times, measurements, time.Now().Unix())
+			h.Measurements = measurements
 			s.tools.health[r.Key] = h
 		}
 		s.tools.mu.Unlock()

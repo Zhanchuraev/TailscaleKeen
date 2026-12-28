@@ -26,13 +26,14 @@ const publicationPanel=(()=>{
     <div id="public-status" role="status"></div>
     <div id="public-error" class="error" role="alert"></div>
     <div id="public-content"></div>
-    <div class="section-heading pub-live-heading"><h2>${tr('Действующие маршруты IPv4')}</h2>
+    <div class="section-heading pub-live-heading"><h2>${t('Действующие маршруты','Active routes')}</h2>
     <button type="button" class="icon-button" id="public-refresh" title="${tr('Обновить')}" aria-label="${tr('Обновить')}">${icon('refresh')}</button></div>
     <div id="pub-live"></div>
    </div>
    </div>
    <div role="tabpanel" aria-labelledby="pub-receive" id="panel-receive" hidden>
     <section id="route-receive"><h2>${tr('Через другие устройства')}</h2>
+     <div id="pub-ipv6-sources"></div>
      ${lanCapacityNotice()}<div id="receiver-editor"></div>
      <a href="#lan-access">${tr('Настроить доступ устройств')}</a>
     </section>
@@ -112,16 +113,17 @@ const publicationPanel=(()=>{
   return Array.isArray(actual)&&actual.length===expected.length&&actual.every((r,i)=>{
    const a=expected[i];
    return r&&Object.keys(r).length===Object.keys(a).length&&r.name===a.name&&r.kind===a.kind&&r.enabled===a.enabled&&
-    r.compact===a.compact&&r.policy===a.policy&&JSON.stringify(r.entries)===JSON.stringify(a.entries);
+    r.compact===a.compact&&r.ipv6===a.ipv6&&r.policy===a.policy&&JSON.stringify(r.entries)===JSON.stringify(a.entries);
   });
  }
  function active(list){
   const entries=new Set();
-  for(const row of list)if(row.enabled)for(const value of row.entries)if(!value.includes(':'))entries.add(value);
+  for(const row of list)if(row.enabled)for(const value of row.entries)if(!value.includes(':')||row.ipv6===true)entries.add(value);
   return [...entries];
  }
  const size=list=>list.reduce((n,r)=>n+r.entries.length,0);
- const v6only='IPv6 хранится в списке. Для публикации добавьте домен или публичный IPv4.';
+ const v6only='Включите публикацию IPv6 в редакторе списка или добавьте домен либо IPv4.';
+ const v6policy='Для IPv6 выберите «Как настроено в роутере» и укажите публичную сеть /32–/128.';
  const policyOf=r=>r.kind==='list'?r.policy:'system';
  const titleOf=r=>r.kind==='ipv4'?r.entries[0]:r.name;
  function entry(text,parse){
@@ -168,14 +170,17 @@ const publicationPanel=(()=>{
   if(bytes>catalogBytes)return tooLarge;
   const keys=new Set();
   for(const [index,r] of list.entries()){
-   if(!r||Object.keys(r).length!==(r.kind==='list'?(r.compact===true?6:5):4)||typeof r.enabled!=='boolean'||typeof r.name!=='string'||
+   if(!r||Object.keys(r).length!==(r.kind==='list'?(5+Number(r.compact===true)+Number(r.ipv6===true)):4)||typeof r.enabled!=='boolean'||typeof r.name!=='string'||
     r.name!==r.name.trim()||[...r.name].length>64||/[\p{Cc}\p{Cf}]/u.test(r.name)||
     !Array.isArray(r.entries)||!r.entries.length||!r.entries.every(s=>typeof s==='string'))return invalid;
    if(r.kind==='ipv4'){
     if(r.entries.length!==1||!r.entries[0].includes('/'))return invalid;
    }else if(r.kind==='list'){
     if(!r.name||typeof r.policy!=='string'||(!r.policy&&r.enabled)||r.policy&&!/^(system|policy:[a-zA-Z0-9_-]{1,32})$/.test(r.policy))return invalid;
-    if(r.enabled&&r.entries.every(v=>v.includes(':')))return v6only;
+    if(r.ipv6===true){
+     const networks=r.entries.filter(v=>v.includes(':'));
+     if(!networks.length||networks.some(v=>Number(v.split('/')[1])<32)||r.policy&&r.policy!=='system')return v6policy;
+    }else if(r.enabled&&r.entries.every(v=>v.includes(':')))return v6only;
    }else if(r.kind!=='dns'||!r.name||r.entries.some(s=>s.includes('/')))return invalid;
    // Edits replace entire entry arrays. Policy/toggle changes keep the
    // validated array, but still need metadata, IPv6 and size checks.
@@ -405,12 +410,25 @@ const publicationPanel=(()=>{
  }
  function showLive(state){
   const live=new Set(state.live),routes=state.owned.filter(v=>live.has(v));
+  const incoming=$('#pub-ipv6-sources');
+  incoming.replaceChildren();
+  if(state.received_ipv6?.length){
+   const sources=state.received_ipv6;
+   incoming.innerHTML=`<details><summary>IPv6 · ${t('Маршруты от узлов сети','Routes from network peers')} · ${sources.length}</summary>
+    <p>${state.accept?t('Приём маршрутов в клиенте включён.','The client accepts routes.'):t('Приём маршрутов в клиенте выключен.','The client does not accept routes.')}</p>
+    <p class="muted small">${t('По данным Tailscale. Правила устройств LAN ниже применяются только к IPv4.','Reported by Tailscale. LAN device rules below apply to IPv4 only.')}</p><div></div></details>`;
+   const labels=new Map(sources.map(v=>[v.route,v.name]));
+   routePages($('div',incoming),[...labels.keys()],(el,rows)=>{
+    el.innerHTML=rows.map(k=>`<p>${E(k)} · ${E(labels.get(k))}</p>`).join('');
+   },labels);
+  }
   const root=$('#pub-live');
   const byIP=new Map(),index=new Map(),groups=new Map(),sources=new Map();
   // Attribute each DNS answer to the most specific published network.
   // Never label unrelated addresses in the same subnet as shared hosting.
   const bits=ip=>ip.split('.').reduce((n,v)=>(n<<8)|Number(v),0)>>>0;
   for(const key of routes){
+   if(key.includes(':'))continue;
    const [ip,len]=key.split('/');
    if(!index.has(+len))index.set(+len,new Map());
    index.get(+len).set(bits(ip),key);
@@ -508,10 +526,30 @@ const publicationPanel=(()=>{
   const targets=(state.policy_choices||[]).filter(v=>v&&v.id&&v.label);
   const targetName=id=>egressLabel(id,targets.find(v=>v.id===id)?.label||id);
   editor.showConflict=rows=>{
-   if(!Array.isArray(rows)||rows.length!==2||!rows.every(r=>r&&Number.isInteger(r.row)&&Number.isInteger(r.entry)&&
-      list[r.row]?.enabled&&list[r.row].entries[r.entry]&&r.policy===policyOf(list[r.row])&&/^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?$/.test(r.address))||
-      rows[0].address!==rows[1].address||rows[0].policy===rows[1].policy)return false;
-   for(const r of rows){
+   const validAddress=a=>/^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?$/.test(a);
+   let iterator;
+   if(Array.isArray(rows?.groups)){
+    const names=active(list),positions=new Map();
+    list.forEach((v,row)=>{if(v.enabled)v.entries.forEach((key,entry)=>{
+     if(!positions.has(key))positions.set(key,[]);
+     positions.get(key).push({row,entry,policy:policyOf(v)});
+    })});
+    const groups=rows.groups;
+    if(!groups.length||!groups.every(g=>g&&validAddress(g.address)&&Array.isArray(g.values)&&g.values.length&&
+       g.values.every(k=>Number.isInteger(k)&&positions.has(names[k]))))return false;
+    iterator=(function*(){
+     for(const g of groups)for(const k of g.values)for(const loc of positions.get(names[k]))yield {...loc,address:g.address};
+    })();
+    const label=document.createElement('strong');
+    label.textContent=t('Пересечений по адресам','Overlapping destinations')+' · '+groups.length;
+    error.append(label);
+   }else{
+    if(!Array.isArray(rows)||rows.length!==2||!rows.every(r=>r&&Number.isInteger(r.row)&&Number.isInteger(r.entry)&&
+       list[r.row]?.enabled&&list[r.row].entries[r.entry]&&r.policy===policyOf(list[r.row])&&validAddress(r.address))||
+       rows[0].address!==rows[1].address||rows[0].policy===rows[1].policy)return false;
+    iterator=rows.values();
+   }
+   const addLine=r=>{
     const item=list[r.row],entry=item.entries[r.entry];
     const box=document.createElement('div'),jump=document.createElement('button');
     jump.type='button';jump.className='text-link';
@@ -525,7 +563,16 @@ const publicationPanel=(()=>{
     };
     box.append(jump,document.createTextNode(' · '+entry+' → '+r.address+' · '+targetName(r.policy)));
     error.append(box);
-   }
+   };
+   const more=document.createElement('button');
+   more.type='button';more.textContent=t('Показать ещё','Show more');
+   let next=iterator.next();
+   const showMore=()=>{
+    more.remove();
+    for(let i=0;i<40&&!next.done;i++){addLine(next.value);next=iterator.next()}
+    if(!next.done)error.append(more);
+   };
+   more.onclick=showMore;showMore();
    error.scrollIntoView({block:'nearest'});
    return true;
   };
@@ -540,11 +587,14 @@ const publicationPanel=(()=>{
     <textarea aria-labelledby="list-contents" name="domains" rows="12" autocapitalize="off" spellcheck="false" required placeholder="example.org&#10;video.example.org&#10;1.1.1.1&#10;8.8.8.0/24&#10;2001:4860::/32">${E(row?.entries.join('\n')||'')}</textarea>
     <label class="check-row"><input type="checkbox" name="compact" ${row?.compact?'checked':''}><span>${t('Объединять соседние IPv4 без добавления адресов','Merge adjacent IPv4 routes without adding addresses')}</span></label>
     <p class="muted small">${t('Включает ответы DNS. Для новых подсетей может потребоваться одобрение на сервере.','Includes DNS answers. New subnets may require server approval.')}</p>
+    <label class="check-row"><input type="checkbox" name="ipv6" ${row?.ipv6?'checked':''}><span>${t('Публиковать указанные IPv6-адреса и сети','Advertise listed IPv6 addresses and networks')}</span></label>
+    <p class="muted small">${t('Публичные сети /32–/128 с обычным выходом роутера. Нужен IPv6 от провайдера. Доменные имена по-прежнему добавляют только IPv4.','Public /32–/128 prefixes with default router egress. Requires ISP IPv6. Domain lookups still publish only IPv4.')}</p>
     <div class="pub-line-count muted small"></div>`,form=>{
      const {values,error}=parseMixed(form.elements.domains.value,parse);
      if(error)return error;
      const item={kind:'list',name:form.elements.labelText.value.trim(),entries:values,enabled:row?.enabled||false,policy:row?policyOf(row):''};
      if(form.elements.compact.checked)item.compact=true;
+     if(form.elements.ipv6.checked)item.ipv6=true;
      const next=list.slice();
      next[i<0?list.length:i]=item;
      return replace(next);
@@ -640,7 +690,7 @@ const publicationPanel=(()=>{
       ${policy?`<small>${r.enabled?E(targetName(policy)):t('Правило выключено','Rule off')}</small>`:
        targets.length?`<button type="button" class="text-link pub-shortcut" data-link="${i}" aria-label="${t('Выбрать политику','Choose policy')} · ${title}">${t('Выбрать политику','Choose policy')}</button>`:''}</td>
      <td data-label="${tr('Доменные имена')}">${r.entries.length-v4-v6}</td>
-     <td data-label="IPv4">${v4}</td><td data-label="IPv6">${v6}</td>
+     <td data-label="IPv4">${v4}</td><td data-label="IPv6">${v6}${v6&&!r.ipv6?' · '+t('Хранение','Stored only'):''}</td>
      <td><div class="pub-tools"><button type="button" class="text-link" data-export="${i}" aria-label="${tr('Сохранить в файл')} · ${title}">${tr('Скачать')}</button>
       <button type="button" class="text-link" data-remove="${i}" aria-label="${tr('Удалить')} · ${title}">${tr('Удалить')}</button></div></td></tr>`;
    }).join('');
@@ -655,7 +705,7 @@ const publicationPanel=(()=>{
     <button type="button" data-add="rule" ${free?'':'hidden'} ${free&&targets.length?'':'disabled'}><span aria-hidden="true">＋</span> ${t('Добавить правило','Add rule')}</button></div>
     ${rules?table(['Включено','Имя списка','Политика','Управление'],rules):rows?`<p class="pub-tip">${t('Список сам по себе не публикуется. В правиле выберите список и политику выхода через этот роутер.','To publish a list, add a rule and choose which router policy to use for these destinations.')}</p>`:''}
     ${targets.length?'':`<p class="error">${tr('Не удалось получить политики роутера. Обновите страницу.')}</p>`}
-    <p class="muted small">${tr('Публикуются только IPv4. IPv6 сохраняется в списке. Сайты с общим IP тоже могут сменить маршрут.')}</p></div>`;
+    <p class="muted small">${t('IPv6 включается в редакторе списка. Сайты с общим IP тоже могут сменить маршрут.','Enable IPv6 in the list editor. Sites with a shared IP may also change route.')}</p></div>`;
    $('[data-add=dns]',section).onclick=()=>edit(-1);
    $('[data-import]',section).onclick=()=>edit(-1,true);
    $('[data-add=rule]',section).onclick=()=>rule(-1);

@@ -19,7 +19,7 @@ const fleetPanel=(()=>{
  function render(){
   return intro(title,'',
    `<button type="button" data-fleet-refresh>${icon('refresh')} ${refreshText}</button>`)+
-   `<div id="fleet-content">${tabs([['routers',t('Роутеры','Routers')],...Object.entries(aggregateTitles),...(typeof panelPerformance!=='undefined'?[['performance',t('Производительность','Performance')]]:[]),['review',t('Сверка сети','Network checks')],['journal',t('Журнал','Journal')],['batch',t('Групповая настройка','Group settings')],['updates',t('Обновления','Updates')],['access',t('Доступ к роутеру','Router access')]],'tab','routers')}
+   `<div id="fleet-content">${tabs([['routers',t('Роутеры','Routers')],...Object.entries(aggregateTitles),...(typeof panelPerformance!=='undefined'?[['performance',t('Производительность','Performance')]]:[]),...(session.role==='owner'?[['hub',t('Центр управления','Control center')]]:[]),['review',t('Сверка сети','Network checks')],['journal',t('Журнал','Journal')],['batch',t('Групповая настройка','Group settings')],['updates',t('Обновления','Updates')],['access',t('Доступ к роутеру','Router access')]],'tab','routers')}
     <div data-fleet-status role="status"></div><div data-fleet-body></div></div>`;
  }
  const statusText=r=>({
@@ -135,7 +135,7 @@ const fleetPanel=(()=>{
   const rows=peers.map((r,i)=>{
    const current=grants.get(r.id)||'none';
    const extra=s.access.find(g=>g.id===r.id)?.extras||{};
-   const choices=[['files',t('USB и Taildrop','USB and Taildrop')],['publish',t('Публичные ссылки','Public links')],['services',t('Порты и сервисы','Ports and services')],['probe',t('Проверка сайтов (для управления)','Website checks (admin only)')],['topology',t('Связи на карте (для управления) — видимость и тип связи с узлами','Map connections (admin only) — peer visibility and path types')]];
+   const choices=[['packages',t('Обновление утилит Entware (для управления)','Entware utility updates (admin only)')],['files',t('USB и Taildrop','USB and Taildrop')],['publish',t('Публичные ссылки','Public links')],['services',t('Порты и сервисы','Ports and services')],['probe',t('Проверка сайтов (для управления)','Website checks (admin only)')],['topology',t('Связи на карте (для управления) — видимость и тип связи с узлами','Map connections (admin only) — peer visibility and path types')]];
    const more=`<div class="fleet-extra-grants" ${current==='none'?'hidden':''}>${choices.map(([key,text])=>
     `<label class="check-row"><input type="checkbox" data-extra-grant="${key}" ${extra[key]?'checked':''} ${(!s.ready||r.missing)&&!extra[key]?'data-no-grant':''}><span>${text}</span></label>`).join('')}</div>`;
    const canGrant=s.ready&&!r.missing;
@@ -163,8 +163,9 @@ const fleetPanel=(()=>{
     box.hidden=select.value==='none';
     const files=$('[data-extra-grant=files]',box);
     for(const input of $$('[data-extra-grant]',box)){
-     input.disabled=box.hidden||['probe','topology'].includes(input.dataset.extraGrant)&&select.value!=='admin'||input.hasAttribute('data-no-grant')||input.dataset.extraGrant==='publish'&&!files.checked;
+     input.disabled=box.hidden||['probe','topology','packages'].includes(input.dataset.extraGrant)&&select.value!=='admin'||input.hasAttribute('data-no-grant')||input.dataset.extraGrant==='publish'&&!files.checked;
      if(input.disabled)input.checked=false;
+     if(input.dataset.extraGrant==='packages'&&session.role!=='owner')input.disabled=true;
     }
    }
   }
@@ -241,7 +242,7 @@ const fleetPanel=(()=>{
     const scope=startExtra(state);
     const module=view==='files'?fleetFiles:fleetServices;
     const call=params=>callExtra(state,scope,r,view,params);
-    trackExtra(scope,module.mount(pane,{node:r,peers:peerList(s),call,alive:scope.alive}));
+    trackExtra(scope,module.mount(pane,{node:r,peers:peerList(s),call,alive:scope.alive,publications:state.tab==='hub'&&state.center==='links'}));
     return;
    }
    pane.innerHTML=view==='clients'?clients(r,local):view==='routes'?routes(r):settings(s,r);
@@ -816,6 +817,112 @@ const fleetPanel=(()=>{
  }
  // The comparison is read-only. Active HTTPS checks are separate and only
  // run on the routers explicitly selected for this submission.
+ async function controlCenter(state){
+  const {body,s}=state,scope=startExtra(state),all=peerList(s);
+  if(session.role!=='owner')return;
+  const remote=s.peers.filter(r=>r.role==='admin'&&r.status==='ready');
+  const current=state.center||'sync';
+  const options={sync:t('Эталон настроек','Settings baseline'),alerts:t('Оповещения','Alerts'),links:t('Публичные ссылки','Public links'),packages:'Entware'};
+  const names={ok:t('Совпадает','Matches'),applied:t('Обновлено','Updated'),trial:t('Идёт проверка','Trial pending'),offline:t('Нет ответа или прав','Offline or no permission'),drift:t('Есть отличия','Drift detected'),review:t('Проверьте пробное изменение','Check pending change'),blocked:t('Применение отклонено','Change refused')};
+  const title=x=>label(all.find(r=>r.id===x)||{id:x});
+  body.innerHTML='<div class="hub-menu">'+Object.entries(options).map(([id,n])=>'<button data-hub="'+id+'" aria-pressed="'+(current===id)+'">'+E(n)+'</button>').join('')+'</div><div class="hub-content" aria-live="polite"></div>';
+  const main=$('.hub-content',body);
+  const drawNext=id=>{leaveExtra(state);state.center=id;void controlCenter(state)};
+  let changed=false,working=false;
+  trackExtra(scope,{changed:()=>changed||working});
+  for(const btn of $$('[data-hub]',body))btn.onclick=()=>{if(!working&&discard())drawNext(btn.dataset.hub)};
+  const hub=(action,params={})=>api('/api/fleet-hub',{realm:s.realm,action,...params},AbortSignal.any([scope.abort.signal,AbortSignal.timeout(210000)]));
+  const pkg=(r,params)=>api('/api/fleet-extra',{source:r.id,realm:s.realm,kind:'packages',params},AbortSignal.any([scope.abort.signal,AbortSignal.timeout(105000)]));
+  const when=stamp=>stamp?new Date(stamp*1000).toLocaleString():'—';
+  const text=t('Загрузка…','Loading…');
+  const error=t('Не удалось проверить результат. Обновите данные.','Could not verify the result. Refresh the data.');
+  try{
+   main.textContent=text;
+   if(current==='links'){
+    const list=all.filter(r=>r===s.self||r.status==='ready'&&r.extras?.publish&&r.extras?.files);
+    main.innerHTML='<h2>'+options.links+'</h2>'+note(t('Только роутеры с правами на публикации. Разовые запросы файлов доступны локально.','Routers with publication permissions only. Upload requests are managed locally.'));
+    for(const node of list){
+     if(!scope.alive())return;
+     const item=document.createElement('section');
+     const button=node===s.self?'<a href="?tab=public#files" target="_blank" rel="noopener">'+t('Открыть','Open')+'</a>':'<button data-fleet-open="'+E(node.id)+'" data-fleet-quick="files">'+t('Управление','Manage')+'</button>';
+     item.innerHTML='<div class="section-heading"><h3>'+E(label(node))+'</h3>'+button+'</div><div data-links>'+text+'</div>';
+     main.append(item);
+     const area=$('[data-links]',item);
+     try{
+      const answer=await callExtra(state,scope,node,'files',{action:'links'});
+      if(!scope.alive())return;
+      const h=[t('Файл','File'),t('Доступ','Access'),t('Скачиваний','Downloads'),t('Срок','Expires')];
+      area.innerHTML=answer.links.length?table(h,answer.links.map(r=>'<tr>'+cell(h[0],E(r.name)+'<small>'+E(r.domain)+'</small>')+cell(h[1],!r.active||!r.available||r.exhausted?t('Недоступно','Unavailable'):r.protected?t('С паролем','Password'):t('По ссылке','By link'))+cell(h[2],E(r.downloads)+' / '+(r.limit?E(r.limit):'∞'))+cell(h[3],E(when(r.expires)))+'</tr>'),'hub'):note(t('Нет публикаций','No publications'));
+     }catch{area.textContent=error}
+    }
+    return;
+   }
+   if(current==='packages'){
+    const nodes=[s.self,...remote.filter(r=>r.extras?.packages)];
+    main.innerHTML='<h2>Entware</h2>'+note(t('Доступны обновления отдельных утилит. Сетевые службы и системные пакеты показаны для справки. Для удалённого управления выдайте отдельное разрешение Entware.','Updates for selected utilities only. System and network packages are read-only. Remote control requires a separate Entware grant.'))+
+     '<div class="hub-menu"><select data-package-node aria-label="'+t('Роутер','Router')+'">'+nodes.map((r,i)=>'<option value="'+i+'">'+E(label(r))+'</option>').join('')+'</select><button data-load>'+t('Показать обновления','Check local index')+'</button><button data-feed>'+t('Обновить индекс','Refresh index')+'</button></div><div data-packages></div>';
+    const area=$('[data-packages]',main),pick=$('select',main);
+    pick.onchange=()=>area.replaceChildren();
+    async function run(params){
+     if(working||!scope.alive())return;
+     working=true;pick.disabled=true;area.textContent=text;
+     const node=nodes[Number(pick.value)];
+     try{
+      const result=await pkg(node,params);
+      if(!scope.alive())return;
+      if(params.action==='upgrade'){
+       area.textContent=result.upgraded===params.name?t('Установлено','Installed')+' · '+result.upgraded+' '+result.version:error;return;
+      }
+      const h=[t('Пакет','Package'),t('Установлено','Installed'),t('Доступно','Available'),''];
+      const rows=result.packages;
+      area.innerHTML=rows.length?table(h,rows.map((r,i)=>'<tr>'+cell(h[0],E(r.name))+cell(h[1],E(r.old))+cell(h[2],E(r.next))+cell('',r.allowed?'<button data-upgrade="'+i+'">'+refreshText+'</button>':'—')+'</tr>'),'hub'):note(t('По локальному индексу обновлений нет.','No upgrades in the local index.'));
+      for(const b of $$('[data-upgrade]',area))b.onclick=()=>{
+       const r=rows[Number(b.dataset.upgrade)];
+       if(window.confirm(label(node)+' · '+r.name+' '+r.old+' → '+r.next+'\n'+t('Установить обновление и необходимые зависимости? Автоматического отката пакетов нет.','Upgrade with required dependencies? Packages cannot roll back automatically.')))void run({action:'upgrade',name:r.name,revision:r.revision,confirm:true});
+      };
+     }catch{area.textContent=error}finally{pick.disabled=false;working=false}
+    }
+    $('[data-load]',main).onclick=()=>run({action:'list'});
+    $('[data-feed]',main).onclick=()=>{if(window.confirm(t('Загрузить индекс Entware на выбранном роутере?','Refresh the Entware index on the selected router?')))void run({action:'refresh',confirm:true})};
+    return;
+   }
+   const {hub:v,revision,settings}=await hub('view');
+   if(!scope.alive())return;
+   const c=v.config,fields=c.fields||[],targets=c.targets||[];
+   if(current==='alerts'){
+    const h=[t('Когда','When'),t('Роутер','Router'),t('Событие','Event')];
+    const rows=v.history||[];
+    main.innerHTML='<h2>'+options.alerts+'</h2>'+note(t('Последние 1024 события за 30 дней. Запись включается в разделе «Эталон настроек».','Last 1,024 events in 30 days. Enable recording in Settings baseline.'))+
+     (rows.length?table(h,rows.map(r=>'<tr>'+cell(h[0],E(when(r.at)))+cell(h[1],E(title(r.source)))+cell(h[2],E((r.recovered?'✓ ':'')+(Object.hasOwn(eventNames,r.kind)?eventNames[r.kind]:names[r.kind.replace(/^sync_/,'')]||r.kind)))+'</tr>'),'hub'):note(t('Пока нет записей.','No saved events.')));
+    return;
+   }
+   const fieldsUI={accept_dns:'DNS',accept_routes:t('Приём маршрутов','Accept routes'),snat:'SNAT',stateful:t('Фильтрация соединений','Stateful filtering')};
+   const box=(key,id,title,on)=>'<label class="check-row"><input type="checkbox" data-sync="'+key+'" value="'+E(id)+'" '+(on?'checked':'')+'><span>'+E(title)+'</span></label>';
+   const ids=[...new Set([...remote.map(r=>r.id),...targets])];
+   main.innerHTML='<h2>'+options.sync+' · '+E(label(s.self))+'</h2>'+note(t('Каждые 15 минут сравниваем выбранные параметры с этим роутером. По умолчанию изменения только отображаются.','Compare selected settings to this router every 15 minutes. Monitoring only by default.'))+
+    '<form><div class="hub-grid"><fieldset><legend>'+t('Параметры','Settings')+'</legend>'+Object.keys(fieldsUI).map(k=>box('fields',k,fieldsUI[k]+' · '+flagText(settings[k]),fields.includes(k))).join('')+'</fieldset><fieldset><legend>'+t('Получатели','Targets')+'</legend>'+
+    (ids.map(id=>box('targets',id,title(id)+' · '+(names[v.state?.[id]]||'—'),targets.includes(id))).join('')||note(t('Нужны права администратора другого роутера.','Remote administrator access required.')))+'</fieldset></div>'+
+    box('archive','1',t('Хранить историю оповещений на Entware','Store alert history on Entware'),c.archive)+box('auto','1',t('Автоматически исправлять расхождения на получателях','Automatically correct drift on targets'),c.auto)+
+    '<p class="muted small">'+t('Последняя проверка','Last check')+' · '+E(when(v.updated))+'</p><div class="actions"><button type="submit" class="primary">'+t('Сохранить','Save')+'</button><button type="button" data-compare>'+t('Сверить без изменений','Compare only')+'</button></div></form>';
+   const form=$('form',main),compare=$('[data-compare]',main);
+   form.onchange=()=>{changed=true;compare.disabled=true};
+   const chosen=key=>$$('[data-sync="'+key+'"]:checked',form).map(el=>el.value);
+   async function send(action,params){
+    if(working)return;
+    working=true;
+    try{await hub(action,{...params,revision});if(scope.alive()){changed=false;drawNext('sync')}}
+    catch{if(scope.alive())toast(error,true)}finally{working=false}
+   }
+   compare.onclick=()=>send('check',{});
+   form.onsubmit=e=>{
+    e.preventDefault();
+    const params={fields:chosen('fields'),targets:chosen('targets'),auto:!!chosen('auto').length,archive:!!chosen('archive').length,confirm:true};
+    if(params.targets.length>16||params.auto&&(!params.targets.length||!params.fields.length)||!params.fields.length&&!params.archive&&params.targets.length){toast(t('Проверьте параметры и получателей (до 16).','Check settings and targets (up to 16).'),true);return}
+    const message=params.auto?t('На этих роутерах выбранные настройки будут заменяться автоматически. После двух успешных проверок связи изменения сохранятся. Это может повлиять на клиентов LAN.','Selected settings will be overwritten automatically on these routers. Changes will be kept after two connectivity checks. LAN clients may be affected.'):t('Сохранить режим наблюдения?','Save monitoring settings?');
+    if(window.confirm(message+'\n'+params.targets.map(title).join(', ')+'\n'+params.fields.map(k=>fieldsUI[k]).join(', ')+(c.archive&&!params.archive?'\n'+t('История оповещений будет удалена.','Alert history will be deleted.') :'')))void send('save',params);
+   };
+  }catch{if(scope.alive())main.textContent=error}
+ }
  function networkReview(state){
   const scope=startExtra(state),{body,s}=state;
   const nodes=peerList(s).filter(r=>r===s.self||canRead(r)&&r.online&&r.role==='admin');
@@ -1674,6 +1781,7 @@ const fleetPanel=(()=>{
     name:label(r),ready:canRead(r),status:statusText(r),performance:canRead(r)&&(r===s.self||r.online)?r.report?.performance:null
    })),index=>quickLinks(routers[index],index===0));
   }
+  else if(tab==='hub')void controlCenter(state);
   else if(tab==='review')networkReview(state);
   else if(tab==='batch'){
    const scope=startExtra(state);

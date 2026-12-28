@@ -12,10 +12,10 @@ const usbManager=(()=>{
   usb_queue_full:t('Сохранено до восьми заданий. Освободите место в разделе «Сохранённая очередь».','Up to eight jobs can be saved. Remove an item from Saved queue.'),
   usb_mirror_conflict:t('Одинаковые имена отличаются регистром или типом объекта. Переименуйте конфликтующие объекты.','Names differ only by case or refer to different types. Rename the conflicting items.'),
   usb_mirror_plan:t('В этой папке есть версии резервных копий или парная синхронизация. Выберите другую папку.','This folder overlaps stored backups or paired sync. Choose another destination.'),
-  usb_exchange:t('Не удалось обменять папки за один шаг. Проверьте поддержку RENAME_EXCHANGE на USB. Исходная папка осталась на месте.','Cannot swap folders in one step. Check RENAME_EXCHANGE support on the USB drive. The original folder is intact.'),
+  usb_exchange:t('Не удалось выполнить атомарный обмен. Проверьте поддержку RENAME_EXCHANGE на USB. Исходный объект остался на месте.','Atomic swap unavailable. Check RENAME_EXCHANGE support on the USB drive. The original item is intact.'),
   usb_plan_state:t('Не удалось прочитать или сохранить задания. Проверьте настройки и свободное место.','Cannot read or save plans. Check settings and free space.'),
   usb_quota:t('Проверьте квоту, число версий и размер папки. Существующие файлы сохранены.','Check the quota, version count and folder size. Existing files were kept.'),
-  usb_pair:t('Проверьте обе папки, разрешения USB, одинаковое правило конфликтов и паузу на обоих роутерах. После обрыва проверьте результат с обеих сторон.','Check both folders, USB grants, matching conflict policies and pause state on both routers. After an interruption check both sides.'),
+  usb_pair:t('Проверьте обе папки, разрешения USB, согласованные правила конфликтов и паузу на обоих роутерах. После обрыва проверьте результат с обеих сторон.','Check both folders, USB grants, matching conflict policies and pause state on both routers. After an interruption check both sides.'),
   usb_vps:t('Проверьте расписание WebDAV для резервных копий панели, профиль сети и доступ к VPS. Локальные версии сохраняются.','Check the panel backup WebDAV schedule, network profile and VPS access. Local versions stay on disk.'),
   usb_vps_partial:t('Не удалось проверить файл .part на VPS. Сверьте пароль архива и повторите проверку. Если файл повреждён, переместите его в другую папку на VPS перед повторной отправкой.','Could not verify the .part file on the VPS. Check the archive password and try again. If the file is damaged, move it to another folder on the VPS before retrying.'),
   usb_import:t('Не удалось проверить архив. Проверьте пароль, исходное имя файла и целостность копии.','Archive verification failed. Check the passphrase, original file name and file integrity.'),
@@ -443,8 +443,12 @@ const usbManager=(()=>{
    const close=()=>{if(!transfer){controller.abort();dialog.close();dialog.replaceChildren()}};
    const title=t('Копии и общие папки','Backups and shared folders');
    const kinds={backup:t('Резервная копия','Backup'),sync:t('Копирование в одну сторону','One-way sync'),exchange:t('Двусторонняя синхронизация','Two-way sync'),shared:t('Общая папка','Shared folder'),cleanup:t('Автоочистка корзины','Automatic trash cleanup')};
-   const conflicts={skip:t('Пропустить разные файлы','Skip differing files'),both:t('Сохранить обе версии','Keep both versions')};
-   const cadence=h=>h?t('Каждые ','Every ')+h+t(' ч',' h'):t('Вручную','Manual');
+   const conflicts={skip:t('Пропустить разные файлы','Skip differing files'),both:t('Сохранить обе версии','Keep both versions'),
+    local:t('Приоритет этого роутера','Prefer this router'),peer:t('Приоритет другого роутера','Prefer the other router')};
+   const direction=policy=>policy==='peer'?t('Разные файлы будут заменены на этом роутере. На другом выберите «Приоритет этого роутера».','Differing files on this router will be replaced. On the other router choose “Prefer this router”.'):
+    policy==='local'?t('Разные файлы будут заменены на другом роутере. На нём выберите «Приоритет другого роутера».','Differing files on the other router will be replaced. On that router choose “Prefer the other router”.'):'';
+   const exchangeNote=policy=>direction(policy)?direction(policy)+' '+t('Прежняя версия останется рядом с суффиксом .tsk-conflict-… до ручной очистки.','The old version stays beside the file with a .tsk-conflict-… suffix until manually removed.'):t('На другом роутере выберите такое же правило конфликтов. Замены файлов нет.','Choose the same conflict policy on the other router. Existing files are preserved.');
+   const cadence=h=>h===0.25?t('Каждые 15 минут','Every 15 minutes'):h?t('Каждые ','Every ')+h+t(' ч',' h'):t('Вручную','Manual');
    const when=at=>new Date(at*1000).toLocaleString(panelLocale,{dateStyle:'short',timeStyle:'short'});
    const driveName=id=>drives.find(d=>d.id===id)?.name||('USB · '+id.slice(-6));
    const format=p=>E(driveName(p.volume))+' · <bdi dir="ltr">'+E('/'+p.path)+'</bdi>';
@@ -513,7 +517,7 @@ const usbManager=(()=>{
       (p.hours||exchange?button('plan-pause',p.paused?t('Возобновить','Resume'):t('Пауза','Pause')):'')+button('plan-remove',t('Убрать задание','Remove plan'),'text-link'));
      const status=running?t('Выполняется','Running'):statuses[p.status]||messages[p.status]||messages.usb_pending;
      card.innerHTML='<h3><bdi>'+E(p.label)+'</bdi></h3><div class="small muted">'+kinds[p.kind]+
-      (cleanup?' · '+p.days+t(' дн.',' days'):shared?'':' · '+cadence(p.hours))+(p.paused?' · '+t('Пауза','Paused'):'')+'</div>'+
+      (cleanup?' · '+p.days+t(' дн.',' days'):shared?'':' · '+cadence(p.minutes?0.25:p.hours))+(p.paused?' · '+t('Пауза','Paused'):'')+'</div>'+
       '<p class="small">'+(cleanup?'':sourceText(p.source)+(shared?'':exchange?' ↔ ':' → '))+(shared?'':format(p))+'</p>'+
       (exchange?'<p class="small">'+conflicts[p.conflict]+' · '+t('Получено','Received')+' '+(p.copied||0)+' · '+t('Конфликтов','Conflicts')+' '+(p.conflicts||0)+'</p>':'')+
       (p.expire_days?'<p class="small">'+t('В корзину через','Move to trash after')+' '+p.expire_days+t(' дн.',' days')+'</p>':'')+
@@ -535,7 +539,7 @@ const usbManager=(()=>{
      };
      const prompts={
       'plan-stop':t('Остановить задание? Уже выполненные действия сохранятся.','Stop this plan? Completed actions will remain.'),
-      'plan-run':cleanup?t('Удалить безвозвратно объекты этой корзины с истёкшим сроком?','Permanently delete expired items from this trash?'):exchange?t('Сверить обе папки и продолжить обмен без замены и удаления файлов?','Compare both folders and resume without replacing or deleting files?'):t('Проверить источник и запустить задание с сохранёнными параметрами хранения?','Check the source and run with the saved retention settings?'),
+      'plan-run':cleanup?t('Удалить безвозвратно объекты этой корзины с истёкшим сроком?','Permanently delete expired items from this trash?'):exchange?t('Сверить обе папки и продолжить обмен?','Compare both folders and resume?')+'\n'+exchangeNote(p.conflict):t('Проверить источник и запустить задание с сохранёнными параметрами хранения?','Check the source and run with the saved retention settings?'),
       'plan-pause':exchange?(p.paused?t('Разрешить обмен в обе стороны?','Allow two-way sync?'):t('Приостановить обмен в обе стороны?','Pause two-way sync?')):p.paused?t('Возобновить расписание со следующей минуты?','Resume on the next scheduled check?'):t('Приостановить расписание?','Pause this schedule?'),
       'plan-remove':p.vps?t('Убрать задание и доступ к восстановлению через эту историю? Архивы останутся на VPS.','Remove this plan and its recovery history? Archives stay on the VPS.'):t('Убрать задание и его историю? Файлы останутся на диске.','Remove this plan and its history? Files will stay on disk.')
      };
@@ -575,8 +579,8 @@ const usbManager=(()=>{
      (clean?'<label>'+t('Хранить с первой проверки','Keep from first check')+'<select data-fm="plan-days">'+[7,30,90].map(d=>'<option value="'+d+'" '+(d===30?'selected':'')+'>'+d+t(' дн.',' days')+'</option>').join('')+'</select></label>':
      '<div data-fm="destination"><label>'+t('Накопитель для копий','Destination drive')+'<select data-fm="plan-disk">'+drives.map(v=>'<option value="'+E(v.id)+'" '+(v.id===disk.id?'selected':'')+'>'+E(v.name)+'</option>').join('')+'</select></label>'+
      '<label>'+t('Существующая папка от корня диска','Existing folder from drive root')+'<input data-fm="plan-dir" value="'+E(path)+'" placeholder="/" maxlength="2048"></label>'+
-     '<label>'+t('Расписание','Schedule')+'<select data-fm="plan-hours">'+[0,1,6,24,168].map(h=>'<option value="'+h+'">'+cadence(h)+'</option>').join('')+'</select></label></div>')+
-     (remote?'<label data-fm="exchange-options" hidden>'+t('Если имена совпадают','If names match')+'<select data-fm="plan-conflict"><option value="skip">'+conflicts.skip+'</option><option value="both">'+conflicts.both+'</option></select></label>':'')+
+     '<label>'+t('Расписание','Schedule')+'<select data-fm="plan-hours">'+[0,0.25,1,6,24,168].map(h=>'<option value="'+h+'">'+cadence(h)+'</option>').join('')+'</select></label></div>')+
+     (remote?'<label data-fm="exchange-options" hidden>'+t('Если имена совпадают','If names match')+'<select data-fm="plan-conflict"><option value="skip">'+conflicts.skip+'</option><option value="both">'+conflicts.both+'</option><option value="local">'+conflicts.local+'</option><option value="peer">'+conflicts.peer+'</option></select></label>':'')+
      (!clean?'<details data-fm="retention"><summary>'+t('Продолжение, квота, хранение и VPS','Resume, quota, retention and VPS')+'</summary>'+
       '<label class="fm-resume"><input type="checkbox" data-fm="plan-resume">'+t('Продолжать с места обрыва','Resume interrupted copies')+'</label>'+
       '<p class="muted small">'+t('Нужно место ещё для одной копии. При изменении источника удалите незавершённую копию по номеру задания в «Корзина и загрузки».','Requires space for one extra copy. If the source changes, remove the partial by plan ID in Trash and downloads.')+'</p>'+
@@ -602,6 +606,11 @@ const usbManager=(()=>{
      const exchange=kind()==='exchange';
      if(remote)get(body,'exchange-options').hidden=!exchange;
      if(!clean){
+      const schedule=get(body,'plan-hours'),quarter=schedule.querySelector('option[value="0.25"]');
+      quarter.hidden=quarter.disabled=!exchange;
+      if(!exchange&&schedule.value==='0.25')schedule.value='0';
+     }
+     if(!clean){
       get(body,'retention').hidden=shared||exchange;
       get(body,'keep').disabled=get(body,'quota').disabled=shared||exchange;
       get(body,'expire').disabled=get(body,'vps').checked;
@@ -614,7 +623,7 @@ const usbManager=(()=>{
      if(!clean)get(body,'destination').hidden=shared;
      get(body,'plan-hint').textContent=clean?t('Раз в сутки навсегда удаляет только записи корзины этой папки с истёкшим сроком. Отсчёт начинается с первой проверки, после изменений начинается заново.','Once a day permanently deletes expired trash items in this folder only. Retention starts at first check and restarts after changes.'):
       shared?t('Ярлык общей папки в этой панели. Действующие права не меняются.','A shortcut to a shared folder in this panel. Existing permissions stay unchanged.'):
-      exchange?t('Выберите отдельную вложенную папку. На втором роутере подтвердите встречное задание с тем же правилом конфликтов. Каждый из двух роутеров сможет запускать обмен. Расписание достаточно задать на одном. Подпапки включены, удаление и замена запрещены. Прерванные файлы продолжаются при следующем запуске.','Choose a dedicated subfolder. Approve a reverse plan with the same conflict policy on the second router. Either router can start the exchange. Schedule just one. Subfolders are included. No deletions or replacements. Interrupted files resume on the next run.'):
+      exchange?t('Выберите вложенную папку и подтвердите встречное задание на другом роутере. Расписание достаточно настроить на одной стороне. Удаление не переносится. ','Use a subfolder and approve a reverse plan on the other router. Schedule just one side. Deletions do not propagate. ')+exchangeNote(get(body,'plan-conflict').value):
       t('При изменениях создаётся новая папка со всеми видимыми файлами. Без замены и удаления. До 512 объектов, 2 ГиБ и 30 минут за раз. На задание до 12 версий или 8 ГиБ.','Changes create a new folder with all visible files. No overwrites or deletions. Up to 512 items, 2 GiB and 30 minutes per run. Up to 12 versions or 8 GiB per plan.');
     };
     form.oninput=resetReview;
@@ -630,6 +639,7 @@ const usbManager=(()=>{
      if(kind()==='exchange'){
       if(!spec.path||spec.path===drives.find(d=>d.id===spec.volume)?.base){err.textContent=messages.usb_invalid;return}
       spec.conflict=get(body,'plan-conflict').value;
+      if(spec.hours===0.25){spec.hours=0;spec.minutes=15}
      }else if(!clean&&!shared){
       if(+get(body,'keep').value!==12)spec.keep=+get(body,'keep').value;
       if(+get(body,'quota').value!==8192)spec.quota_mib=+get(body,'quota').value;
@@ -646,9 +656,9 @@ const usbManager=(()=>{
       if(!s?.proof)throw Error(messages.usb_pending);
       payload={action:'plan-save',...data,proof:s.proof,confirm:true};
       review.className='note';
-      review.innerHTML=shared?sourceText(src):format(spec)+'<br>'+t('Объектов','Items')+' · '+s.count+(clean?' · '+spec.days+t(' дн.',' days'):' · '+bytes(s.bytes)+' · '+cadence(spec.hours))+
-       (spec.hours?'<br>'+t('Первый запуск после подтверждения в течение минуты. Расписание работает и после выхода из панели.','First run within a minute of confirmation. Scheduling continues after sign-out.'):'');
-      if(spec.conflict)review.innerHTML+='<br>'+t('Объектов на этом роутере','Local items')+' · '+Number(s.outgoing)+' · '+conflicts[spec.conflict];
+      review.innerHTML=shared?sourceText(src):format(spec)+'<br>'+t('Объектов','Items')+' · '+s.count+(clean?' · '+spec.days+t(' дн.',' days'):' · '+bytes(s.bytes)+' · '+cadence(spec.minutes?0.25:spec.hours))+
+       (spec.hours||spec.minutes?'<br>'+t('Первый запуск после подтверждения в течение минуты. Расписание работает и после выхода из панели.','First run within a minute of confirmation. Scheduling continues after sign-out.'):'');
+      if(spec.conflict)review.innerHTML+='<br>'+t('Объектов на этом роутере','Local items')+' · '+Number(s.outgoing)+' · '+conflicts[spec.conflict]+'<br>'+exchangeNote(spec.conflict);
       if(spec.expire_days)review.innerHTML+='<br>'+t('В корзину через','Move to trash after')+' '+spec.expire_days+t(' дн.',' days');
       if(spec.vps){
        review.innerHTML+='<br>VPS · HTTPS WebDAV · '+E(s.storage)+' · '+uploadRate(spec)+'<br>'+(spec.vps_resume?patchMode:putMode);

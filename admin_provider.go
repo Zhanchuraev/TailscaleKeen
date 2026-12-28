@@ -19,6 +19,8 @@ import (
 // Neither the browser nor an API response can supply an endpoint or HTTP verb.
 // The authenticated handler validates the configured origin and pins its dialer.
 type adminRequest struct {
+	Endpoint                 string             `json:"endpoint"`
+	Events                   []string           `json:"events"`
 	Slot                     int                `json:"slot"`
 	Changes                  []adminBatchChange `json:"changes"`
 	Minutes                  int                `json:"minutes"`
@@ -220,6 +222,7 @@ func adminNumericID(id string) bool {
 }
 
 type adminAPI struct {
+	aclETag      string
 	ctx          context.Context
 	client       *http.Client
 	base, token  string
@@ -282,6 +285,15 @@ func adminProvider(ctx context.Context, client *http.Client, req adminRequest) (
 			return a.batch(req, time.Now().UTC())
 		}
 		return a.care(req, time.Now().UTC())
+	case "cloudRead", "cloudBackup", "cloudCheck", "cloudApply", "cloudAudit", "cloudTraffic", "cloudStatus", "cloudHooks", "cloudCreate", "cloudDelete", "cloudTest", "cloudUpdate":
+		if !a.cloud || req.ownerName == "" || req.ownerRevision == "" || req.policyCtx.runtime == nil || req.policyCtx.session == "" {
+			return nil, errAdminRequest
+		}
+		if action := map[string]string{"cloudRead": "getPolicy", "cloudBackup": "getPolicyBackup", "cloudCheck": "checkPolicy", "cloudApply": "applyPolicy"}[req.Action]; action != "" {
+			req.Action = action
+			return a.policyRequest(req)
+		}
+		return a.cloudTools(req)
 	case "getPolicy", "getPolicyBackup", "checkPolicy", "applyPolicy":
 		if a.cloud {
 			return nil, errAdminRequest

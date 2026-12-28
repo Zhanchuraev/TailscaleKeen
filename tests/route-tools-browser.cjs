@@ -19,6 +19,7 @@ async function open(t,width,lang,role='owner'){
   assert.equal(q.realm,revision);calls.push(q);
   if(q.op==='view')return r.fulfill({json:view});
   assert.equal(q.revision,view.revision);
+  if(q.op==='compare'&&q.speed)return r.fulfill({json:{times:{home:{state:'ok',ms:222}},measurements:{home:[{state:'ok',bps:8192,ms:222},{state:'ok',ms:34}]}}});
   if(q.op==='compare')return r.fulfill({json:{primary:{state:'ok',ms:222},backup:{state:'ok',ms:111}}});
   if(q.op==='traffic')return r.fulfill({json:{available:true,ambiguous:2,rows:[{name:key,via:'office <img>',down:123,up:60,flows:3,metered:2}]}});
   if(q.op==='traffic_history'){
@@ -104,6 +105,32 @@ for(const [width,lang] of [[320,'ru'],[1024,'en']])test('list tools are lazy, ch
   await fits(page);
   assert.ok(await page.locator('#route-tools').evaluate(el=>el.scrollWidth-el.clientWidth<2));
  }
+});
+
+test('speed comparison checks up to three sites and requires separate sample consent',async t=>{
+ const {page,calls}=await open(t,320,'en');
+ await page.click('#route-tools>summary');
+ await page.selectOption('[data-rt-alt-0]','office');
+ assert.equal(await page.isChecked('[data-rt-sample]'),false);
+ await page.check('[data-rt-smart-0]');
+ await page.check('[data-rt-speed-0]');
+ assert.equal(await page.isChecked('[data-rt-smart-0]'),false);
+ await page.fill('[data-rt-site-0]','a.example.com,b.example.com,c.example.com,d.example.com');
+ await page.click('[data-rt-compare-0]');
+ assert.equal(calls.length,1);
+ await page.fill('[data-rt-site-0]','a.example.com, b.example.com');
+ await page.click('[data-rt-compare-0]');
+ await page.waitForFunction(()=>document.querySelector('[data-rt-times-0]').textContent.includes('KiB/s'));
+ assert.deepEqual(calls.at(-1),{op:'compare',realm:revision,revision,key,backup:'office',host:'a.example.com',sites:['b.example.com'],speed:true});
+ await page.check('[data-rt-sample]');
+ page.once('dialog',d=>d.accept());
+ await page.click('[data-rt-save]');
+ await page.waitForFunction(()=>document.querySelector('[data-tools-status]')?.textContent.includes('Saved'));
+ const saved=calls.find(x=>x.op==='save').settings;
+ assert.equal(saved.allowSample,true);
+ assert.equal(saved.checks[0].speed,true);
+ assert.deepEqual(saved.checks[0].sites,['b.example.com']);
+ await fits(page);
 });
 
 test('DNS and standby settings require confirmation, retain only selected clients and refresh revision',async t=>{

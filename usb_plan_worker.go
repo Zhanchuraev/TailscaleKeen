@@ -12,7 +12,7 @@ func (s usbPlanStore) due(now int64) string {
 	var first int64
 	id := ""
 	for _, plan := range s.Plans {
-		if plan.Hours > 0 && !plan.Paused && plan.Next > 0 && plan.Next <= now && (first == 0 || plan.Next < first) {
+		if plan.interval() > 0 && !plan.Paused && plan.Next > 0 && plan.Next <= now && (first == 0 || plan.Next < first) {
 			id, first = plan.ID, plan.Next
 		}
 	}
@@ -78,8 +78,8 @@ func (a *App) executeUSBPlan(ctx context.Context, disks usbDiskReader, id, revis
 	now := time.Now()
 	p.Last = now.Unix()
 	p.Status = "interrupted"
-	if p.Hours > 0 && restore == "" {
-		p.Next = now.Add(time.Duration(p.Hours) * time.Hour).Unix()
+	if p.interval() > 0 && restore == "" {
+		p.Next = now.Add(p.interval()).Unix()
 	}
 	if e = a.saveUSBPlans(store); e != nil {
 		rt.mu.Unlock()
@@ -123,7 +123,7 @@ func (a *App) executeUSBPlan(ctx context.Context, disks usbDiskReader, id, revis
 		}
 		if err, ok := asError(e); ok {
 			switch err.Msg {
-			case "usb_changed", "usb_quota", "usb_archive", "usb_conflict", "usb_pending", "usb_source", "usb_pair", "usb_vps", "usb_vps_partial", "usb_checkpoint", "usb_busy":
+			case "usb_changed", "usb_quota", "usb_archive", "usb_conflict", "usb_pending", "usb_source", "usb_pair", "usb_vps", "usb_vps_partial", "usb_checkpoint", "usb_busy", "usb_exchange":
 				p.Status = err.Msg
 			case dropUSBSpace:
 				p.Status = "usb_full"
@@ -234,7 +234,7 @@ func (a *App) runUSBPlan(ctx context.Context, disks usbDiskReader, p *usbPlan, r
 			}
 		}
 		if len(p.Versions) >= p.versionLimit() || total+index.Bytes > p.byteLimit() {
-			p.Paused = p.Hours > 0
+			p.Paused = p.interval() > 0
 			return E("usb_quota", 409)
 		}
 	}

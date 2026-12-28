@@ -181,6 +181,30 @@ func (a *App) adminCall(r *http.Request, data M, session *Session) (any, error) 
 	if !adminAllowedRequest(r) {
 		return nil, E("Откройте панель по локальному IP-адресу роутера или по HTTPS.", 403)
 	}
+	if gs(data, "action") == "controllerJournal" {
+		if session.role != "owner" || len(data) != 1 {
+			return nil, E(errAdminRequest.Error(), 403)
+		}
+		select {
+		case a.adminSem <- struct{}{}:
+			defer func() { <-a.adminSem }()
+		default:
+			return nil, E(errPolicyBusy.Error(), 429)
+		}
+		rows := a.controllerJournal()
+		if _, current := a.current(r); current != session {
+			return nil, E("Войдите в панель", 401)
+		}
+		return M{"events": rows}, nil
+	}
+	if action := gs(data, "action"); action == "certView" || action == "certIssue" {
+		if session.role != "owner" {
+			return nil, E(errAdminRequest.Error(), 403)
+		}
+		ctx, cancel := session.adminContext(r.Context())
+		defer cancel()
+		return a.localCertificate(ctx, data, func() bool { _, current := a.current(r); return current == session })
+	}
 	var q adminLoginRequest
 	raw := jsonBytes(data)
 	defer clear(raw)

@@ -405,6 +405,9 @@ func siteAttempts(ctx context.Context, host string, lookup trafficResolver, prob
 	}
 }
 func siteAttempt(ctx context.Context, host string, addr netip.Addr, v M) {
+	requestSite(ctx, host, addr, v, false)
+}
+func requestSite(ctx context.Context, host string, addr netip.Addr, v M, sample bool) {
 	start := time.Now()
 	v["ip"] = addr.String()
 	rt := lookupTraffic(func(args ...string) (string, bool) { return trafficIP(ctx, args...) }, routerClient{}, addr)
@@ -459,19 +462,36 @@ func siteAttempt(ctx context.Context, host string, addr netip.Addr, v M) {
 		return
 	}
 	v["stage"] = "http"
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+host+"/", nil)
+	method := http.MethodHead
+	if sample {
+		method = http.MethodGet
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "https://"+host+"/", nil)
 	if err != nil {
 		return
 	}
 	req.Close = true
+	if sample {
+		req.Header.Set("Accept-Encoding", "identity")
+		req.Header.Set("Range", "bytes=0-131071")
+	}
 	start = time.Now()
 	if req.Write(client) != nil {
 		return
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(client, 16384)), req)
+	reader := &io.LimitedReader{R: client, N: 16384}
+	resp, err := http.ReadResponse(bufio.NewReader(reader), req)
 	v["reply_ms"] = time.Since(start).Milliseconds()
 	if err != nil {
 		return
+	}
+	if sample {
+		// Close the socket before Body.Close to prevent an unbounded drain.
+		reader.N += routeSampleBytes
+		if resp.StatusCode == 200 || resp.StatusCode == 206 {
+			v["bps"] = bodySample(resp.Body, start)
+		}
+		conn.Close()
 	}
 	resp.Body.Close()
 	v["status"] = resp.StatusCode

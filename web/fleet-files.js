@@ -33,7 +33,7 @@ const fleetFiles=(()=>{
  const waiting=t('Запрашиваю данные…','Loading…');
  const sending=t('Идёт передача через Taildrop…','Sending via Taildrop…');
  const format=node=>[node.name,node.ip].filter(Boolean).join(' · ');
- function mount(root,{node,peers=[],call,alive}){
+ function mount(root,{node,peers=[],call,alive,publications=false}){
   if(!node.extras?.files){root.textContent=t('Нет доступа к файлам.','File access is disabled.');return}
   const publish=!!node.extras.publish;
   root.innerHTML=`<section id="usb-manager">
@@ -48,7 +48,7 @@ const fleetFiles=(()=>{
   let disposed=false;
   const current=()=>!disposed&&panel.isConnected&&alive();
   const selectors=()=>current()&&dialog.open;
-  let volume='',dir='',offset=0,mode='usb',turn=0,busy=false,tracking='',timer;
+  let volume='',dir='',offset=0,mode=publications&&publish?'links':'usb',turn=0,busy=false,tracking='',timer;
   const say=(text,warn=false,el=notice)=>{el.className=warn?'note warn':'note';el.textContent=text;el.hidden=!text};
   const alert=(text)=>{if(selectors())say(text,true,dialog.querySelector('[role=alert]'))};
   const close=()=>{dialog.close();dialog.replaceChildren()};

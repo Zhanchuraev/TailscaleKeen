@@ -131,6 +131,7 @@ func main() {
 	go svc.watchMonitor(exitCtx)
 	go svc.watchRouteSync(exitCtx)
 	go svc.watchBackupSchedule(exitCtx)
+	go svc.watchFleetHub(exitCtx)
 	go app.watchAdminMaintenance(exitCtx)
 	usbPlansDone := make(chan struct{})
 	go func() { defer close(usbPlansDone); app.watchUSBPlans(exitCtx) }()

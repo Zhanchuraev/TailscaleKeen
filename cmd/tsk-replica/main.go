@@ -1,0 +1,297 @@
+// tsk-replica is an optional, independent file store behind a TLS reverse proxy.
+// There is no panel login, list API, outbound access or remote command interface.
+package main
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"log"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const maxFile = 8 << 30
+
+var objectID = regexp.MustCompile("^[0-9a-f]{48}$")
+var objectHash = regexp.MustCompile("^[0-9a-f]{64}$")
+
+type record struct {
+	Password, Digest, Name string
+	Size, Until            int64
+}
+type vault struct {
+	dir, secret string
+	mu          sync.Mutex
+	readers     chan struct{}
+	gate        sync.Mutex
+	active      map[*os.File]string
+}
+
+func digest(raw string) string { h := sha256.Sum256([]byte(raw)); return hex.EncodeToString(h[:]) }
+func same(a, b string) bool    { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
+func (v *vault) read(id string) (record, bool) {
+	var m record
+	b, e := os.ReadFile(filepath.Join(v.dir, id+".json"))
+	ok := e == nil && json.Unmarshal(b, &m) == nil && objectHash.MatchString(m.Password) && objectHash.MatchString(m.Digest) && m.Until > 0 && m.Size > 0 && m.Size <= maxFile
+	return m, ok
+}
+func (v *vault) syncDir() bool {
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	d, err := os.Open(v.dir)
+	if err != nil {
+		return false
+	}
+	defer d.Close()
+	return d.Sync() == nil
+}
+
+// Serialize only the short open/revoke step. A concurrent upload should not
+// prevent downloading other files. Unlink alone does not stop open readers.
+func (v *vault) remove(id string) bool {
+	v.gate.Lock()
+	defer v.gate.Unlock()
+	for f, key := range v.active {
+		if key == id {
+			f.Close()
+			delete(v.active, f)
+		}
+	}
+	for _, s := range []string{".json", ".bin", ".json.part"} {
+		if e := os.Remove(filepath.Join(v.dir, id+s)); e != nil && !os.IsNotExist(e) {
+			return false
+		}
+	}
+	return v.syncDir()
+}
+
+func (v *vault) open(id string, m record) (*os.File, bool) {
+	v.gate.Lock()
+	defer v.gate.Unlock()
+	// The same ID could have been removed and re-published since auth.
+	if now, ok := v.read(id); !ok || now != m || m.Until <= time.Now().Unix() {
+		return nil, false
+	}
+	name := filepath.Join(v.dir, id+".bin")
+	st, e := os.Lstat(name)
+	if e != nil || !st.Mode().IsRegular() {
+		return nil, false
+	}
+	f, e := os.Open(name)
+	if e != nil {
+		return nil, false
+	}
+	info, e := f.Stat()
+	if e != nil || !os.SameFile(info, st) {
+		f.Close()
+		return nil, false
+	}
+	if v.active == nil {
+		v.active = make(map[*os.File]string)
+	}
+	v.active[f] = id
+	return f, true
+}
+
+func (v *vault) release(f *os.File) {
+	v.gate.Lock()
+	defer v.gate.Unlock()
+	delete(v.active, f)
+	f.Close()
+}
+func (v *vault) purge() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	items, err := os.ReadDir(v.dir)
+	if err != nil {
+		return
+	}
+	for _, f := range items {
+		if !f.Type().IsRegular() {
+			continue
+		}
+		id, suffix, ok := strings.Cut(f.Name(), ".")
+		if !ok || !objectID.MatchString(id) {
+			continue
+		}
+		switch suffix {
+		case "json":
+			if m, valid := v.read(id); valid && m.Until <= time.Now().Unix() {
+				v.remove(id)
+			}
+		case "json.part":
+			// Exclusive writer lock: no active upload can own this part.
+			_ = os.Remove(filepath.Join(v.dir, f.Name()))
+		case "bin":
+			// Interrupted PUT or DELETE. Never discard data on an I/O
+			// failure reading the directory or metadata.
+			if _, err := os.Lstat(filepath.Join(v.dir, id+".json")); os.IsNotExist(err) {
+				v.remove(id)
+			}
+		}
+	}
+}
+func (v *vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	path, id, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if !ok || !objectID.MatchString(id) || r.URL.RawQuery != "" || r.URL.RawPath != "" {
+		w.WriteHeader(404)
+		return
+	}
+	user, secret, _ := r.BasicAuth()
+	if path == "tsk-publish" {
+		if !same(digest(secret), digest(v.secret)) || user != "publisher" || len(v.secret) < 32 {
+			w.WriteHeader(403)
+			return
+		}
+		if !v.mu.TryLock() {
+			w.WriteHeader(409)
+			return
+		}
+		defer v.mu.Unlock()
+		if r.Method == "DELETE" {
+			if v.remove(id) {
+				w.WriteHeader(204)
+			} else {
+				w.WriteHeader(500)
+			}
+			return
+		}
+		if r.Method != "PUT" {
+			w.WriteHeader(405)
+			return
+		}
+		v.upload(w, r, id)
+		return
+	}
+	if path != "tsk-download" || r.Method != "GET" && r.Method != "HEAD" {
+		w.WriteHeader(404)
+		return
+	}
+	m, ok := v.read(id)
+	if !ok || m.Until <= time.Now().Unix() {
+		w.WriteHeader(404)
+		return
+	}
+	if !same(digest(secret), m.Password) || user != "file" {
+		w.Header().Set("WWW-Authenticate", `Basic realm="File"`)
+		w.WriteHeader(401)
+		return
+	}
+	select {
+	case v.readers <- struct{}{}:
+		defer func() { <-v.readers }()
+	default:
+		w.WriteHeader(429)
+		return
+	}
+	f, valid := v.open(id, m)
+	if !valid {
+		w.WriteHeader(404)
+		return
+	}
+	defer v.release(f)
+	deadline := time.Unix(m.Until, 0)
+	expire := time.AfterFunc(time.Until(deadline), func() { f.Close() })
+	defer expire.Stop()
+	if time.Until(deadline) < time.Hour {
+		_ = http.NewResponseController(w).SetWriteDeadline(deadline)
+	}
+	st, e := f.Stat()
+	if e != nil || !st.Mode().IsRegular() || st.Size() != m.Size {
+		w.WriteHeader(409)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": m.Name}))
+	w.Header().Set("ETag", `"`+m.Digest+`"`)
+	http.ServeContent(w, r, "download.bin", st.ModTime(), f)
+}
+func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
+	pass := r.Header.Get("X-Replica-Access")
+	days, e := strconv.Atoi(r.Header.Get("X-Replica-Days"))
+	if !objectHash.MatchString(pass) || days < 1 || days > 30 || e != nil || r.ContentLength <= 0 || r.ContentLength > maxFile {
+		w.WriteHeader(400)
+		return
+	}
+	base := filepath.Join(v.dir, id)
+	if _, e := os.Lstat(base + ".json"); !os.IsNotExist(e) {
+		w.WriteHeader(409)
+		return
+	}
+	f, e := os.OpenFile(base+".bin", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		w.WriteHeader(409)
+		return
+	}
+	done := false
+	defer func() {
+		f.Close()
+		if !done {
+			v.remove(id)
+		}
+	}()
+	h := sha256.New()
+	size, e := io.Copy(io.MultiWriter(f, h), io.LimitReader(r.Body, r.ContentLength+1))
+	if size != r.ContentLength || e != nil || f.Sync() != nil || f.Close() != nil {
+		w.WriteHeader(500)
+		return
+	}
+	name, e := url.PathUnescape(r.Header.Get("X-Replica-Name"))
+	if e != nil || len(name) > 255 || name == "" || !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\\r\n\x00") {
+		name = "download.bin"
+	}
+	m := record{pass, hex.EncodeToString(h.Sum(nil)), name, size, time.Now().Add(time.Duration(days) * 24 * time.Hour).Unix()}
+	b, _ := json.Marshal(m)
+	// Commit metadata only after both files are durable. Until rename
+	// clients cannot observe the object, even across a process restart.
+	meta, err := os.OpenFile(base+".json.part", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		w.WriteHeader(500)
+		return
+	}
+	_, err = meta.Write(b)
+	if err == nil {
+		err = meta.Sync()
+	}
+	closeErr := meta.Close()
+	if err != nil || closeErr != nil || r.Context().Err() != nil || os.Rename(base+".json.part", base+".json") != nil || !v.syncDir() {
+		w.WriteHeader(500)
+		return
+	}
+	done = true
+	w.Header().Set("X-Replica-Digest", m.Digest)
+	w.Header().Set("X-Replica-Until", strconv.FormatInt(m.Until, 10))
+	w.WriteHeader(201)
+}
+func main() {
+	v := &vault{dir: os.Getenv("TSK_DIRECTORY"), secret: os.Getenv("TSK_PUBLISH_PASSWORD"), readers: make(chan struct{}, 8)}
+	st, e := os.Stat(v.dir)
+	if len(v.secret) < 32 || len(v.secret) > 128 || e != nil || !st.IsDir() || !filepath.IsAbs(v.dir) || st.Mode().Perm()&0077 != 0 {
+		log.Fatal("Provide private directory and publisher password")
+	}
+	go func() {
+		for {
+			v.purge()
+			time.Sleep(time.Hour)
+		}
+	}()
+	srv := &http.Server{Addr: "127.0.0.1:18198", Handler: v, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 16384, ReadTimeout: time.Hour, WriteTimeout: time.Hour, IdleTimeout: 30 * time.Second}
+	log.Fatal(srv.ListenAndServe())
+}

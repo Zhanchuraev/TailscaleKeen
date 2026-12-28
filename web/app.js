@@ -8,12 +8,12 @@ const labels={accept_dns:uiText("Принимать DNS с сервера"),acce
 async function api(url,body,signal){
  const opt={headers:{},credentials:'same-origin',signal:signal||AbortSignal.timeout(45000)};
  if(url==='/api/dashboard'&&body===undefined)opt.headers['X-Panel-Jobs']='summary';
- if(url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'||url==='/api/usb-manager'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
+ if(url==='/api/usb-replica'||url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'||url==='/api/usb-manager'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
  if(body!==undefined){opt.method='POST';opt.headers={'Content-Type':'application/json','X-CSRF-Token':session.csrf||''};opt.body=JSON.stringify(body)}
  let r;try{r=await fetch(url,opt)}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw Error(uiText("Роутер не ответил вовремя. Проверьте состояние операции перед повтором."));throw Error(uiText("Нет связи с панелью. Проверьте подключение к роутеру."))}
  let d;try{d=await r.json()}catch{throw Error(uiText("Роутер вернул неполный ответ. Проверьте соединение."))}
  if(!r.ok){if(r.status===401&&!url.endsWith('/login')&&!credentialsBusy&&session.authenticated){session.authenticated=false;void boot()}const error=Error(panelMessage(d.error)||uiText("Не удалось выполнить запрос"));error.status=r.status;error.otp=d.otp_required===true;
-  if(url==='/api/actions/plan'&&r.status===409&&body?.action==='public_routes')error.routeConflict=d.route_conflict;
+  if(url==='/api/actions/plan'&&r.status===409&&body?.action==='public_routes')error.routeConflict=d.route_conflicts?.length?{groups:d.route_conflicts}:d.route_conflict;
   if(url==='/api/actions/plan'&&body?.action==='fleet-control'&&body?.params?.action==='site'&&r.status===409)error.siteReady=d.error==='Обе настройки и объявление этой площадки уже действуют.';
   throw error}
  return d
@@ -2292,6 +2292,67 @@ function bindLanAccess(){
 // Taildrop uses a binary stream all the way to the destination. Keep the
 // browser's File object outside dashboard data and release it after sending.
 function filesView(){return fileQueue.view()}
+// A snapshot is independent of the router. Never reuse link access or DAV passwords.
+document.addEventListener('click',async event=>{
+ const button=event.target.closest?.('[data-mirror-id],[data-replica-manager]');
+ if(!button||session.role!=='owner'||page!=='files'||!button.closest('#file-content'))return;
+ const t=serveText,account=session,host=$('#file-content'),id=button.dataset.mirrorId;
+ const box=document.createElement('dialog'),cancel=new AbortController();
+ const alive=()=>box.open&&box.isConnected&&account===session&&host.contains(button);
+ box.setAttribute('aria-labelledby','replica-title');
+ box.className='replica-dialog';
+ const help=t('Отдельная защищённая копия на вашем VPS. Она доступна при выключенном роутере. Изменение или отзыв основной ссылки не затрагивает копию. Удалите её отдельно или дождитесь истечения срока.','Independent protected snapshot on your VPS. It remains available when this router is off or the original link is revoked. Delete the copy separately or wait for expiry.');
+ box.innerHTML='<div class="dialog-head"><h2 id="replica-title">'+t('Автономные копии на VPS','Offline VPS copies')+'</h2></div><p>'+help+'</p><div data-body></div><p class="note warn" role="alert"></p><div class="actions"><button type="button" data-close>'+t('Закрыть','Close')+'</button></div>';
+ host.append(box);box.showModal();
+ const area=$('[data-body]',box),error=$('[role=alert]',box);
+ const stop=()=>{cancel.abort();box.remove()};
+ box.onclose=stop;$('[data-close]',box).onclick=()=>box.close();
+ const changed=new MutationObserver(()=>{if(!alive()){changed.disconnect();stop()}});
+ changed.observe(document.getElementById('main'),{childList:true,subtree:true});
+ const request=data=>api('/api/usb-replica',data,AbortSignal.any([cancel.signal,AbortSignal.timeout(1800000)]));
+ const form=document.createElement('form');
+ const password='<label>'+t('Пароль загрузки VPS','VPS publisher password')+'<input autocomplete="new-password" type="password" minlength="32" maxlength="128" name="password" required></label>';
+ const note=t('Проверьте список копий перед повтором. Требуется настроенная служба tsk-replica. Подходит один файл без дополнительных получателей, квот и ограничений до 8 ГиБ.','Check the copies list before retrying. Requires tsk-replica. One unrestricted file up to 8 GiB with no extra recipients.');
+ const when=stamp=>new Date(stamp*1000).toLocaleString();
+ let list=[];
+ if(id){
+  form.innerHTML='<p class="muted small">'+t('Нужна служба tsk-replica. Файл передаётся по HTTPS и хранится на сервере без шифрования диска со стороны панели. Пароль скачивания будет новым.','Requires tsk-replica. HTTPS transfer, no storage encryption by the panel. A new download password will be issued.')+'</p><label>'+t('Адрес службы','Service origin')+'<input name="base" type="url" required placeholder="https://files.example.org"></label>'+password+'<label>'+t('Срок в днях','Days')+'<input name="days" type="number" value="7" min="1" max="30" required></label>';
+ }else{
+  area.textContent=t('Загрузка…','Loading…');
+  try{list=(await request({action:'view'})).copies||[]}catch{area.textContent=note;return}
+  if(!alive())return;
+  if(!list.length){area.textContent=t('Копий пока нет.','No copies yet.');return}
+  form.innerHTML='<label>'+t('Файл на сервере','File on server')+'<select name="copyIndex">'+list.map((r,i)=>'<option value="'+i+'">'+E(r.file+' · '+r.base+' · '+when(r.until)+(r.verified?'':' · ?'))+'</option>').join('')+'</select></label><p data-info></p>'+password;
+  const show=()=>{
+   const r=list[Number(form.elements.copyIndex.value)];
+   $('[data-info]',form).textContent=r.verified?r.base+'/tsk-download/'+r.id:t('Передача не подтверждена. Можно удалить остатки на VPS.','Transfer not confirmed. You can delete partial files on the VPS.');
+  };
+  form.elements.copyIndex.onchange=show;show();
+ }
+ const action=document.createElement('button');
+ action.type='submit';action.className=id?'primary':'danger';
+ action.textContent=id?t('Создать копию','Create copy'):t('Удалить копию с VPS','Delete VPS copy');
+ form.append(action);area.replaceChildren(form);decorateFields(form);
+ form.onsubmit=async e=>{
+  e.preventDefault();if(!alive()||action.disabled)return;
+  const fields=form.elements;
+  const target=id?fields.base.value.trim():list[Number(fields.copyIndex.value)].base;
+  if(!window.confirm(action.textContent+' · '+target+'?'))return;
+  const params=id?{action:'create',id,revision:button.dataset.mirrorRevision,base:target,days:Number(fields.days.value)}:{action:'delete',id:list[Number(fields.copyIndex.value)].id};
+  action.disabled=true;error.textContent=t('Выполняется… Оставьте окно открытым.','Working… Keep this window open.');
+  try{
+   const promise=request({...params,password:fields.password.value,confirm:true});fields.password.value='';
+   const result=await promise;
+   if(!alive())return;
+   error.textContent='';
+   if(!id){area.textContent=t('Удалено с VPS.','Deleted from VPS.');return}
+   area.innerHTML='<p>'+t('Сохраните данные сейчас. Пароль повторно не показывается.','Save these details now. Password is shown once.')+'</p><textarea rows="5" readonly aria-label="'+t('Данные для скачивания','Download details')+'"></textarea><button type="button" data-copy>'+t('Скопировать','Copy')+'</button>';
+   const output=$('textarea',area);
+   output.value=[result.url,result.login,result.password,when(result.until)].join('\n');
+   $('[data-copy]',area).onclick=async()=>{output.select();try{await navigator.clipboard.writeText(output.value)}catch{document.execCommand('copy')}};
+  }catch{error.textContent=note}
+ };
+});
 function bindFiles(){fileQueue.bind()}
 
 function systemFooter(){
@@ -3185,7 +3246,7 @@ $$('.nav-group-title').forEach(title=>{
   if(isNavRail()){
    collapseMenu(false);
    setNavFold(group,false);
-   (group.querySelector('a[aria-current="page"]')||links.find(a=>!a.classList.contains('nav-hidden')))?.focus();
+   (group.querySelector('a[aria-current="page"]')||links.find(a=>!a.matches('.nav-hidden,.nav-expert,[hidden]')))?.focus();
   }else setNavFold(group,!group.classList.contains('folded'));
   localStorage.setItem(key,group.classList.contains('folded')?'closed':'open');
  };

@@ -865,7 +865,7 @@ for(const lang of ['ru','en'])test('USB plans · optional VPS resume, upload rat
  assert.match(await page.locator('.fm-version').last().textContent(),/не подтверждён|unverified/);
 });
 
-test('USB plans · two-way nested folders require a subfolder and explicit conflict review',async t=>{
+for(const policy of ['both','peer'])test('USB plans · two-way nested folders require a subfolder and explicit conflict review '+policy,async t=>{
  const {page,s}=await open(t,'ru');
  const source='router1',realm='b'.repeat(64);
  await page.route('**/api/fleet',r=>r.fulfill({json:{ready:true,realm,self:{id:'self'},peers:[{id:source,name:'Remote',status:'ready',online:true,extras:{files:true}}]}}));
@@ -887,13 +887,20 @@ test('USB plans · two-way nested folders require a subfolder and explicit confl
  await page.click(fm('preview-plan'));await page.waitForSelector('#usb-manager [role=alert]:not(:empty)');
  assert.equal(await page.isVisible(fm('save-plan')),false);
  await page.fill(fm('plan-dir'),'local/team');
- await page.selectOption(fm('plan-conflict'),'both');await page.click(fm('preview-plan'));
+ if(policy==='peer'){
+  await page.selectOption(fm('plan-hours'),'0.25');
+  await page.selectOption(fm('plan-kind'),'sync');
+  assert.equal(await page.inputValue(fm('plan-hours')),'0');
+  await page.selectOption(fm('plan-kind'),'exchange');
+  await page.selectOption(fm('plan-hours'),'0.25');
+ }
+ await page.selectOption(fm('plan-conflict'),policy);await page.click(fm('preview-plan'));
  await page.waitForSelector(fm('save-plan'));
- assert.match(await page.textContent(fm('plan-review')),/Сохранить обе версии/);
+ assert.match(await page.textContent(fm('plan-review')),policy==='peer'?/Каждые 15 минут.*заменены на этом роутере/:/Сохранить обе версии/);
  assert.equal(await page.isVisible(fm('retention')),false);
  assert.deepEqual(s.writes,[]);
  await page.click(fm('save-plan'));await page.waitForSelector(fm('plan-pause'));
  assert.equal(s.writes.length,1);
- assert.equal(plans[0].kind,'exchange');assert.equal(plans[0].conflict,'both');assert.equal(plans[0].path,'local/team');
+ assert.equal(plans[0].kind,'exchange');assert.equal(plans[0].conflict,policy);assert.equal(plans[0].hours,0);assert.equal(plans[0].minutes,policy==='peer'?15:undefined);assert.equal(plans[0].path,'local/team');
  assert.match(await page.textContent('.fm-plan-card'),/Конфликтов 1/);
 });

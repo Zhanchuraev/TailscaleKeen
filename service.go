@@ -21,6 +21,7 @@ type Plan struct {
 }
 
 type Service struct {
+	hub         fleetHubRuntime
 	tools       toolRuntime
 	catalogs    catalogUndo
 	routeSyncMu sync.Mutex

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"syscall"
 	"time"
 )
 
@@ -18,10 +19,19 @@ type usbExchangeInbound struct{}
 
 func (p usbPlanSpec) pair(receiver bool) string {
 	from, to := []string{p.Volume, p.Path}, []string{p.Source.Volume, p.Source.Path}
+	policy := p.Conflict
 	if receiver {
 		from, to = to, from
+		// Priority is relative to each router. Both owners must designate
+		// the same writer before either side is allowed to replace a file.
+		switch policy {
+		case "local":
+			policy = "peer"
+		case "peer":
+			policy = "local"
+		}
 	}
-	return policyRevision(M{"from": from, "to": to, "conflict": p.Conflict})
+	return policyRevision(M{"from": from, "to": to, "conflict": policy})
 }
 func (a *App) receiveUSBExchange(ctx context.Context, q fleetRequest, realm string) bool {
 	rt := &a.usbFetch.plans
@@ -105,8 +115,11 @@ func usbExchangeDigest(ctx context.Context, r usbSnapshotReader, row usbSnapshot
 var usbConflictSuffix = regexp.MustCompile(`\.tsk-conflict-[a-f0-9]{16}$`)
 
 type usbExchangeItem struct {
-	row  usbSnapshotEntry
-	dest string
+	row      usbSnapshotEntry
+	dest     string
+	oldStamp string
+	digest   string
+	reuse    bool
 }
 
 func usbMergeEntries(ctx context.Context, policy string, remote, local usbSnapshotReader, src, dst usbSnapshotIndex) ([]usbExchangeItem, int, error) {
@@ -128,6 +141,7 @@ func usbMergeEntries(ctx context.Context, policy string, remote, local usbSnapsh
 			continue
 		}
 		target := row.Name
+		item := usbExchangeItem{row: row}
 		existing, exists := entries[row.Name]
 		if exists {
 			if existing.Directory && row.Directory {
@@ -152,12 +166,17 @@ func usbMergeEntries(ctx context.Context, policy string, remote, local usbSnapsh
 				}
 			}
 			conflicts++
-			if policy != "both" {
+			if policy != "both" && policy != "peer" {
 				continue
 			}
-			target = row.Name + ".tsk-conflict-" + incoming[:16]
+			suffix := incoming[:16]
+			if policy == "peer" {
+				item.oldStamp, item.digest = existing.Stamp, incoming
+				suffix = policyRevision(M{"old": existing.Stamp, "new": incoming})[:16]
+			}
+			target = row.Name + ".tsk-conflict-" + suffix
 			if !usbComponent(path.Base(target)) {
-				target = path.Join(parent, "copy-"+policyRevision(M{"name": row.Name})[:12]+".tsk-conflict-"+incoming[:16])
+				target = path.Join(parent, "copy-"+policyRevision(M{"name": row.Name})[:12]+".tsk-conflict-"+suffix)
 			}
 			if other, found := entries[target]; found {
 				if other.Directory {
@@ -167,6 +186,12 @@ func usbMergeEntries(ctx context.Context, policy string, remote, local usbSnapsh
 				if e != nil || h != incoming {
 					return nil, conflicts, E("usb_changed", 409)
 				}
+				if item.oldStamp != "" {
+					// A previous run verified the incoming file but stopped
+					// before the atomic swap. Do not copy it a second time.
+					item.dest, item.reuse = target, true
+					tasks = append(tasks, item)
+				}
 				continue
 			}
 		}
@@ -175,7 +200,8 @@ func usbMergeEntries(ctx context.Context, policy string, remote, local usbSnapsh
 		}
 		entries[target] = row
 		total += row.Size
-		tasks = append(tasks, usbExchangeItem{row, target})
+		item.dest = target
+		tasks = append(tasks, item)
 	}
 	return tasks, conflicts, nil
 }
@@ -222,7 +248,9 @@ func (a *App) runUSBExchange(ctx context.Context, v usbVolume, p *usbPlan, vols 
 	}
 	var size int64
 	for _, item := range tasks {
-		size += item.row.Size
+		if !item.reuse {
+			size += item.row.Size
+		}
 	}
 	if e = usbSnapshotSufficient(v, p.Path, size); e != nil {
 		return e
@@ -239,7 +267,7 @@ func (a *App) runUSBExchange(ctx context.Context, v usbVolume, p *usbPlan, vols 
 			}
 			e = a.mutateUSB(ctx, v, M{"action": "mkdir", "volume": v.ID, "path": dir, "name": name})
 			a.svc.profileGate.RUnlock()
-		} else {
+		} else if !item.reuse {
 			peer := M{"source": remote.Peer, "realm": remote.Realm, "volume": remote.Volume, "path": path.Join(remote.Path, row.Name), "stamp": row.Stamp, "size": int(row.Size)}
 			open := remote.fetch(peer)
 			if open == nil {
@@ -260,6 +288,11 @@ func (a *App) runUSBExchange(ctx context.Context, v usbVolume, p *usbPlan, vols 
 		if e != nil {
 			return e
 		}
+		if item.oldStamp != "" {
+			if e = a.swapUSBExchange(ctx, local, item, func() bool { return a.svc.usbRealm() == remote.Realm }); e != nil {
+				return e
+			}
+		}
 		p.Copied++
 	}
 	after, e := remote.index(ctx)
@@ -268,6 +301,71 @@ func (a *App) runUSBExchange(ctx context.Context, v usbVolume, p *usbPlan, vols 
 	}
 	if p.Copied == 0 {
 		p.Status = "unchanged"
+	}
+	return nil
+}
+
+// Stage the incoming version beside the original. RENAME_EXCHANGE makes the
+// old version the local conflict copy. No delete/overwrite fallback on FAT.
+func (a *App) swapUSBExchange(ctx context.Context, local usbSnapshotReader, item usbExchangeItem, validRealm func() bool) error {
+	v, s := local.disk, a.svc
+	old, staged := path.Join(local.Path, item.row.Name), path.Join(local.Path, item.dest)
+	changed := E("usb_changed", 409)
+	if item.digest == "" || item.oldStamp == "" || old == staged || !usbConflictSuffix.MatchString(staged) || usbManagerParent(old) != usbManagerParent(staged) || !v.allows(old) || !v.allows(staged) {
+		return changed
+	}
+	if !s.dropSaving.CompareAndSwap(false, true) {
+		return E(dropUSBBusy, 429)
+	}
+	defer s.dropSaving.Store(false)
+	parent, e := v.open(usbManagerParent(old))
+	if e != nil {
+		return e
+	}
+	defer parent.Close()
+	// Pin the directory for both checks and the swap. Reject symlinks,
+	// hard links, foreign mounts and stale names even during digest reads.
+	fd := int(parent.Fd())
+	stamp := func(name string) string {
+		child, err := syscall.Openat(fd, path.Base(name), usbOPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			return ""
+		}
+		defer syscall.Close(child)
+		st, ok := v.safeFD(child)
+		if !ok || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+			return ""
+		}
+		return v.managerStamp(name, st)
+	}
+	stagedStamp := stamp(staged)
+	if stagedStamp == "" || stamp(old) != item.oldStamp {
+		return changed
+	}
+	hash, e := usbExchangeDigest(ctx, local, usbSnapshotEntry{Name: item.dest, Stamp: stagedStamp, Size: item.row.Size})
+	if e != nil || hash != item.digest || ctx.Err() != nil || !validRealm() {
+		return changed
+	}
+	s.shares.mu.Lock()
+	defer s.shares.mu.Unlock()
+	if a.stopping.Load() || s.shares.stopped || s.updateActive() || s.dropUSBConflict(v.ID, local.Path) || !a.files.drivePrivate(v, local.Path) || !s.usbCommitGuard(ctx) {
+		return E("usb_conflict", 403)
+	}
+	defer s.profileGate.RUnlock()
+	now, e := v.open(usbManagerParent(old))
+	if e != nil {
+		return e
+	}
+	defer now.Close()
+	if !usbSameObject(parent, now) || stamp(old) != item.oldStamp || stamp(staged) != stagedStamp || ctx.Err() != nil {
+		return changed
+	}
+	const renameExchange = 2
+	if e = usbRenameFlags(fd, path.Base(staged), fd, path.Base(old), renameExchange); e != nil {
+		return E("usb_exchange", 409)
+	}
+	if parent.Sync() != nil {
+		return E("usb_pending", 503)
 	}
 	return nil
 }

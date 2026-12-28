@@ -78,7 +78,7 @@ func (s *Session) allowed(r *http.Request) bool {
 		return true
 	}
 	if s.role == "admin" {
-		return path != "/api/list-tools" && path != "/api/geo-import" && path != "/api/route-sync" && path != "/api/backup-schedule" && path != "/api/password" && !strings.HasPrefix(path, "/api/panel-port/") && path != "/api/panel-settings"
+		return path != "/api/fleet-hub" && path != "/api/usb-replica" && path != "/api/list-tools" && path != "/api/geo-import" && path != "/api/route-sync" && path != "/api/backup-schedule" && path != "/api/password" && !strings.HasPrefix(path, "/api/panel-port/") && path != "/api/panel-settings"
 	}
 	if s.role != "viewer" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		return false
@@ -421,6 +421,13 @@ func (a *App) accessAudit(s *Session, ip, path string, fields M, status int) {
 		return
 	}
 	entry := M{"user": s.user, "ip": ip, "operation": op, "status": status}
+	if path == "/api/admin" {
+		label, target := adminAuditLabel(fields)
+		entry["operation"] = label
+		if target != "" {
+			entry["target"] = target
+		}
+	}
 	if path == "/api/access" {
 		switch action := gs(fields, "op"); action {
 		case "begin", "confirm", "cancel", "disable", "password", "revoke", "add", "role", "remove":

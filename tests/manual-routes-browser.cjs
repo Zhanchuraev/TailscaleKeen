@@ -351,6 +351,44 @@ test('named lists isolate devices, allow sharing and preserve LAN',async t=>{
  assert.deepEqual(params.grants[b],['192.168.7.0/24']);
 });
 
+test('IPv6 publishing is explicit and the actual prefixes are in the review',async t=>{
+ const item={kind:'list',enabled:false,policy:'system',name:'IPv6',entries:['2001:4860:4805::/48']};
+ const {page,state}=await fixture(t,{...catalog,width:390,overrides:{catalog:[item],received_ipv6:[{name:'Peer <img>',route:'2606:4700::/48'}]}});
+ await page.click('[data-edit="0"]');
+ await page.check(dlg+' [name=ipv6]');
+ await page.click(save);
+ await page.check('[data-enable="0"]');
+ await page.click(submit);
+ await review(page);
+ const p=state.plans.at(-1).params;
+ assert.deepEqual(p.entries,item.entries);
+ assert.equal(p.catalog[0].ipv6,true);
+ await page.keyboard.press('Escape');
+ await page.click('#pub-receive');
+ await page.click('#pub-ipv6-sources summary');
+ assert.match(await page.innerText('#pub-ipv6-sources'),/Peer <img>/);
+ assert.equal(await page.locator('#pub-ipv6-sources img').count(),0);
+ await fits(page);
+});
+
+test('all DNS conflict groups link to the original lines in the current draft',async t=>{
+ const lists=['system','policy:Policy0'].map((policy,i)=>({kind:'list',enabled:true,policy,name:'Set '+i,entries:['video.example',i?'8.8.8.8/32':'8.8.0.0/16']}));
+ const {page,state}=await fixture(t,{...catalog,width:390,overrides:{catalog:lists,enabled:true,entries:['video.example','8.8.0.0/16','8.8.8.8/32']}});
+ await page.click('[data-edit="0"]');
+ await page.fill(dlg+' [name=labelText]','Edited');
+ await page.click(save);
+ await page.route('**/api/actions/plan',r=>r.fulfill({status:409,json:{error:'Conflict',route_conflicts:[
+  {address:'1.1.1.1',values:[0]},{address:'8.8.8.8',values:[1,2]}]}}));
+ await page.click(submit);
+ const buttons=page.locator('#public-error button');
+ await buttons.first().waitFor();
+ assert.equal(await buttons.count(),4);
+ assert.match(await page.innerText('#public-error'),/1\.1\.1\.1/);
+ await buttons.last().click();
+ assert.equal(await page.locator(dlg+' textarea').evaluate(x=>x.value.slice(x.selectionStart,x.selectionEnd)),'8.8.8.8/32');
+ assert.equal(state.applies.length,0);
+});
+
 test('a cached list still rejects enabling an IPv6-only rule without changing the draft',async t=>{
  const item={kind:'list',enabled:false,policy:'system',name:'IPv6',entries:['2001:4860:4805::/48']};
  const {page,state}=await fixture(t,{...catalog,overrides:{catalog:[item]}});

@@ -17,6 +17,9 @@ func (l publicLink) uploadName() string {
 	if l.UploadMiB <= 0 {
 		return ""
 	}
+	if l.Limit > 1 {
+		return "incoming-" + l.ID + "-" + strconv.FormatInt(min(l.Limit, l.Downloads+1), 10) + ".bin"
+	}
 	return "incoming-" + l.ID + ".bin"
 }
 
@@ -26,14 +29,15 @@ type uploadThrottle struct {
 	attempts int
 }
 
-func (t *uploadThrottle) allow(now time.Time) bool {
+func (t *uploadThrottle) allow(now time.Time) bool { return t.permit(now, 8) }
+func (t *uploadThrottle) permit(now time.Time, limit int) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.start.IsZero() || now.Sub(t.start) >= time.Minute {
 		t.start = now
 		t.attempts = 0
 	}
-	if t.attempts >= 8 {
+	if t.attempts >= limit {
 		return false
 	}
 	t.attempts++
@@ -70,7 +74,7 @@ func (l publicLink) uploadPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = io.WriteString(w, strings.NewReplacer("@nonce", nonce, "@limit", strconv.Itoa(l.UploadMiB)).Replace(linkUploadPage))
+	_, _ = io.WriteString(w, strings.NewReplacer("@nonce", nonce, "@limit", strconv.Itoa(l.UploadMiB), "@remaining", strconv.FormatInt(max(int64(0), l.Limit-l.Downloads), 10)).Replace(linkUploadPage))
 }
 
 const linkUploadPage = `<!doctype html><html lang="ru"><meta charset="utf-8">
@@ -85,7 +89,7 @@ input{overflow:hidden;padding:.85rem;border:1px solid #8795a5;border-radius:4px}
 button{color:white;background:#0079ac;border:0;border-radius:4px;padding:.65rem;cursor:pointer}
 button:disabled{opacity:.55;cursor:default}progress{accent-color:#008bc5;height:8px} [hidden]{display:none}
 </style><main><small>TailscaleKeen</small><h1>Передать файл</h1>
-<p id="info">Один файл до @limit МиБ. После передачи ссылка закроется.</p>
+<p id="info">Осталось файлов · @remaining, до @limit МиБ каждый.</p>
 <input id="file" type="file" aria-label="Выберите файл">
 <button id="send" disabled>Отправить</button>
 <progress id="progress" max="1" value="0" aria-label="Загрузка" hidden></progress>
@@ -100,25 +104,44 @@ if(en){
  document.getElementById('info').textContent='One file up to @limit MiB. The link closes after transfer.';
  file.setAttribute('aria-label','Choose file');send.textContent='Send';bar.setAttribute('aria-label','Uploading');
 }
-const valid=f=>f&&f.size>0&&f.size<=@limit*1048576;
+let remaining=Number('@remaining');
+if(!Number.isInteger(remaining))remaining=1;
+function refresh(){
+ file.multiple=remaining>1;
+ file.disabled=!remaining;
+ document.querySelector('h1').textContent=remaining>1?t('Передать файлы','Send files'):t('Передать файл','Send a file');
+ document.getElementById('info').textContent=t('Осталось файлов · ','Files left · ')+remaining+t(', до @limit МиБ каждый.',', up to @limit MiB each.');
+}
+refresh();
+const valid=files=>files.length>0&&files.length<=remaining&&files.every(f=>f.size>0&&f.size<=@limit*1048576);
 file.onchange=()=>{
- send.disabled=!valid(file.files[0]);
- out.textContent=send.disabled?t('Выберите непустой файл допустимого размера.','Choose a non-empty file within the size limit.'):'';
+ send.disabled=!valid(Array.from(file.files));
+ out.textContent=send.disabled?t('Проверьте размер и количество файлов.','Check file sizes and count.'):'';
 };
 send.onclick=()=>{
- const f=file.files[0];if(send.disabled||!valid(f))return;
+ const files=Array.from(file.files);if(send.disabled||!valid(files))return;
  send.disabled=true;file.disabled=true;bar.hidden=false;
+ let sent=0;
+ function step(){
  const req=new XMLHttpRequest();
  req.open('POST',location.pathname);
  req.setRequestHeader('Content-Type','application/octet-stream');
  req.setRequestHeader('X-TSK-Upload','1');
- req.upload.onprogress=e=>{if(e.lengthComputable){bar.value=e.loaded/e.total;out.textContent=Math.floor(bar.value*100)+'%'}};
+ req.upload.onprogress=e=>{if(e.lengthComputable){bar.value=(sent+e.loaded/e.total)/files.length;out.textContent=Math.floor(bar.value*100)+'%'}};
  req.onloadend=()=>{
+ if(req.status===201){
+  remaining--;sent++;
+  if(sent<files.length){step();return}
+  refresh();
+  out.textContent=sent===1?t('Файл передан.','File sent.'):t('Передано файлов · ','Files sent · ')+sent;
+ }else{
+  out.textContent=t('Приём не подтверждён. Уточните результат у получателя. Передано · ','Upload unconfirmed. Check with the recipient. Files sent · ')+sent;
+ }
  bar.hidden=true;file.value='';
- out.textContent=req.status===201?t('Файл передан. Можно закрыть страницу.','File sent. You can close this page.'):
- t('Приём не подтверждён. Уточните результат у получателя.','Upload unconfirmed. Check with the recipient.');
  };
- req.send(f);
+ req.send(files[sent]);
+ }
+ step();
 };
 </script></html>`
 
@@ -194,6 +217,7 @@ func (s *Service) receivePublicFile(v usbVolume, root *os.File, h *linkServer, g
 		locked = s.usbCommitGuard(ctx)
 		return locked && s.reserveLinkLocked(g)
 	}
+	l.Downloads = g.count.Load()
 	if e := s.writeUSBNew(ctx, v, l.Path, l.uploadName(), r.ContentLength, body, allowed); e != nil {
 		http.Error(w, "Upload not confirmed", http.StatusConflict)
 		return

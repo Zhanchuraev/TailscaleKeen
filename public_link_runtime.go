@@ -16,6 +16,7 @@ import (
 // All listener changes run under shares.mu, including profile changes.
 // Readers get an immutable set of grants and never take this mutex.
 type publicLinkRuntime struct {
+	transfers    linkTransfers
 	journal      downloadJournal
 	check        linkCheckState
 	external     linkCheckState
@@ -30,15 +31,18 @@ type publicLinkRuntime struct {
 	connections  chan struct{}
 }
 type linkGrant struct {
-	charged [extraRecipients + 1]atomic.Int64
-	pace    linkPacer
-	upload  uploadThrottle
-	link    publicLink
-	count   *atomic.Int64
-	traffic *atomic.Int64
-	probe   atomic.Pointer[linkProbeStatus]
-	ctx     context.Context
-	cancel  context.CancelFunc
+	receiving   atomic.Bool
+	resumes     linkResumes
+	accountPace [extraRecipients + 1]linkPacer
+	charged     [extraRecipients + 1]atomic.Int64
+	pace        linkPacer
+	upload      uploadThrottle
+	link        publicLink
+	count       *atomic.Int64
+	traffic     *atomic.Int64
+	probe       atomic.Pointer[linkProbeStatus]
+	ctx         context.Context
+	cancel      context.CancelFunc
 }
 type linkServer struct {
 	origin linkOrigin
@@ -112,6 +116,9 @@ func (s *Service) flushPublicLinks() {
 		return
 	}
 	cfg, e := s.readLinks()
+	if e == nil {
+		s.syncLinkJournal(cfg, true)
+	}
 	if e == nil && s.shares.public.merge(&cfg) {
 		_ = writeJSON(s.linkPath(), cfg)
 	}
@@ -187,6 +194,7 @@ func (s *Service) installLinks(c linkConfig, selected *publicLink, snap M, lan [
 		return E("link_store", 500)
 	}
 	s.syncPublicLinks(c, snap, lan, prepared)
+	s.syncLinkJournal(c, true)
 	s.flushLinkTraffic()
 	return nil
 }
@@ -222,6 +230,7 @@ func (s *Service) refreshPublicLinks() {
 	if s.ts != nil {
 		snap, _ = s.ts.snapshot(false)
 	}
+	s.syncLinkJournal(cfg, false)
 	s.syncPublicLinks(cfg, snap, linkLAN(), nil)
 	s.scheduleLinkProbe(cfg)
 }
