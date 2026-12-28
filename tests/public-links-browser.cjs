@@ -1039,6 +1039,90 @@ test('VPS folder sync is opt-in and can be stopped without deletion',async t=>{
  assert.deepEqual(calls,['folder','view','unsync']);
 });
 
+async function vpsOwner(t,copies,lang='en'){
+ const {page,writes}=await panel(t,lang,[{...sample,folder:true}],null,null,true);
+ const calls=[],d=page.locator('dialog.replica-dialog');
+ await page.route('**/api/usb-replica',route=>{
+  const request=route.request(),q=request.postDataJSON();
+  assert.equal(request.headers()['x-csrf-token'],'test');calls.push(q);
+  if(q.action==='view')return route.fulfill({json:{copies}});
+  assert.equal(q.confirm,true);
+  if(q.action==='health')return route.fulfill({json:{version:'11.5',files:3,folders:5,catalogs:2,bytes:1024,maxBytes:68719476736}});
+  if(q.action==='sync-now'){copies[0].last=1800000001;copies[0].state='ok'}
+  if(['catalog','folder'].includes(q.action))return route.fulfill({json:{url:'https://files.example.org/test?browse=1',login:'file',password:'show-once',until:0}});
+  return route.fulfill({json:{ok:true,until:0}});
+ });
+ const confirm=()=>page.once('dialog',x=>x.accept());
+ const open=async()=>{await page.click('[data-replica-manager]');await d.locator('[data-tab=copies][aria-pressed=true]').waitFor({timeout:3000})};
+ return {page,calls,d,open,confirm,writes};
+}
+const vpsFolder=(n,overrides={})=>({id:n.toString(16).padStart(48,'0'),verified:true,file:'docs'+n+'.zip',base:'https://files.example.org',folder:true,until:0,...overrides});
+test('VPS service status works with no prior copies and stays owner-only',async t=>{
+ const {page,calls,d,open,confirm}=await vpsOwner(t,[]);
+ await open();await d.locator('[data-tab=health]').click();
+ await d.locator('[name=base]').fill('https://files.example.org');
+ const pw=d.locator('[name=password]');
+ await pw.fill('b'.repeat(32));confirm();await d.locator('button[type=submit]').click();
+ await d.locator('[data-health] dl').waitFor({timeout:3000});
+ assert.deepEqual(calls,[{action:'view'},{action:'health',base:'https://files.example.org',password:'b'.repeat(32),confirm:true}]);
+ assert.equal(await pw.inputValue(),'');
+ assert.deepEqual((await d.locator('[data-health] dd').allTextContents()).slice(0,4),['11.5','3','5','2']);
+ await d.locator('[data-close]').click();
+ await page.click(cmd('reload'));await page.waitForSelector('[data-replica-manager]');
+ await page.evaluate(()=>{session.role='viewer'});
+ await page.click('[data-replica-manager]');assert.equal(await d.count(),0);
+ await page.click(cmd('reload'));await page.waitForSelector(cmd('new'));
+ assert.equal(await page.locator('[data-replica-manager],[data-mirror-id]').count(),0);
+ assert.equal(calls.length,2);
+});
+test('VPS catalog limits selection to verified folders on a single server and warns on no expiry',async t=>{
+ const copies=Array.from({length:17},(_,i)=>vpsFolder(i+1));
+ copies[0].file='<em>Inbox</em>';
+ copies.push(vpsFolder(18,{folder:false}),vpsFolder(19,{verified:false}),vpsFolder(20,{catalog:true}),vpsFolder(21,{until:1}));
+ for(const i of [22,23])copies.push(vpsFolder(i,{base:'https://other.example.org'}));
+ const {page,calls,d,open,writes}=await vpsOwner(t,copies,'ru');
+ await page.setViewportSize({width:320,height:680});await open();await d.locator('[data-tab=catalog]').click();
+ const pw=d.locator('[name=password]'),checks=d.locator('[data-folders] input'),submit=d.locator('button[type=submit]');
+ assert.equal(await checks.count(),17);assert.equal(await d.locator('[data-folders] em').count(),0);
+ assert.ok(await d.evaluate(x=>x.scrollWidth<=x.clientWidth));
+ await d.locator('[name=catalogName]').fill('Папки');
+ await checks.first().check();assert.ok(await submit.isDisabled());
+ await checks.nth(1).check();assert.ok(await submit.isEnabled());
+ await d.locator('[data-folders]').evaluate(x=>{for(const b of [...x.querySelectorAll('input')].slice(2,16))b.click()});
+ assert.ok(await checks.last().isDisabled());assert.equal(await d.locator('[data-count]').innerText(),'16 / 16');
+ await pw.fill('x'.repeat(32));await d.locator('[name=base]').selectOption('https://other.example.org');
+ assert.equal(await pw.inputValue(),'');assert.equal(await checks.count(),2);assert.ok(await submit.isDisabled());
+ await checks.first().check();await checks.last().check();
+ await d.locator('[name=forever]').check();assert.ok(await d.locator('[name=days]').isDisabled());
+ await pw.fill('y'.repeat(32));
+ let warning='';
+ page.once('dialog',dialog=>{warning=dialog.message();return dialog.dismiss()});
+ await submit.click();assert.match(warning,/бессрочный доступ/);assert.equal(calls.length,1);
+ page.once('dialog',dialog=>dialog.accept());await submit.click();
+ assert.match(await d.locator('textarea').inputValue({timeout:3000}),/show-once\nБессрочно/);
+ assert.deepEqual(calls[1],{action:'catalog',base:'https://other.example.org',name:'Папки',ids:copies.slice(-2).map(r=>r.id),days:0,password:'y'.repeat(32),confirm:true});
+ assert.equal(writes.length,0);
+});
+test('VPS sync now refreshes state without sending secrets and renewal or catalog revocation targets the selected copy',async t=>{
+ const copies=[vpsFolder(1,{next:1900000000,delta:true,state:'retry'}),vpsFolder(2,{catalog:true,folder:false})];
+ const {calls,d,open,confirm}=await vpsOwner(t,copies);
+ await open();
+ assert.match(await d.locator('[data-sync-info]').innerText(),/Update failed.*Changes only/);
+ confirm();await d.locator('[data-sync-now]').click();
+ await d.getByText(/Last successful check/).waitFor({timeout:3000});
+ assert.deepEqual(calls.slice(1),[{action:'sync-now',id:copies[0].id,confirm:true},{action:'view'}]);
+ await d.locator('[name=copyIndex]').selectOption('1');assert.ok(await d.locator('[data-sync-now]').isHidden());
+ assert.match(await d.locator('[data-info]').innerText(),/browse=1/);
+ await d.locator('[data-renew]').click();await d.locator('[name=forever]').check();await d.locator('[name=password]').fill('w'.repeat(32));
+ confirm();await d.locator('button[type=submit]').click();await d.getByText(/New expiry/).waitFor({timeout:3000});
+ assert.deepEqual(calls[3],{action:'renew',id:copies[1].id,days:0,password:'w'.repeat(32),confirm:true});
+ await d.locator('[data-delete]').click();const pw=d.locator('[name=password]');assert.equal(await pw.inputValue(),'');
+ await pw.fill('x'.repeat(32));confirm();await d.locator('button[type=submit]').click();
+ await d.getByText('Deleted from VPS.').waitFor({timeout:3000});
+ assert.deepEqual(calls[4],{action:'delete',id:copies[1].id,password:'x'.repeat(32),confirm:true});
+ assert.equal(await d.locator('[name=copyIndex] option').count(),1);
+});
+
 test('Advanced upload is a separate choice and caps 256 files of 64 GiB',async t=>{
  const {page,writes}=await panel(t,'en');
  await page.click(cmd('request'));

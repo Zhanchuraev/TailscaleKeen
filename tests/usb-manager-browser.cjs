@@ -904,3 +904,41 @@ for(const policy of ['both','peer'])test('USB plans · two-way nested folders re
  assert.equal(plans[0].kind,'exchange');assert.equal(plans[0].conflict,policy);assert.equal(plans[0].hours,0);assert.equal(plans[0].minutes,policy==='peer'?15:undefined);assert.equal(plans[0].path,'local/team');
  assert.match(await page.textContent('.fm-plan-card'),/Конфликтов 1/);
 });
+
+test('USB manager · large peer archives require explicit automatic recovery consent',async t=>{
+ const {page,s}=await open(t,'ru');
+ const realm='d'.repeat(64),source='peer';
+ const zip={...file,name:'archive.zip',size:2**36};
+ await page.route('**/api/fleet',r=>r.fulfill({json:{realm,ready:true,self:{id:'local'},peers:[
+  {id:source,name:'NAS',ip:'100.64.0.2',status:'ready',online:true,extras:{files:true}}
+ ]}}));
+ await page.route('**/api/fleet-extra',r=>r.fulfill({json:{volumes:[drive],path:'',entries:[zip,{...file,name:'too-large',size:zip.size+1},folder]}}));
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(q.action!=='fetch')return r.fallback();
+  s.writes.push(q);return r.fulfill({json:{id:'x',kind:'peer',phase:'done',total:zip.size,received:zip.size}});
+ });
+ await page.click(fm('fetch-peer'));
+ await page.waitForFunction(()=>document.querySelector('[data-fm=router]').options.length===2);
+ await page.selectOption(fm('router'),source);
+ await page.click(fm('peer-drive'));
+ const files=page.locator(fm('peer-file'));
+ await files.first().click();
+ assert.ok(await files.nth(1).isDisabled());
+ assert.ok(!await page.isChecked(fm('auto-resume')));
+ await page.check(fm('auto-resume'));
+ for(const key of ['restart','save-queue']){
+  assert.ok(await page.isChecked(fm(key)));
+  assert.ok(await page.isDisabled(fm(key)));
+ }
+ await page.click(fm('peer-directory'));
+ assert.ok(!await page.isVisible(fm('auto-resume')));
+ await files.first().click();
+ assert.ok(!await page.isChecked(fm('auto-resume')));
+ await page.check(fm('auto-resume'));
+ await page.click(submit);
+ await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
+ assert.deepEqual(s.writes,[{action:'fetch',confirm:true,path:'',volume,name:zip.name,restart:true,auto_resume:true,save_queue:true,
+  peer:{source,realm,volume,path:zip.name,size:zip.size,stamp:zip.stamp}
+ }]);
+});

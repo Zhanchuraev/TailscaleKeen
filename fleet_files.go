@@ -11,6 +11,7 @@ import (
 // its own open USB descriptor to tailscaled. Keep only the last result,
 // scoped to the requesting node and profile; no tokens, paths or filenames.
 type fleetTransfer struct {
+	copy       fleetCopySlot
 	mu         sync.Mutex
 	owner      [2]string
 	id, status string
@@ -113,6 +114,8 @@ func (s *Service) fleetFileRequest(ctx context.Context, owner [2]string, params 
 	app := &App{svc: s, files: s.fleet.files}
 	bad := E(fleetStale, 409)
 	switch op {
+	case "usb-copy-status", "usb-copy-stop":
+		return s.fleet.fileTransfer.copy.control(owner, p)
 	case "links", "copy", "create", "access", "revoke":
 		if !publish {
 			return nil, E(fleetDenied, 403)
@@ -136,7 +139,7 @@ func (s *Service) fleetFileRequest(ctx context.Context, owner [2]string, params 
 			return nil, e
 		}
 		return M{"revision": dropRevision(st), "targets": targets}, nil
-	case "list", "mkdir", "move", "send", "prepare", "storage", "search":
+	case "list", "mkdir", "move", "send", "prepare", "storage", "search", "usb-copy", "usb-copy-check":
 	default:
 		return nil, E(fleetDenied, 403)
 	}
@@ -153,6 +156,14 @@ func (s *Service) fleetFileRequest(ctx context.Context, owner [2]string, params 
 	if op == "search" {
 		return fleetFileSearch(ctx, volumes, p)
 	}
+	if op == "usb-copy-check" {
+		return fleetCheckCopySource(volumes, p, func(id string) bool {
+			return s.fleetTransferAllowed([2]string{owner[0], id})
+		})
+	}
+	if op == "usb-copy" {
+		return app.startFleetCopy(ctx, owner, volumes, p)
+	}
 	if op == "list" {
 		delete(p, "action")
 		items, err := usbManagerList(volumes, p)
@@ -161,6 +172,9 @@ func (s *Service) fleetFileRequest(ctx context.Context, owner [2]string, params 
 		}
 		if job := s.fleet.fileTransfer.view(owner, ""); gs(job, "status") == "sending" {
 			items["transfer"] = job
+		}
+		if job := s.fleet.fileTransfer.copy.active(owner); job != nil {
+			items["usbCopy"] = job
 		}
 		return items, nil
 	}

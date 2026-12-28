@@ -493,7 +493,7 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 		key, mode, ip := gs(data, "prefix"), gs(data, "mode"), gs(data, "target")
 		saved := cfg.Saved[key]
 		device := v.routerDevice(key)
-		if gs(data, "revision") != revision || device == "" || saved.Device != "" && (saved.Device != device || cfg.Nested[key] != v.pair(key)) || action == "preview_group" && choiceFamily(key) != "-4" {
+		if gs(data, "revision") != revision || device == "" || saved.Device != "" && (saved.Device != device || cfg.Nested[key] != v.pair(key)) {
 			return nil, E("path_changed", 409)
 		}
 		if !choiceTarget(key, ip) || mode != "ts" && mode != "zt" && mode != "auto" {

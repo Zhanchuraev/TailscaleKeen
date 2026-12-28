@@ -24,9 +24,11 @@ var errCareEmpty = errors.New("Нет подходящих одобрений. �
 // A scheduled operation can only shrink its original scope (in fact we abort
 // the whole batch when it changes). Keep a write-ahead copy for manual undo.
 type adminCare struct {
-	Weeks                                                   int  `json:",omitempty"`
-	Completed                                               int  `json:",omitempty"`
-	IncludeIPv6                                             bool `json:",omitempty"`
+	Selected                                                bool           `json:",omitempty"`
+	Audit                                                   *adminKeyAudit `json:",omitempty"`
+	Weeks                                                   int            `json:",omitempty"`
+	Completed                                               int            `json:",omitempty"`
+	IncludeIPv6                                             bool           `json:",omitempty"`
 	Slot                                                    int
 	Archives                                                []adminArchive
 	Kind, Phase, Server, Owner, Revision, Credential, Token string
@@ -40,7 +42,7 @@ type adminCare struct {
 
 func careStore(state string) adminPolicyStore { return adminPolicyStore{state, "maintenance-v1"} }
 func (c adminCare) view() M {
-	return M{"weeks": c.Weeks, "completed": c.Completed, "includeIPv6": c.IncludeIPv6, "slot": c.Slot, "archives": c.archiveList(), "kind": c.Kind, "phase": c.Phase, "id": c.ID, "name": c.Name, "removed": c.Removed, "start": c.Start, "end": c.End, "last": c.Last, "expect": policyRevision(M{"record": c})}
+	return M{"audit": c.Audit, "selected": c.Selected, "weeks": c.Weeks, "completed": c.Completed, "includeIPv6": c.IncludeIPv6, "slot": c.Slot, "archives": c.archiveList(), "kind": c.Kind, "phase": c.Phase, "id": c.ID, "name": c.Name, "removed": c.Removed, "start": c.Start, "end": c.End, "last": c.Last, "expect": policyRevision(M{"record": c})}
 }
 
 func (a *adminAPI) invitation(q adminRequest) (any, error) {
@@ -426,11 +428,20 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 	}
 	b = careSlotStore(q.policyCtx.state, free)
 	switch q.Action {
+	case "keyAuditPreview", "keyAuditEnable":
+		if q.CareConsent != (q.Action == "keyAuditEnable") {
+			return nil, errAdminRequest
+		}
+		c = adminCare{Kind: "key-audit", Name: "Headscale"}
+		c.Audit, err = a.inspectKeyAudit(q.Days, now)
 	case "carePreview", "careEnable":
 		if !slices.Contains([]int{0, 2, 4, 8}, q.CareWeeks) || q.CareConsent != (q.Action == "careEnable" && q.CareWeeks > 0) {
 			return nil, errAdminRequest
 		}
 		c, _, err = a.careSnapshot(q.ID, q.IncludeIPv6)
+		if err == nil && q.CareRoutes != nil {
+			err = c.selectApprovals(q.CareRoutes)
+		}
 		if err == nil && q.CareWeeks > 0 {
 			if len(c.Removed) < q.CareWeeks {
 				return nil, errors.New("Для еженедельной очистки нужен минимум один адрес на каждую неделю. Уменьшите срок или выберите разовую очистку.")
@@ -460,7 +471,7 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 			return nil, errCareBusy
 		}
 	}
-	if q.Action == "carePreview" || q.Action == "roomPreview" || q.Action == "peerPreview" || q.Action == "archivePreview" {
+	if q.Action == "keyAuditPreview" || q.Action == "carePreview" || q.Action == "roomPreview" || q.Action == "peerPreview" || q.Action == "archivePreview" {
 		return c.view(), nil
 	}
 	if q.Expect != c.view()["expect"] || a.ctx.Err() != nil || a.sessionValid != nil && !a.sessionValid() {
@@ -469,6 +480,9 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 	c.Token = a.token
 	c.Last = now
 	c.Phase = "waiting"
+	if c.Kind == "key-audit" {
+		c.Start, c.End, c.Completed = now, now.Add(time.Duration(c.Audit.Days)*keyAuditInterval), 1
+	}
 	if c.Kind == "archive" {
 		c.Archives[0].At = now
 		c.Start = now
@@ -623,6 +637,11 @@ func (app *App) careRun(ctx context.Context, b adminPolicyStore, c adminCare, no
 		_ = saveAdminPrivate(b, c)
 		return
 	}
+	if c.Kind == "key-audit" && !now.Before(c.End) {
+		c.Phase, c.Token = "done", ""
+		_ = saveAdminPrivate(b, c)
+		return
+	}
 	origin, e := adminOrigin("headscale", c.Server)
 	if e != nil || origin != c.Server {
 		return
@@ -631,6 +650,10 @@ func (app *App) careRun(ctx context.Context, b adminPolicyStore, c adminCare, no
 	defer cancel()
 	client, e := adminClient(ctx, origin, net.DefaultResolver.LookupNetIP)
 	if e != nil {
+		if c.Kind == "key-audit" {
+			c.Phase, c.Token = "review", ""
+			_ = saveAdminPrivate(b, c)
+		}
 		if c.Kind == "archive" {
 			c.Phase = "retry"
 			c.End = now.Add(time.Hour)
@@ -645,6 +668,10 @@ func (app *App) careRun(ctx context.Context, b adminPolicyStore, c adminCare, no
 }
 
 func (a *adminAPI) advanceCare(ctx adminPolicyContext, b adminPolicyStore, c adminCare, now time.Time) {
+	if c.Kind == "key-audit" {
+		a.advanceKeyAudit(b, c, now)
+		return
+	}
 	if c.Kind == "archive" {
 		a.advanceArchive(ctx, b, c, now)
 		return
@@ -713,6 +740,9 @@ func (c adminCare) matchesCleanup(fresh adminCare) bool {
 		return false
 	}
 	offset := c.progress(c.Completed)
+	if c.Selected && fresh.selectApprovals(c.Removed[offset:]) != nil {
+		return false
+	}
 	return fresh.Identity == c.Identity && c.Policy == fresh.Policy &&
 		slices.Equal(fresh.Before, c.remaining(offset)) && slices.Equal(fresh.Removed, c.Removed[offset:]) && slices.Equal(fresh.After, c.After)
 }

@@ -17,6 +17,9 @@ import (
 )
 
 type usbCopyReceipt struct {
+	Pending  bool   `json:"pending,omitempty"`
+	Catalog  bool   `json:"catalog,omitempty"`
+	Delta    bool   `json:"delta,omitempty"`
 	Folder   bool   `json:"folder,omitempty"`
 	Sync     string `json:"sealed,omitempty"`
 	Next     int64  `json:"next,omitempty"`
@@ -29,10 +32,21 @@ type usbCopyReceipt struct {
 	Verified bool   `json:"verified"`
 }
 
+func (r *usbCopyReceipt) UnmarshalJSON(b []byte) error {
+	type plain usbCopyReceipt
+	var fields struct {
+		Until *int64 `json:"until"`
+	}
+	if e := json.Unmarshal(b, &fields); e != nil || fields.Until == nil {
+		return io.ErrUnexpectedEOF
+	}
+	return json.Unmarshal(b, (*plain)(r))
+}
+
 var replicaPattern = regexp.MustCompile("^[0-9a-f]{48}$")
 
 func replicaAllowed(l publicLink) bool {
-	if l.Folder || l.UploadMiB != 0 || l.Paused || l.Limit != 0 || l.Expires != 0 || l.SpeedKiB != 0 || l.Primary.SpeedKiB != 0 || l.Primary.Limit != 0 || l.Size <= 0 || l.Size > 8<<30 {
+	if l.Folder || l.UploadMiB != 0 || l.Paused || l.Limit != 0 || l.Expires != 0 || l.SpeedKiB != 0 || l.Primary.SpeedKiB != 0 || l.Primary.Limit != 0 || l.Size <= 0 || l.Size > replicaMax {
 		return false
 	}
 	for _, u := range l.Guests {
@@ -64,14 +78,14 @@ func (s *Service) replicaOperation(parent context.Context, p M, schedule bool) (
 	valid := rows[:0]
 	for _, r := range rows {
 		origin, e := adminOrigin("headscale", r.Base)
-		if e != nil || origin != r.Base || !replicaPattern.MatchString(r.ID) || r.Until <= 0 {
+		if e != nil || origin != r.Base || !replicaPattern.MatchString(r.ID) || r.Until < 0 {
 			return nil, E(fleetStale, 409)
 		}
 		// Expired copies must not exhaust the 64 slots. An unconfirmed
 		// upload may have completed later (the server starts expiry after
 		// receiving all bytes). Keep its deletion handle for a grace period.
 		// An explicit delete may still target any saved receipt.
-		if action == "delete" || r.Until > now || !r.Verified && r.Until > now-7200 {
+		if action == "delete" || r.Pending || r.Until == 0 || r.Until > now || !r.Verified && r.Until > now-int64(replicaTimeout/time.Second)-7200 {
 			valid = append(valid, r)
 		}
 	}
@@ -102,11 +116,15 @@ func (s *Service) replicaOperation(parent context.Context, p M, schedule bool) (
 		}
 		return M{"copies": rows}, nil
 	}
+	switch action {
+	case "health", "catalog", "renew", "sync-now":
+		return s.manageReplica(parent, file, rows, p)
+	}
 	secret := gs(p, "password")
 	if p["confirm"] != true || len(secret) < 32 || len(secret) > 128 || action != "delete" && action != "create" && action != "folder" {
 		return nil, invalid
 	}
-	ctx, stop, e := s.usbSubscribe(parent)
+	ctx, stop, e := s.usbSubscribeFor(parent, replicaTimeout)
 	if e != nil {
 		return nil, e
 	}
@@ -132,7 +150,7 @@ func (s *Service) replicaOperation(parent context.Context, p M, schedule bool) (
 			return nil, invalid
 		}
 	} else {
-		n, ok := nativeInteger(p["days"], 1, 30)
+		n, ok := nativeInteger(p["days"], 0, 30)
 		origin, e := adminOrigin("headscale", gs(p, "base"))
 		if !ok || (action == "folder" && (!hasAuto || len(p) != 8)) || (action != "folder" && len(p) != 7) || e != nil || len(rows) >= 64 {
 			return nil, invalid
@@ -159,13 +177,14 @@ func (s *Service) replicaOperation(parent context.Context, p M, schedule bool) (
 			return nil, e
 		}
 		defer f.Close()
-		rec = usbCopyReceipt{Base: origin, File: filepath.Base(link.Path), ID: randHex(24), Until: time.Now().Unix() + int64(days)*86400}
+		rec = usbCopyReceipt{Base: origin, File: filepath.Base(link.Path), ID: randHex(24), Until: replicaUntil(days)}
 		if action == "folder" {
 			folder, e = s.folderPlan(ctx, link, disks)
 			if e != nil {
 				return nil, e
 			}
 			rec.Folder = true
+			rec.Delta = auto
 			rec.File += ".zip"
 		}
 	}
@@ -173,7 +192,7 @@ func (s *Service) replicaOperation(parent context.Context, p M, schedule bool) (
 	if e != nil {
 		return nil, failed
 	}
-	client.Timeout = dropTimeout
+	replicaLongClient(client)
 	defer client.CloseIdleConnections()
 	if action == "delete" {
 		if !revokeReplica(ctx, client, rec, secret) {
@@ -282,6 +301,12 @@ func sendCopy(ctx context.Context, client *http.Client, rec *usbCopyReceipt, src
 	if e != nil {
 		return false
 	}
+	req.Header.Set("X-Replica-Protocol", "2")
+	if rec.Delta && match != "" {
+		req.Method = "POST"
+		req.Header.Set("X-Replica-Delta", "1")
+		req.Header.Set("X-Replica-Action", "delta")
+	}
 	req.ContentLength = size
 	req.SetBasicAuth("publisher", secret)
 	if rec.Folder {
@@ -310,11 +335,20 @@ func sendCopy(ctx context.Context, client *http.Client, rec *usbCopyReceipt, src
 		}
 	}()
 	until, e := strconv.ParseInt(resp.Header.Get("X-Replica-Until"), 10, 64)
-	if e != nil || match != "" && until != rec.Until || rec.Folder && resp.Header.Get("X-Replica-Folder") != "1" || until <= time.Now().Unix() || until > time.Now().Unix()+int64(days)*86400+120 {
+	if e != nil || match != "" && until != rec.Until || rec.Folder && resp.Header.Get("X-Replica-Folder") != "1" || match == "" && !validReplicaUntil(until, days) || until != 0 && until <= time.Now().Unix() {
 		return false
 	}
 	digest := hex.EncodeToString(h.Sum(nil))
-	if resp.Header.Get("X-Replica-Digest") != digest {
+	if rec.Delta && match != "" {
+		if resp.Header.Get("X-Replica-Transfer") != digest {
+			return false
+		}
+		digest = resp.Header.Get("X-Replica-Digest")
+		size, e = strconv.ParseInt(resp.Header.Get("X-Replica-Size"), 10, 64)
+		if e != nil || size <= 0 || size > replicaMax || len(digest) != 64 {
+			return false
+		}
+	} else if resp.Header.Get("X-Replica-Digest") != digest {
 		return false
 	}
 	check, e := http.NewRequestWithContext(ctx, "HEAD", rec.Base+"/tsk-download/"+rec.ID, nil)

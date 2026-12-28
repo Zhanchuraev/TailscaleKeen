@@ -148,6 +148,8 @@ func (s *Service) monitorHistoryView(period string) (M, error) {
 		span, step = 86400, 300
 	case "week":
 		span, step = 7*86400, 1800
+	case "paths":
+		return s.localPathHistory()
 	default:
 		return nil, E("Неизвестный период истории")
 	}

@@ -22,7 +22,7 @@ const pathChoicePanel=(()=>{
  })[code]||code;
  // Produce a data-only plan in the browser. The panel never executes it.
  function exitProfiles(){
-  const url='https://github.com/Zhanchuraev/TailscaleKeen/blob/main/docs/routes-105'+t('.ru','')+'.md';
+  const url='https://github.com/Zhanchuraev/TailscaleKeen/blob/main/docs/release-115'+t('.ru','')+'.md';
   return `<details><summary>${t('Разные Exit Node для клиентов LAN','Multiple Exit Nodes for LAN clients')}</summary>
    <p>${t('Для отдельного компьютера с Linux в вашей сети. Каждый профиль получит свой шлюз и отдельную регистрацию Tailscale.','For a separate Linux computer on your LAN. Each profile gets a gateway and a separate Tailscale identity.')}</p>
    <form id="exit-profiles">
@@ -30,8 +30,8 @@ const pathChoicePanel=(()=>{
     <label>${t('Сеть LAN','LAN subnet')}<input name="lan" required maxlength="18" placeholder="192.168.10.0/24"></label>
     <label>${t('Роутер и DNS','Router and DNS')}<input name="router" required maxlength="15" placeholder="192.168.10.1"></label>
     <label>${t('Сервер Headscale','Headscale server')}<input name="server" type="url" maxlength="255" placeholder="${t('Для Tailscale оставьте пустым','Leave blank for Tailscale')}"></label>
-    <label>${t('Клиент LAN · свободный адрес шлюза · Exit Node','LAN client · unused gateway address · Exit Node')}<textarea name="profiles" required rows="4" maxlength="1024" placeholder="192.168.10.20 192.168.10.240 100.64.0.2&#10;192.168.10.21 192.168.10.241 100.64.0.3"></textarea></label>
-    <p class="muted">${t('По три IPv4 через пробел в каждой строке. Зарезервируйте шлюзы вне DHCP. После ручного запуска измените шлюз на выбранных клиентах. Настройки IPv6 и DNS не меняются.','Enter three IPv4 addresses per line, separated by spaces. Reserve gateways outside DHCP. After manual startup, change the gateway on each client. IPv6 and DNS settings stay unchanged.')}</p>
+    <label>${t('Клиенты LAN · шлюз · основной выход · резерв','LAN clients · gateway · primary exit · backup')}<textarea name="profiles" required rows="4" maxlength="12288" placeholder="192.168.10.20,192.168.10.25 192.168.10.240 100.64.0.2 100.64.0.3&#10;192.168.10.21 192.168.10.241 100.64.0.3"></textarea></label>
+    <p class="muted">${t('Одна группа на строку. Укажите до 32 IPv4 клиентов через запятую без пробелов. Через пробел добавьте свободный шлюз вне DHCP, основной и при желании резервный выход. После запуска укажите шлюз на клиентах. IPv6 и DNS остаются прежними.','One group per line. Separate up to 32 client IPv4s with commas and no spaces, then add a free gateway outside DHCP, primary exit and optional backup separated by spaces. Set client gateways after startup. IPv6 and DNS stay unchanged.')}</p>
     <p role="status" data-profile-status></p>
     <div class="actions"><button type="submit" class="secondary">${t('Скачать план JSON','Download JSON plan')}</button>
       <a href="${url}" target="_blank" rel="noopener noreferrer">${t('Запуск и возврат настроек','Setup and rollback')}</a></div>
@@ -69,12 +69,15 @@ const pathChoicePanel=(()=>{
     }catch{status.textContent=t('Укажите HTTPS-адрес сервера без пути и ключей.','Use an HTTPS origin without a path or credentials.');return}
    }
    for(const line of field('profiles').split(/\r?\n/)){
-    const [client,gateway,exit,...extra]=line.trim().split(/\s+/);
-    if(plan.profiles.length>=16||extra.length||!unique(client)||!unique(gateway)||!(ip(exit)>=ip('100.64.0.0')&&ip(exit)<=ip('100.127.255.255'))){
+    const [group,gateway,exit,backup,...extra]=line.trim().split(/\s+/);
+    const [client,...members]=group.split(',');
+    const validExit=x=>ip(x)>=ip('100.64.0.0')&&ip(x)<=ip('100.127.255.255');
+    if(plan.profiles.length>=16||extra.length||members.length>31||!unique(client)||!members.every(unique)||!unique(gateway)||!validExit(exit)||(backup&&(!validExit(backup)||backup===exit))){
      status.textContent=t('До 16 профилей. Проверьте адреса и повторы в строке ','Up to 16 profiles. Check addresses and duplicates on line ')+(plan.profiles.length+1);return;
     }
-    plan.profiles.push({client,gateway,exit});
+    plan.profiles.push({client,gateway,exit,...(members.length?{members}:{}),...(backup?{backup}:{})});
    }
+   if(JSON.stringify(plan,null,2).length>16383){status.textContent=t('Разделите этот план на несколько файлов до 16 КиБ.','Split this plan into files up to 16 KiB.');return}
    const a=document.createElement('a');
    const href=URL.createObjectURL(new Blob([JSON.stringify(plan,null,2)+'\n'],{type:'application/json'}));
    a.href=href;a.download='exit-profiles.json';a.click();setTimeout(()=>URL.revokeObjectURL(href),30000);
@@ -152,9 +155,9 @@ const pathChoicePanel=(()=>{
    <div class="actions"><button type="submit">${t('Предпросмотр','Preview')}</button>${back}</div></form>`;
  }
  function clientPicker(s){
-  const groups=s.edit.ts.includes(':')?[]:[...new Set(s.clients.map(c=>c.group).filter(Boolean))];
+  const groups=[...new Set(s.clients.map(c=>c.group).filter(Boolean))];
   return `<h3>${t('Клиенты LAN','LAN clients')}</h3>
-   ${s.edit.ts.includes(':')?`<p class="muted">${t('Проверьте, что клиент доступен по своему постоянному IPv6. Перед сохранением панель сверит MAC и сегмент.','Keep the client reachable on its stable IPv6 address. The panel verifies its MAC and LAN segment before saving.')}</p>`:''}
+   ${s.edit.ts.includes(':')?`<p class="muted">${t('Для каждого участника нужен постоянный IPv6 и доступ к этой подсети. Панель сверяет MAC и сегмент. Правила IPv4 сохраняются.','Each member needs a stable IPv6 address and access to this subnet. The panel checks the MAC and LAN segment. IPv4 preferences stay unchanged.')}</p>`:''}
    <div class="actions"><button type="button" class="text-link" data-path-group="">${t('Выбрать всех','Select all')}</button>
    ${groups.map(g=>`<button type="button" class="text-link" data-path-group="${E(g)}">${E(g)}</button>`).join('')}</div>
    ${s.clients.map(c=>`<label class="check-row"><input type="checkbox" name="client" value="${E(c.key)}" ${s.selected.includes(c.key)?'checked':''}><span>${E(c.ip)} · ${E(c.bridge)} · ${label(s.saved[c.key]?.mode)}<br><span class="small muted">${E(c.mac)} ${E(c.group||'')}</span></span></label>`).join('')}

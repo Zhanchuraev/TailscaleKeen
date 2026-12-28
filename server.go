@@ -567,7 +567,11 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet, http.MethodHead:
 		a.write(w, r, a.doGet(r))
 	case http.MethodPost:
-		if r.URL.Path == "/api/usb-replica" || r.URL.Path == "/api/fleet-hub" {
+		if r.URL.Path == "/api/headscale-deploy" {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Minute))
+		} else if r.URL.Path == "/api/usb-replica" {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(replicaTimeout + time.Minute))
+		} else if r.URL.Path == "/api/fleet-hub" {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(dropTimeout + time.Minute))
 		}
 		a.write(w, r, a.doPost(r))
@@ -697,6 +701,9 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.dashboardView(r.Header.Get("X-Panel-Jobs") == "summary" || current.role == "viewer")
 		if err == nil && a.policyEditor.alert.due(a.state, current.role, time.Now()) {
 			data.(M)["admin_access_warning"] = true
+		}
+		if err == nil && a.policyEditor.alert.keyWarning(a.state, current.role, time.Now()) {
+			data.(M)["admin_key_warning"] = true
 		}
 		if err == nil && current.role == "viewer" {
 			data = viewerDashboard(data.(M))
@@ -921,6 +928,11 @@ func (a *App) doPost(r *http.Request) (response reply) {
 	switch {
 	case path == "/api/access":
 		return a.accessCommand(r, token, session, data)
+	case path == "/api/headscale-deploy":
+		if session.role != "owner" {
+			return errReply(E(fleetDenied, 403), generic)
+		}
+		result, err = deployHeadscale(r, data)
 	case path == "/api/admin":
 		result, err = a.adminCall(r, data, session)
 	case path == "/api/list-access":

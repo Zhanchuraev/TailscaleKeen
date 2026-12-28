@@ -14,7 +14,11 @@ Open **Network priority** to compare routes installed in Tailscale table 52 with
 
 ## LAN clients
 
-**LAN clients** appears when **Device access** contains individual grants for this exact subnet. Select clients individually or use a group from external route reception to check its current eligible members. Future members do not inherit the preference. Recheck a preference if an IP address, MAC, bridge or grant changes.
+**LAN clients** appears when **Device access** contains matching individual subnet grants. Click a group name from external route reception to select current members only. Choose the group under **Apply preference** for automatic inheritance by future eligible members. Groups match by name. Individual preferences take priority.
+
+For IPv6, register a stable address and authorize the relevant subnet for each device under **Device access**. The preference selects Tailscale or ZeroTier for that subnet. Applications and the client OS still choose the IP family. DNS, internet access and IPv4 rules stay unchanged.
+
+The panel matches the group's inventory row by IPv4 and MAC, then checks the IPv6 address and MAC in the neighbor table for that LAN segment. If there is no unique match, inheritance pauses until the next successful check. Wake sleeping devices and check their IPv6 connectivity. Membership changes during a trial require a fresh preview.
 
 Preview shows the current and proposed interface per client. The router checks forwarded lookups with the client's IP and ingress bridge. The router itself sends interface-bound pings. ZeroTier needs forwarding and a return route or NAT. Check your application from the client during the trial.
 
@@ -23,7 +27,7 @@ Turn on **Switch to the other network on failure** for a host reachable over bot
 ## Scope and recovery
 
 - Initially disabled. Router and LAN preferences are independent and only apply to unmarked traffic. Table 52, the main table and advertisements stay intact. For a ZeroTier selection the panel hands eligible traffic from its TSKL_FWD chain back to the native firewall, retaining MAC, protocol, port and schedule checks. It does not configure ZeroTier NAT.
-- Matching private IPv4 prefixes from /16 to /32 can be selected when routing is unambiguous. Local overlap, extra more-specific routes, duplicate destinations and a changed ZeroTier device block selection. Nested or public networks and IPv6 are for inspection. Default routes are omitted.
+- Eligible prefixes include private IPv4 /16–/32 and locally assigned IPv6 /48–/128 within `fd00::/8`, excluding Tailscale space. With nested routes only the narrower subnet is affected. Local overlap, ambiguous routes, duplicate destinations and a changed ZeroTier device block selection. Public prefixes are for inspection. Default routes are omitted.
 - The [Linux policy routing rule](https://man7.org/linux/man-pages/man8/ip-rule.8.html) uses priority 6, destination prefix, `iif lo` and mark zero. `suppress_prefixlength` excludes less specific routes in the selected table. Firmware must support these selectors. An unrelated priority 6 rule of the form `from all to prefix lookup number` only blocks overlapping destinations. An ambiguous or global rule blocks all changes. The panel never flushes the table or deletes by priority alone.
 - Up to 64 saved preferences and 1,024 displayed overlaps. Incomplete scans prevent new trials. Keep Tailscale online with route acceptance enabled. If the Tailscale profile changes or a required route disappears, periodic reconciliation suspends the preference. The panel restores eligible preferences when both paths return. **Forget preference** removes an inactive entry after the rule is gone.
 - During a trial a local watchdog tests connectivity. After confirmation it checks route availability about every 30 seconds. Only LAN preferences with automatic switching continue pinging. Use a separate management path when testing. The watchdog requires a running panel, a working `ip` tool and writable state storage.

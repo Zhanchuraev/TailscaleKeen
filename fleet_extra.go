@@ -48,7 +48,7 @@ func fleetExtraLogName(name string) bool {
 		return true
 	}
 	switch name {
-	case "fleet_wake", "fleet_install", "fleet_usb_mkdir", "fleet_usb_move", "fleet_usb_prepare", "fleet_usb_send",
+	case "fleet_wake", "fleet_install", "fleet_usb_mkdir", "fleet_usb_move", "fleet_usb_prepare", "fleet_usb_send", "fleet_usb_copy",
 		"fleet_request_change", "fleet_link_options", "fleet_replica_change", "fleet_funnel_change", "fleet_link_create", "fleet_link_access", "fleet_link_revoke", "fleet_service_apply", "fleet_change_failed":
 		return true
 	}
@@ -179,7 +179,7 @@ func (c fleetExtraCommand) valid() bool {
 	case "packages":
 		return hubPackageRequest(c.Params)
 	case "topology":
-		return len(c.Params) == 1 && c.Params["action"] == "paths" || c.measuresPath()
+		return len(c.Params) == 1 && (c.Params["action"] == "paths" || c.Params["action"] == "history") || c.measuresPath()
 	case "probe":
 		host := gs(c.Params, "host")
 		return len(c.Params) == 2 && (gs(c.Params, "action") == "head" || gs(c.Params, "action") == "sample") && host != "" && len(host) <= 253 && siteDomain(host) == host && proxyWebName(host) == host
@@ -225,6 +225,10 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 	case "topology":
 		if !rights.Topology {
 			return &fleetExtraResult{Error: "denied"}
+		}
+		if c.Params["action"] == "history" {
+			data = s.pathHistory(snap, source, time.Now().Unix())
+			break
 		}
 		if c.measuresPath() {
 			if !rights.ActivePath {
@@ -301,6 +305,7 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 		event := map[string]string{
 			"files/mkdir": "fleet_usb_mkdir", "files/move": "fleet_usb_move", "files/prepare": "fleet_usb_prepare",
 			"files/send": "fleet_usb_send", "files/create": "fleet_link_create", "files/revoke": "fleet_link_revoke",
+			"files/usb-copy": "fleet_usb_copy",
 			"files/access":   "fleet_link_access",
 			"services/apply": "fleet_service_apply",
 		}[c.Kind+"/"+gs(c.Params, "action")]
@@ -395,6 +400,9 @@ func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
 	switch out.Error {
 	case "":
 		if cmd.Kind == "topology" {
+			if cmd.Params["action"] == "history" {
+				return decodePathHistory(out.Data, after, id, time.Now().Unix())
+			}
 			if cmd.measuresPath() {
 				if target != self && catalogPeer(snap, target) != catalogPeer(after, target) {
 					return nil, E(fleetStale, 409)

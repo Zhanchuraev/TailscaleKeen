@@ -10,12 +10,13 @@ import (
 	"syscall"
 )
 
-// A sealed queue is a list of requests, never executable on boot. Queue
+// Only explicit peer recovery grants permit unattended execution. Queue
 // records have no URL, password, login token or remote access grant. All
 // changes, including worker completion, are serialized by usbFetchState.mu.
 type usbQueueEntry struct {
 	ID, Kind, URLHash string
 	Input             M
+	Auto              *usbQueueAuto `json:",omitempty"`
 }
 type usbQueueRef struct{ file, id string }
 type usbQueueAdmission struct {
@@ -152,6 +153,7 @@ func (s *usbQueueAdmission) attach(f *usbFetchState, jobs []*usbFetchJob) error 
 	}
 	for i, job := range jobs {
 		job.saved = &usbQueueRef{s.file, s.entries[i].ID}
+		job.auto = s.entries[i].Auto
 	}
 	return nil
 }
@@ -186,6 +188,13 @@ func (a *App) queueTask(session *Session, v usbVolume, p M, realm string) (*usbW
 }
 func (a *App) saveUSBQueue(session *Session, v usbVolume, p M, realm, file string) (M, error) {
 	delete(p, "save_queue")
+	auto := p["auto_resume"] == true
+	if auto {
+		delete(p, "auto_resume")
+		if p["restart"] != true || session.role != "owner" || session.rev == "" {
+			return nil, E("usb_invalid")
+		}
+	}
 	if dir, ok := p["path"].(string); !ok || !v.allows(dir) {
 		return nil, E("usb_invalid")
 	}
@@ -204,7 +213,7 @@ func (a *App) saveUSBQueue(session *Session, v usbVolume, p M, realm, file strin
 		for i, obj := range p["items"].([]any) {
 			peer := obj.(M)
 			item := M{"action": "fetch", "volume": v.ID, "path": gs(p, "path"), "name": path.Base(gs(peer, "path")), "peer": peer}
-			_, ok := nativeInteger(peer["size"], 1, int(dropMax))
+			_, ok := nativeInteger(peer["size"], 1, int(usbPeerMax))
 			admission.entries = append(admission.entries, usbQueueRecord(item, tasks[i].kind, restart && ok))
 		}
 	} else {
@@ -214,6 +223,11 @@ func (a *App) saveUSBQueue(session *Session, v usbVolume, p M, realm, file strin
 		}
 		tasks = []*usbWork{task}
 		admission.entries = []usbQueueEntry{usbQueueRecord(p, task.kind, restart)}
+	}
+	if auto {
+		if err := admission.arm(v, session.rev); err != nil {
+			return nil, err
+		}
 	}
 	return a.enqueueUSBBatch(session, tasks, admission)
 }
@@ -237,6 +251,9 @@ func (row usbQueueEntry) check(disks []usbVolume) (usbVolume, string) {
 		return v, "folder"
 	}
 	defer f.Close()
+	if row.Auto != nil && row.Auto.Directory != usbQueueDirectory(v, f) {
+		return v, "folder"
+	}
 	fd, e := syscall.Openat(int(f.Fd()), gs(p, "name"), usbOPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if e == nil {
 		syscall.Close(fd)
@@ -286,7 +303,11 @@ func (a *App) restoreUSBQueue(session *Session, p M, disks []usbVolume, realm, f
 			}
 			v, blocked := row.check(disks)
 			in := row.Input
-			out = append(out, M{"id": row.ID, "kind": row.Kind, "volume": gs(in, "volume"), "label": v.Name, "path": gs(in, "path"), "name": gs(in, "name"), "restart": in["restart"] == true, "blocked": blocked, "peer": gs(gm(in, "peer"), "source"), "source": gs(gm(in, "peer"), "path")})
+			auto := row.Auto != nil && !row.Auto.Paused && session.rev == row.Auto.Revision
+			if row.Auto != nil && row.Auto.Revision != session.rev {
+				blocked = "owner"
+			}
+			out = append(out, M{"id": row.ID, "auto_resume": auto, "kind": row.Kind, "volume": gs(in, "volume"), "label": v.Name, "path": gs(in, "path"), "name": gs(in, "name"), "restart": in["restart"] == true, "blocked": blocked, "peer": gs(gm(in, "peer"), "source"), "source": gs(gm(in, "peer"), "path")})
 		}
 		return M{"revision": revision, "items": out}, nil
 	}
@@ -317,6 +338,9 @@ func (a *App) restoreUSBQueue(session *Session, p M, disks []usbVolume, realm, f
 		}
 		v, blocked := row.check(disks)
 		if blocked != "" {
+			return nil, E("usb_changed", 409)
+		}
+		if row.Auto != nil && row.Auto.Revision != session.rev {
 			return nil, E("usb_changed", 409)
 		}
 		input := maps.Clone(row.Input)

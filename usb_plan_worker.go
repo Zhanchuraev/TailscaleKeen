@@ -22,12 +22,22 @@ func (s usbPlanStore) due(now int64) string {
 // A scheduled run has no login or impersonated session. Manual jobs use
 // the USB queue. Both share the same writer slot, deadline and cancellation.
 func (a *App) watchUSBPlans(ctx context.Context) {
+	boot := time.NewTicker(10 * time.Second)
+	defer boot.Stop()
+	started := time.Now()
+	var startup <-chan time.Time = boot.C
+	var bootProfile string
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case now := <-startup:
+			if a.resumeUSBQueueOnBoot(ctx, &bootProfile, now.Sub(started) >= 5*time.Minute) || now.Sub(started) >= 5*time.Minute {
+				boot.Stop()
+				startup = nil
+			}
 		case now := <-ticker.C:
 			if a.stopping.Load() || a.svc.updateActive() || a.svc.dropSaving.Load() {
 				continue

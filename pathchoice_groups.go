@@ -44,7 +44,7 @@ func (cfg *choiceState) validGroups() bool {
 		}
 		for k, g := range groups {
 			dst, name, _ := strings.Cut(k, "|")
-			if !validChoiceGroup(name) || g.Nested != "" && !validNestedPair(dst, g.Nested) || choiceFamily(dst) != "-4" || !choicePrefix(dst) || !choiceTarget(dst, g.Target) || !choiceValidPref(g.choicePreference) {
+			if !validChoiceGroup(name) || g.Nested != "" && !validNestedPair(dst, g.Nested) || !choicePrefix(dst) || !choiceTarget(dst, g.Target) || !choiceValidPref(g.choicePreference) {
 				return false
 			}
 		}
@@ -52,10 +52,19 @@ func (cfg *choiceState) validGroups() bool {
 	return true
 }
 func (v *choiceScan) groupOf(key string) string {
-	_, ip, _ := choiceParts(key)
+	_, ip, br := choiceParts(key)
 	mac := v.clientGrants()[key]
 	if mac == "" {
 		return ""
+	}
+	if choiceFamily(key) == "-6" {
+		src, ok := v.sources6[ip]
+		if !ok || src.bridge != br || src.mac != mac {
+			return ""
+		}
+		// Group membership belongs to the inventory row. An IPv4 group
+		// alone never creates an IPv6 source or a destination grant.
+		ip = src.inventory
 	}
 	return gs(gm(v.lan, "group_matches"), ip+" "+mac)
 }

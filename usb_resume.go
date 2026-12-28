@@ -35,7 +35,7 @@ func usbCheckpointInode(st syscall.Stat_t) string {
 
 func usbResumeStage(ctx context.Context, v usbVolume, parent *os.File, meta M, sum hash.Hash) (*dropUSBStaged, int64, error) {
 	saved := gs(meta, "temp")
-	n, ok := nativeInteger(meta["offset"], 0, int(dropMax))
+	n, ok := nativeInteger(meta["offset"], 0, int(usbPeerMax))
 	bad := E("usb_checkpoint", 409)
 	if !ok || !usbPartialName.MatchString(saved) {
 		return nil, 0, bad
@@ -99,6 +99,9 @@ func (a *App) usbResumeFile(v usbVolume, dir, name, user, realm string, p M, bod
 	key := usbCheckpointPath(a.svc.state, user, realm, v.ID, dir, name, p)
 	ctx, j := body.ctx, body.job
 	return a.usbOutput(ctx, v, path.Join(dir, name), func(parent *os.File, commit func(func() error) error) error {
+		if j.auto != nil && (usbQueueDirectory(v, parent) != j.auto.Directory || !a.usbQueueOwnerOK(j.auto, user)) {
+			return E("usb_changed", 409)
+		}
 		var staged *dropUSBStaged
 		var offset int64
 		sum := sha256.New()
@@ -144,8 +147,22 @@ func (a *App) usbResumeFile(v usbVolume, dir, name, user, realm string, p M, bod
 				return E("usb_checkpoint", 409)
 			}
 			body.stream = incoming.stream
-		} else if e = body.connect(); e != nil {
-			return e
+		} else {
+			// A peer stamp already identifies the exact object. Ask for the
+			// remaining bytes directly, without opening a second full download.
+			if peer := gm(p, "peer"); prior && peer != nil {
+				n, ok := nativeInteger(peer["size"], 1, int(usbPeerMax))
+				if !ok || offset >= int64(n) {
+					return E("usb_checkpoint", 409)
+				}
+				body.tag = gs(peer, "stamp")
+				j.mu.Lock()
+				j.received, j.total = offset, int64(n)
+				j.mu.Unlock()
+			}
+			if e = body.connect(); e != nil {
+				return e
+			}
 		}
 		j.mu.Lock()
 		total := j.total
@@ -168,7 +185,7 @@ func (a *App) usbResumeFile(v usbVolume, dir, name, user, realm string, p M, bod
 			if gs(meta, "source") != revision || offset >= total {
 				return E("usb_checkpoint", 409)
 			}
-			if offset > 0 && body.incoming == nil {
+			if offset > 0 && body.incoming == nil && p["peer"] == nil {
 				body.close()
 				j.mu.Lock()
 				j.received = offset
@@ -200,7 +217,9 @@ func (a *App) usbResumeFile(v usbVolume, dir, name, user, realm string, p M, bod
 			keep = true
 		}
 		buf := make([]byte, 64<<10)
-		next := offset + (8 << 20)
+		// Bound journal and fsync pressure on flash during very large peer copies.
+		step := max(int64(8<<20), total/1024)
+		next := offset + step
 		if offset == 0 {
 			next = 1 << 20
 		}
@@ -224,7 +243,7 @@ func (a *App) usbResumeFile(v usbVolume, dir, name, user, realm string, p M, bod
 				if e = dropUSBCheckSpace(parent, total-offset, v.Base != ""); e != nil {
 					return e
 				}
-				next = offset + (8 << 20)
+				next = offset + step
 			}
 		}
 		if !body.complete || offset != total || staged.file.Sync() != nil {
@@ -234,6 +253,9 @@ func (a *App) usbResumeFile(v usbVolume, dir, name, user, realm string, p M, bod
 			return E("usb_upload_mismatch", 409)
 		}
 		return commit(func() error {
+			if !a.usbQueueOwnerOK(j.auto, user) {
+				return E("usb_changed", 409)
+			}
 			if e := staged.commit(name, total); e != nil {
 				return dropUSBError(e)
 			}

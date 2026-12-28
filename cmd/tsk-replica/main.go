@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const maxFile = 8 << 30
+const maxFile = 64 << 30
 
 var objectID = regexp.MustCompile("^[0-9a-f]{48}$")
 var objectHash = regexp.MustCompile("^[0-9a-f]{64}$")
@@ -30,6 +30,7 @@ var objectHash = regexp.MustCompile("^[0-9a-f]{64}$")
 type record struct {
 	Password, Digest, Name string
 	Size, Until            int64
+	Members                string `json:",omitempty"`
 	Generation             string `json:",omitempty"`
 }
 type vault struct {
@@ -44,8 +45,9 @@ func digest(raw string) string { h := sha256.Sum256([]byte(raw)); return hex.Enc
 func same(a, b string) bool    { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 func (v *vault) read(id string) (record, bool) {
 	var m record
+	var required struct{ Until *int64 }
 	b, e := os.ReadFile(filepath.Join(v.dir, id+".json"))
-	ok := e == nil && json.Unmarshal(b, &m) == nil && objectHash.MatchString(m.Password) && objectHash.MatchString(m.Digest) && m.Until > 0 && m.Size > 0 && m.Size <= maxFile && (m.Generation == "" || objectID.MatchString(m.Generation))
+	ok := e == nil && json.Unmarshal(b, &required) == nil && required.Until != nil && json.Unmarshal(b, &m) == nil && objectHash.MatchString(m.Password) && objectHash.MatchString(m.Digest) && m.Until >= 0 && (m.Size > 0 && m.Members == "" || m.validCatalog()) && m.Size <= maxFile && (m.Generation == "" || objectID.MatchString(m.Generation))
 	return m, ok
 }
 func (v *vault) syncDir() bool {
@@ -66,7 +68,7 @@ func (v *vault) remove(id string) bool {
 	v.gate.Lock()
 	defer v.gate.Unlock()
 	for f, key := range v.active {
-		if key == id {
+		if key == id || strings.HasSuffix(key, "/"+id) || strings.HasPrefix(key, id+"/") {
 			f.Close()
 			delete(v.active, f)
 		}
@@ -87,7 +89,7 @@ func (v *vault) open(id string, m record) (*os.File, bool) {
 	v.gate.Lock()
 	defer v.gate.Unlock()
 	// The same ID could have been removed and re-published since auth.
-	if now, ok := v.read(id); !ok || now != m || m.Until <= time.Now().Unix() {
+	if now, ok := v.read(id); !ok || now != m || m.expired() {
 		return nil, false
 	}
 	name := filepath.Join(v.dir, m.binary(id))
@@ -142,10 +144,10 @@ func (v *vault) purge() {
 		}
 		switch suffix {
 		case "json":
-			if m, valid := v.read(id); valid && m.Until <= time.Now().Unix() {
+			if m, valid := v.read(id); valid && m.expired() {
 				v.remove(id)
 			}
-		case "json.part":
+		case "json.part", "delta.part":
 			// Exclusive writer lock: no active upload can own this part.
 			_ = os.Remove(filepath.Join(v.dir, f.Name()))
 		case "bin":
@@ -173,6 +175,7 @@ func (v *vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(403)
 			return
 		}
+		w.Header().Set("X-Replica-Protocol", "2")
 		if r.Method == "HEAD" && r.Header.Get("X-Replica-Folder") == "1" {
 			w.Header().Set("X-Replica-Folder", "1")
 			w.WriteHeader(204)
@@ -183,6 +186,10 @@ func (v *vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer v.mu.Unlock()
+		if action := r.Header.Get("X-Replica-Action"); action != "" {
+			v.manage(w, r, id, action)
+			return
+		}
 		if r.Method == "DELETE" {
 			if v.remove(id) {
 				w.WriteHeader(204)
@@ -203,7 +210,7 @@ func (v *vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, ok := v.read(id)
-	if !ok || m.Until <= time.Now().Unix() {
+	if !ok || m.expired() {
 		w.WriteHeader(404)
 		return
 	}
@@ -219,17 +226,54 @@ func (v *vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(429)
 		return
 	}
+	var parent string
+	var cat record
+	if m.Members != "" {
+		if r.URL.RawQuery == "browse=1" {
+			v.showCatalog(w, r, m)
+			return
+		}
+		key, q, ok := strings.Cut(r.URL.RawQuery, "&")
+		target, has := strings.CutPrefix(key, "folder=")
+		folder, valid := v.member(m, target)
+		if !ok || !has || !valid || q == "" {
+			w.WriteHeader(404)
+			return
+		}
+		parent, cat, id, m = id, m, target, folder
+		if q == "zip=1" {
+			q = ""
+		}
+		r.URL.RawQuery = q
+	}
 	f, valid := v.open(id, m)
 	if !valid {
 		w.WriteHeader(404)
 		return
 	}
 	defer v.release(f)
-	deadline := time.Unix(m.Until, 0)
-	expire := time.AfterFunc(time.Until(deadline), func() { f.Close() })
-	defer expire.Stop()
-	if time.Until(deadline) < time.Hour {
-		_ = http.NewResponseController(w).SetWriteDeadline(deadline)
+	until := m.Until
+	if parent != "" {
+		v.gate.Lock()
+		cur, ok := v.read(parent)
+		if !ok || cur != cat || cur.expired() {
+			v.gate.Unlock()
+			w.WriteHeader(404)
+			return
+		}
+		v.active[f] = id + "/" + parent
+		v.gate.Unlock()
+		if cat.Until != 0 && (until == 0 || cat.Until < until) {
+			until = cat.Until
+		}
+	}
+	if until != 0 {
+		deadline := time.Unix(until, 0)
+		expire := time.AfterFunc(time.Until(deadline), func() { f.Close() })
+		defer expire.Stop()
+		if time.Until(deadline) < time.Hour {
+			_ = http.NewResponseController(w).SetWriteDeadline(deadline)
+		}
 	}
 	st, e := f.Stat()
 	if e != nil || !st.Mode().IsRegular() || st.Size() != m.Size {
@@ -241,7 +285,11 @@ func (v *vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(404)
 			return
 		}
-		serveSnapshot(w, r, m, f)
+		prefix := ""
+		if parent != "" {
+			prefix = "folder=" + id + "&"
+		}
+		serveSnapshot(w, r, m, f, prefix)
 		return
 	}
 	if m.Generation != "" {
@@ -255,7 +303,7 @@ func (v *vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
 	pass := r.Header.Get("X-Replica-Access")
 	days, e := strconv.Atoi(r.Header.Get("X-Replica-Days"))
-	if !objectHash.MatchString(pass) || days < 1 || days > 30 || e != nil || r.ContentLength <= 0 || r.ContentLength > maxFile {
+	if !objectHash.MatchString(pass) || days < 0 || days == 0 && r.Header.Get("X-Replica-Protocol") != "2" || days > 30 || e != nil || r.ContentLength <= 0 || r.ContentLength > maxFile {
 		w.WriteHeader(400)
 		return
 	}
@@ -265,13 +313,18 @@ func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
 	var previous record
 	if match != "" {
 		m, ok := v.read(id)
-		if !folder || !ok || m.Generation == "" || match != `"`+m.Digest+`"` || m.Until <= time.Now().Unix() || !same(m.Password, pass) {
+		if !folder || !ok || m.Generation == "" || match != `"`+m.Digest+`"` || m.expired() || !same(m.Password, pass) {
 			w.WriteHeader(412)
 			return
 		}
 		previous = m
 	} else if _, e := os.Lstat(base + ".json"); !os.IsNotExist(e) {
 		w.WriteHeader(409)
+		return
+	}
+	delta := r.Header.Get("X-Replica-Delta")
+	if delta != "" && (delta != "1" || match == "" || !folder) {
+		w.WriteHeader(400)
 		return
 	}
 	var gen string
@@ -293,8 +346,16 @@ func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}()
 	h := sha256.New()
-	size, e := io.Copy(io.MultiWriter(f, h), io.LimitReader(r.Body, r.ContentLength+1))
-	if size != r.ContentLength || e != nil || folder && readSnapshot(f, size) == nil || f.Sync() != nil || f.Close() != nil {
+	var size int64
+	if delta != "" {
+		size, e = v.merge(w, r, id, previous, io.MultiWriter(f, h))
+	} else {
+		size, e = io.Copy(io.MultiWriter(f, h), io.LimitReader(r.Body, r.ContentLength+1))
+		if size != r.ContentLength {
+			e = io.ErrUnexpectedEOF
+		}
+	}
+	if size <= 0 || size > maxFile || e != nil || folder && readSnapshot(f, size) == nil || f.Sync() != nil || f.Close() != nil {
 		w.WriteHeader(500)
 		return
 	}
@@ -302,7 +363,7 @@ func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
 	if e != nil || len(name) > 255 || name == "" || !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\\r\n\x00") {
 		name = "download.bin"
 	}
-	m := record{Password: pass, Digest: hex.EncodeToString(h.Sum(nil)), Name: name, Size: size, Until: time.Now().Add(time.Duration(days) * 24 * time.Hour).Unix(), Generation: gen}
+	m := record{Password: pass, Digest: hex.EncodeToString(h.Sum(nil)), Name: name, Size: size, Until: lifetime(days), Generation: gen}
 	if match != "" {
 		m.Until = previous.Until
 		m.Name = previous.Name
@@ -322,7 +383,7 @@ func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
 	closeErr := meta.Close()
 	v.gate.Lock()
 	defer v.gate.Unlock()
-	if err != nil || closeErr != nil || r.Context().Err() != nil || m.Until <= time.Now().Unix() || !v.syncDir() || os.Rename(base+".json.part", base+".json") != nil {
+	if err != nil || closeErr != nil || r.Context().Err() != nil || m.expired() || !v.syncDir() || os.Rename(base+".json.part", base+".json") != nil {
 		w.WriteHeader(500)
 		return
 	}
@@ -337,6 +398,7 @@ func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
 	if folder {
 		w.Header().Set("X-Replica-Folder", "1")
 	}
+	w.Header().Set("X-Replica-Size", strconv.FormatInt(m.Size, 10))
 	w.Header().Set("X-Replica-Digest", m.Digest)
 	w.Header().Set("X-Replica-Until", strconv.FormatInt(m.Until, 10))
 	w.WriteHeader(201)
@@ -353,6 +415,6 @@ func main() {
 			time.Sleep(time.Hour)
 		}
 	}()
-	srv := &http.Server{Addr: "127.0.0.1:18198", Handler: v, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 16384, ReadTimeout: time.Hour, WriteTimeout: time.Hour, IdleTimeout: 30 * time.Second}
+	srv := &http.Server{Addr: "127.0.0.1:18198", Handler: v, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 16384, ReadTimeout: 24 * time.Hour, WriteTimeout: 24 * time.Hour, IdleTimeout: 30 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }

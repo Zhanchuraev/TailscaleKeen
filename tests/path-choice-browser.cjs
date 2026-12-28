@@ -177,6 +177,64 @@ test('An IPv6 grant selects only an individual LAN client on a narrow phone',asy
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
 });
 
+test('IPv6 inheritance previews only eligible group clients and honors an individual override',async t=>{
+ const key='fd12:cafe:abcd:9876::/64';
+ const clients=[1,2,3].map(i=>({ip:'fd12:1000::'+i,mac:'02:00:00:00:00:0'+i,bridge:'br0',group:i===3?'Visitors':'Team',key:key+'|fd12:1000::'+i+'|br0'}));
+ const rows=[{ts:'fd12:cafe:abcd::/48',zt:key,scope:key,device:'zt0'}];
+ const {p,state}=await fixture(t,320,'en',{rows,clients:{[key]:clients},client_rules:[{...clients[1],prefix:key,mode:'ts',inherited:false,target:'fd12:cafe:abcd:9876::9'}]});
+ await p.click('[data-path-lan]');
+ await p.click('[data-path-group="Team"]');
+ assert.equal(await p.locator('[name=client]:checked').count(),2);
+ await p.selectOption('[name=inherit]','Team');
+ assert.equal(await p.locator('[name=client]:checked').count(),1);
+ assert.equal(await p.locator('[name=client]:disabled').count(),3);
+ await p.fill('#path-edit [name=target]','fd12:cafe:abcd:9876::7');
+ await p.click('#path-edit button[type=submit]');
+ await p.waitForSelector('[data-path-try]');
+ assert.deepEqual(state.calls,['view','preview_group']);
+ assert.equal(state.lan.group,'Team');
+ assert.equal(state.lan.prefix,key);
+ assert.equal(state.lan.clients,undefined);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+});
+
+test('Linux exit plan exports a client group and optional backup only after validating every member',async t=>{
+ const {p,state}=await fixture(t,390,'ru');
+ const form=p.locator('#exit-profiles');
+ await form.locator('..').locator('summary').click();
+ for(const [name,value] of Object.entries({parent:'eth0',lan:'192.168.10.0/24',router:'192.168.10.1'})){
+  await form.locator('[name="'+name+'"]').fill(value);
+ }
+ const entries=form.locator('[name=profiles]'),submit=form.locator('button[type=submit]');
+ const members=Array.from({length:32},(_,i)=>'192.168.10.'+(i+11));
+ const exits=' 192.168.10.240 100.64.0.2';
+ const valid=members.join(',')+exits+' 100.64.0.3';
+ for(const [invalid,n] of [
+  [members.concat('192.168.10.49').join(',')+exits,1],
+  [members[0]+','+members[0]+exits,1],
+  [members[0]+',192.168.10.240'+exits,1],
+  [members[0]+',192.168.11.9'+exits,1],
+  [members[0]+exits+' 100.64.0.2',1],
+  [members[0]+exits+' 192.168.10.9',1],
+  [valid+'\n'+members.at(-1)+' 192.168.10.241 100.64.0.4',2]
+ ]){
+  await entries.fill(invalid);
+  await submit.click();
+  assert.match(await form.locator('[data-profile-status]').textContent(),new RegExp('строке '+n));
+ }
+ await entries.fill(valid+'\n192.168.10.60 192.168.10.241 100.64.0.5');
+ const download=p.waitForEvent('download');
+ await submit.click();
+ const file=await download;
+ const plan=JSON.parse(await require('node:fs/promises').readFile(await file.path(),'utf8'));
+ assert.deepEqual(plan.profiles,[
+  {client:members[0],members:members.slice(1),gateway:'192.168.10.240',exit:'100.64.0.2',backup:'100.64.0.3'},
+  {client:'192.168.10.60',gateway:'192.168.10.241',exit:'100.64.0.5'}
+ ]);
+ assert.deepEqual(state.calls,['view']);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+});
+
 test('Two gateway plan is local data only and rejects address collisions',async t=>{
  const {p,state}=await fixture(t,320,'en');
  const form=p.locator('#exit-profiles');

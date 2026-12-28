@@ -17,9 +17,11 @@ import (
 )
 
 type profile struct {
-	Client  netip.Addr `json:"client"`
-	Gateway netip.Addr `json:"gateway"`
-	Exit    netip.Addr `json:"exit"`
+	Members []netip.Addr `json:"members,omitempty"`
+	Backup  netip.Addr   `json:"backup,omitzero"`
+	Client  netip.Addr   `json:"client"`
+	Gateway netip.Addr   `json:"gateway"`
+	Exit    netip.Addr   `json:"exit"`
 }
 
 type config struct {
@@ -62,21 +64,33 @@ func readConfig(r io.Reader) (config, error) {
 	}
 	pool := netip.MustParsePrefix("100.64.0.0/10")
 	for i, p := range c.Profiles {
-		if !accept(p.Client) || !accept(p.Gateway) || !pool.Contains(p.Exit) {
+		if !accept(p.Client) || !accept(p.Gateway) || !pool.Contains(p.Exit) || len(p.Members) > 31 || p.Backup.IsValid() && (!pool.Contains(p.Backup) || p.Exit == p.Backup) {
 			return c, fmt.Errorf("profile %d: duplicate or invalid address", i+1)
+		}
+		for _, addr := range p.Members {
+			if !accept(addr) {
+				return c, fmt.Errorf("profile %d: duplicate or invalid group address", i+1)
+			}
 		}
 	}
 	return c, nil
 }
 
+func (p profile) clients() []netip.Addr { return append([]netip.Addr{p.Client}, p.Members...) }
+func (p profile) alternate(active netip.Addr) netip.Addr {
+	if active == p.Exit {
+		return p.Backup
+	}
+	return p.Exit
+}
 func (p profile) name() string {
 	a := p.Gateway.As4()
 	return fmt.Sprintf("tsk-%x", a)
 }
 
 func execute(args []string) error {
-	if !(len(args) == 2 && args[0] == "check" || len(args) == 3 && args[0] == "run") {
-		return fmt.Errorf("usage: exit-profiles check FILE | exit-profiles run FILE GATEWAY_IP")
+	if !(len(args) == 2 && (args[0] == "check" || args[0] == "run-all") || len(args) == 3 && args[0] == "run") {
+		return fmt.Errorf("usage: exit-profiles check FILE | exit-profiles run FILE GATEWAY_IP | exit-profiles run-all FILE")
 	}
 	f, e := os.Open(args[1])
 	if e != nil {
@@ -93,12 +107,37 @@ func execute(args []string) error {
 	}
 	fmt.Printf("LAN %s on %s via %s, control %s\n", c.LAN, c.Parent, c.Router, map[bool]string{true: "Tailscale", false: c.Server}[c.Server == ""])
 	for _, p := range c.Profiles {
-		fmt.Printf("%s -> %s (%s) -> %s\n", p.Client, p.Gateway, p.name(), p.Exit)
+		fmt.Printf("%v -> %s (%s) -> %s", p.clients(), p.Gateway, p.name(), p.Exit)
+		if p.Backup.IsValid() {
+			fmt.Printf(" / backup %s", p.Backup)
+		}
+		fmt.Println()
 		if args[0] == "run" && args[2] == p.Gateway.String() {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 			return launch(ctx, c, p)
 		}
+	}
+	if args[0] == "run-all" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		done := make(chan error, len(c.Profiles))
+		for _, p := range c.Profiles {
+			go func() {
+				e := launch(ctx, c, p)
+				if e != nil {
+					fmt.Fprintf(os.Stderr, "gateway %s: %v\n", p.Gateway, e)
+				}
+				done <- e
+			}()
+		}
+		var result error
+		for range c.Profiles {
+			if e := <-done; e != nil {
+				result = e
+			}
+		}
+		return result
 	}
 	if args[0] == "run" {
 		return fmt.Errorf("gateway is not in this plan")

@@ -133,7 +133,7 @@ func (a *publicZipPlan) record(p string, v usbVolume, st syscall.Stat_t) error {
 	return nil
 }
 
-func (entry publicZipEntry) appendTo(ctx context.Context, z *zip.Writer, v usbVolume, l publicLink, base string, buf []byte) error {
+func (entry publicZipEntry) appendTo(ctx context.Context, z *zip.Writer, v usbVolume, l publicLink, base string, buf []byte, stamp ...string) error {
 	f, e := v.open(entry.file)
 	if e != nil {
 		return e
@@ -162,6 +162,9 @@ func (entry publicZipEntry) appendTo(ctx context.Context, z *zip.Writer, v usbVo
 		name += "/"
 	}
 	header := &zip.FileHeader{Name: name, Method: zip.Store, Modified: time.Unix(entry.modified, 0).UTC()}
+	if len(stamp) == 1 {
+		header.Comment = stamp[0]
+	}
 	w, e := z.CreateHeader(header)
 	if e != nil || entry.dir {
 		return e

@@ -39,11 +39,6 @@ const fileQueue=(()=>{
    if(tab==='usb')void section.bind(root,selection=>open(selection.webdav?'taildrive':'public',selection));
    else if(section)void section.bind(root,draft);
    else bindDrop(root);
-   if(tab==='public'&&session.role==='owner'){
-    const manage=document.createElement('button');
-    manage.type='button';manage.className='text-link';manage.textContent=t('Автономные копии на VPS','Offline VPS copies');
-    manage.dataset.replicaManager='';root.append(manage);
-   }
   }
   for(const b of buttons)b.onclick=()=>{if(b.dataset.fileTab!==tab)open(b.dataset.fileTab)};
   const initial=new URLSearchParams(location.search).get('tab');

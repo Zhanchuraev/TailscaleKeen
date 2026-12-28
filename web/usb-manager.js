@@ -4,7 +4,7 @@
 // download operate on the exact entry returned by the directory listing.
 Object.assign(enMessages,{'Файловый менеджер':'File manager'});
 const usbManager=(()=>{
- const t=serveText, endpoint='/api/usb-manager', limit=2**31;
+ const t=serveText, endpoint='/api/usb-manager', limit=2**31, peerLimit=2**36;
  const messages={
   usb_upload_mismatch:t('Выберите исходный файл. Его размер или SHA-256 не совпадает с сохранённой загрузкой.','Select the original file. Its size or SHA-256 differs from the saved upload.'),
   usb_queue:t('Не удалось прочитать или сохранить очередь. Проверьте место на диске и ключ панели.','Cannot read or save the queue. Check disk space and the panel key.'),
@@ -363,7 +363,7 @@ const usbManager=(()=>{
    const kinds={mirror:t('Зеркало папки','Folder mirror'),'restore-tskf':t('Восстановление файлов','Restore files'),snapshot:t('Хранилище','Storage'),folder:t('Папка с роутера','Router folder'),https:'HTTPS',peer:t('Файл с роутера','Router file'),archive:t('Создание ZIP','Create ZIP'),extract:t('Распаковка ZIP','Extract ZIP')};
    const describe=q=>(q.position?'№'+q.position+' · ':'')+(kinds[q.kind]||t('Задание','Job'))+' · '+q.id.slice(0,6);
    const details=document.createElement('span');
-   details.textContent=(job.kind?describe(job)+' · ':'')+(titles[job.phase]||messages.usb_pending)+(job.total>=0?' · '+bytes(job.received)+' / '+bytes(job.total):'');
+   details.textContent=(job.unattended?t('Автопродолжение','Resuming automatically')+' · ':job.auto_resume?t('Продолжение после перезапуска','Restart recovery enabled')+' · ':'')+(job.kind?describe(job)+' · ':'')+(titles[job.phase]||messages.usb_pending)+(job.total>=0?' · '+bytes(job.received)+' / '+bytes(job.total):'');
    fetchPanel.append(details);
    const completed=job.recent||[];
    if(job.queued||completed.length){
@@ -755,7 +755,7 @@ const usbManager=(()=>{
      label.textContent=data.items.length?t('Доступно для восстановления','Saved jobs')+' · '+data.items.length:t('Нет сохранённых заданий для восстановления.','No saved jobs to recover.');
      if(!data.items.length)return;
      const run=get(review,'queue-run'),forget=get(review,'queue-forget');
-     const blocked={disk:t('Подключите исходный накопитель','Reconnect the original drive'),source:t('Исходный объект изменён или отсутствует','Source changed or missing'),folder:t('Папка недоступна','Folder unavailable'),exists:messages.usb_exists};
+     const blocked={owner:t('Данные владельца изменились. Создайте задание заново.','Owner credentials changed. Create a new job.'),disk:t('Подключите исходный накопитель','Reconnect the original drive'),source:t('Исходный объект изменён или отсутствует','Source changed or missing'),folder:t('Папка недоступна','Folder unavailable'),exists:messages.usb_exists};
      const types={archive:t('Создать ZIP','Create ZIP'),extract:t('Распаковать ZIP','Extract ZIP'),https:'HTTPS',peer:t('Файл с роутера','Router file'),folder:t('Папка с роутера','Router folder')};
      const choices=[];
      const selected=()=>choices.filter(x=>x.check.checked);
@@ -772,7 +772,7 @@ const usbManager=(()=>{
       card.innerHTML=`<label class="fm-resume"><input type="checkbox" data-fm="queue-select"><bdi>${types[row.kind]} · ${E(row.label||row.volume.slice(0,12))}</bdi></label>
        <div>${source?`<bdi>${E(source)}</bdi> → `:''}<bdi dir="ltr">${E(destination)}</bdi></div>
        ${row.blocked?`<small class="error">${blocked[row.blocked]||messages.usb_changed}</small>`:
-        `<small class="muted">${row.restart?t('Проверить сохранённую часть','Check saved progress'):t('Запустить заново','Start from the beginning')}</small>
+        `<small class="muted">${row.auto_resume?t('Автопродолжение после перезапуска','Automatic recovery after restart'):row.restart?t('Проверить сохранённую часть','Check saved progress'):t('Запустить заново','Start from the beginning')}</small>
          ${row.kind==='https'?`<label>${t('Исходная ссылка HTTPS','Original HTTPS URL')}<input data-fm="queue-url" type="url" autocomplete="off" spellcheck="false" maxlength="4096"></label>`:''}`}`;
       const check=get(card,'queue-select'),url=get(card,'queue-url');
       choices.push({row,check,url});
@@ -806,8 +806,11 @@ const usbManager=(()=>{
      '<label>'+t('Прямая ссылка HTTPS','Direct HTTPS link')+'<input type="url" required maxlength="4096" data-fm="url" placeholder="https://example.org/file.zip" autocomplete="off" spellcheck="false"></label>')+
     '<label>'+name+'<input data-fm="name" maxlength="255" required></label>'+
     '<div data-fm="checkpoint"><label class="fm-resume"><input data-fm="restart" type="checkbox">'+t('Сохранять прогресс после перезапуска','Keep progress across restarts')+'</label>'+
-    '<p class="muted small">'+t('Продолжите в разделе «Корзина и загрузки» этой папки. Для HTTPS повторите исходную ссылку, она не сохраняется.','Resume under Trash and downloads in this folder. Enter the original HTTPS URL again. It is never stored.')+'</p></div>'+(owner?queueOption:'')+'</div>'+
-    '<p class="muted small">'+t('До 2 ГиБ и 30 минут с учётом очереди и паузы. Запись без замены. Выход из учётной записи остановит загрузку.','Up to 2 GiB and 30 minutes including queue time and pauses. No overwrite. Signing out stops the download.')+
+    '<p class="muted small">'+t('Продолжите в разделе «Корзина и загрузки» этой папки. Для HTTPS повторите исходную ссылку, она не сохраняется.','Resume under Trash and downloads in this folder. Enter the original HTTPS URL again. It is never stored.')+'</p></div>'+(owner?isPeer?
+    '<label class="fm-resume"><input type="checkbox" data-fm="save-queue">'+t('Сохранить задание в очереди','Keep job in saved queue')+'</label>'+
+    '<div data-fm="auto-block" hidden><label class="fm-resume"><input type="checkbox" data-fm="auto-resume">'+t('Продолжить автоматически после перезапуска роутера или панели','Resume automatically after router or panel restart')+'</label>'+
+    '<p class="muted small">'+t('Для файлов, включая архивы. Продолжение без входа возможно после проверки источника, диска и прав. Пауза отменяет автозапуск.','For files, including archives. Resumes without signing in after source, drive and access checks. Pausing prevents automatic recovery.')+'</p></div>':queueOption:'')+'</div>'+
+    '<p class="muted small">'+(isPeer?t('До 64 ГиБ на файл или папку, до 512 объектов в папке. Оба роутера должны поддерживать этот размер. До конца сеанса, без замены файлов. Папки копируются заново.','Up to 64 GiB per file or folder and 512 entries per folder. Both routers must support this size. Runs until session end, without overwriting. Folders restart from the beginning.'):t('До 2 ГиБ и 30 минут с учётом очереди и паузы. Запись без замены. Выход из учётной записи остановит загрузку.','Up to 2 GiB and 30 minutes including queue time and pauses. No overwrite. Signing out stops the download.'))+
     (isPeer?'':' '+t('Нужны прямая ссылка и известный размер. Пауза требует поддержки ETag и Range.','A direct link and known size are required. Pause requires ETag and Range support.'))+
     '</p><p class="error" role="alert"></p><div class="dialog-actions"><button type="submit" class="primary">'+(isPeer?t('Копировать','Copy'):t('Скачать','Download'))+'</button>'+button('cancel',t('Отмена','Cancel'))+'</div></form>';
    const form=$('form',dialog),submit=$('[type=submit]',form),err=$('[role=alert]',form),field=get(dialog,'name');
@@ -818,6 +821,16 @@ const usbManager=(()=>{
    get(dialog,'close').setAttribute('aria-label',t('Закрыть','Close'));
    get(dialog,'cancel').onclick=close;
    let selected,batch,seq=0;
+   const automatic=get(dialog,'auto-resume'),progress=get(dialog,'restart'),save=get(dialog,'save-queue');
+   const syncAuto=()=>{
+    if(!automatic)return;
+    const available=batch?batch.length>=2&&batch.every(x=>x.size>0):selected?.size>0;
+    get(dialog,'auto-block').hidden=!available;
+    if(!available)automatic.checked=false;
+    if(automatic.checked)progress.checked=save.checked=true;
+    progress.disabled=save.disabled=automatic.checked;
+   };
+   if(automatic)automatic.onchange=syncAuto;
    submit.disabled=isPeer;
    decorateFields(dialog);
    dialog.showModal();
@@ -833,7 +846,8 @@ const usbManager=(()=>{
      const payload=batch?{action:'copy-batch',confirm:true,volume:disk.id,path,items:batch,restart:get(dialog,'restart').checked}:{action:'fetch',confirm:true,volume:disk.id,path,name:field.value,
       ...(get(dialog,'restart').checked&&!selected?.directory?{restart:true}:{}),
       ...(isPeer?{peer:selected}:{url:url.value})};
-     if(get(dialog,'save-queue')?.checked)payload.save_queue=true;
+     if(save?.checked)payload.save_queue=true;
+     if(automatic?.checked)payload.auto_resume=true;
      const data=await api(endpoint,payload,AbortSignal.timeout(15000));
      if(!live())return;
      if(!data?.id)throw Error(messages.usb_pending);
@@ -872,7 +886,7 @@ const usbManager=(()=>{
     router.disabled=false;
     const browse=async(volume='',folder='',offset=0)=>{
      const turn=++seq,source=router.value,realm=fleet.realm;
-     selected=batch=null;field.value='';submit.disabled=true;
+     selected=batch=null;field.value='';submit.disabled=true;syncAuto();
      field.disabled=field.closest('label').hidden=false;
      get(dialog,'checkpoint').hidden=false;
      err.textContent='';
@@ -920,20 +934,20 @@ const usbManager=(()=>{
        get(remote,'multi').onchange=e=>{
         const enabled=e.target.checked;
         batch=enabled?[]:null;
-        selected=null;field.value='';submit.disabled=true;err.textContent='';
+        selected=null;syncAuto();field.value='';submit.disabled=true;err.textContent='';
         for(const other of rows.children)other.removeAttribute('aria-pressed');
         field.disabled=field.closest('label').hidden=rows.hidden=enabled;
         many.hidden=!enabled;many.replaceChildren();note.textContent='';
         get(dialog,'checkpoint').hidden=enabled;
         if(!enabled)return;
-        const disabled=row=>!valid(row.name)||/[<>"*|]|\.(?:partial|deleted)$/u.test(row.name)||!row.dir&&row.size>limit;
+        const disabled=row=>!valid(row.name)||/[<>"*|]|\.(?:partial|deleted)$/u.test(row.name)||!row.dir&&row.size>peerLimit;
         const choices=data.entries.map(row=>({source,realm,volume,path:join(data.path,row.name),stamp:row.stamp,...(row.dir?{directory:true}:{size:row.size})}));
         many.innerHTML=data.entries.map((row,i)=>`<label class="fm-resume"><input type="checkbox" data-fm="peer-check" data-index="${i}" ${disabled(row)?'disabled':''}>${picture(row.dir)}<bdi>${E(row.name)}</bdi>${row.dir?'':' · '+bytes(row.size)}</label>`).join('');
         const check=()=>{
          batch=$$('input:checked',many).map(x=>choices[+x.dataset.index]);
          for(const input of $$('input',many))input.disabled=!input.checked&&(batch.length>=8||disabled(data.entries[+input.dataset.index]));
          get(dialog,'checkpoint').hidden=!batch.some(x=>x.size>0);
-         submit.disabled=batch.length<2;
+         submit.disabled=batch.length<2;syncAuto();
          note.textContent=t('Выберите от 2 до 8 объектов на странице. Имена сохранятся. После перезапуска можно продолжить отдельные файлы.','Select 2–8 items on this page. Names are preserved. Restart recovery applies to individual files.')+' · '+batch.length+' / 8';
         };
         many.onchange=check;check();
@@ -944,11 +958,11 @@ const usbManager=(()=>{
        const el=document.createElement('button'),item=join(data.path,row.name);
        el.type='button';el.dataset.fm='peer-file';el.className='text-link';
        el.innerHTML=picture(row.dir)+'<bdi>'+E(row.name)+'</bdi>'+(row.dir?'':' · '+bytes(row.size));
-       el.disabled=!row.dir&&row.size>limit;
+       el.disabled=!row.dir&&row.size>peerLimit;
        el.onclick=()=>{
         if(row.dir){void browse(volume,item);return}
         get(dialog,'checkpoint').hidden=false;
-        selected={realm,source,volume,path:item,stamp:row.stamp,size:row.size};
+        selected={realm,source,volume,path:item,stamp:row.stamp,size:row.size};syncAuto();
         for(const other of rows.children)other.setAttribute('aria-pressed',String(other===el));
         field.value=row.name;submit.disabled=false;field.focus();
        };
@@ -958,7 +972,7 @@ const usbManager=(()=>{
         copy.type='button';copy.dataset.fm='peer-directory';copy.className='text-link';
         copy.textContent=t('Копировать папку','Copy folder')+' · '+row.name;
         copy.onclick=()=>{
-         selected={realm,source,volume,path:item,stamp:row.stamp,directory:true};
+         selected={realm,source,volume,path:item,stamp:row.stamp,directory:true};syncAuto();
          get(dialog,'checkpoint').hidden=true;
          for(const other of rows.children)other.setAttribute('aria-pressed',String(other===copy));
          field.value=row.name;submit.disabled=false;field.focus();

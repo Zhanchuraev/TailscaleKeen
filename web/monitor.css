@@ -256,6 +256,15 @@
 
 /* Local hub with paired inbound and outbound lanes. */
 #topo {max-width:1120px}
+#topo-journal{margin-block:24px;padding-top:20px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+#topo-journal button{white-space:normal;height:auto;min-height:40px}
+#topo-journal .actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}
+#topo-journal [hidden]{display:none!important}
+.topo-flags{max-height:160px;overflow:auto;background:var(--table-head);padding:10px 12px;border-left:3px solid var(--warn)}
+.topo-flags>div+div{margin-top:8px}
+.topo-event{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:4px 16px;padding:12px 0;border-bottom:1px solid var(--line)}
+.topo-event small{display:block;color:var(--muted)}
+.topo-match{grid-column:1/-1;color:var(--link)}
 .topo-filters,.topo-hub {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .topo-filters :is(input,select) {margin:0;min-width:0;width:min(100%,290px)}
 .topo-hub {justify-content:center;overflow-wrap:anywhere;border-block:1px solid var(--line);background:var(--table-head);margin-top:24px;padding:15px 10px}

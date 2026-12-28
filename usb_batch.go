@@ -45,7 +45,7 @@ func (a *App) prepareUSBBatch(session *Session, v usbVolume, p M) ([]*usbWork, s
 		}
 		seen[key] = true
 		item := M{"action": "fetch", "confirm": true, "volume": v.ID, "path": gs(p, "path"), "peer": peer, "name": name}
-		if _, ok := nativeInteger(peer["size"], 1, int(dropMax)); restart && ok {
+		if _, ok := nativeInteger(peer["size"], 1, int(usbPeerMax)); restart && ok {
 			item["restart"] = true
 		}
 		work, e := a.prepareUSBFetch(session, v, item, realm)

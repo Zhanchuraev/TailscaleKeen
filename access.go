@@ -78,7 +78,7 @@ func (s *Session) allowed(r *http.Request) bool {
 		return true
 	}
 	if s.role == "admin" {
-		return path != "/api/rescue" && path != "/api/fleet-hub" && path != "/api/usb-replica" && path != "/api/list-tools" && path != "/api/geo-import" && path != "/api/route-sync" && path != "/api/backup-schedule" && path != "/api/password" && !strings.HasPrefix(path, "/api/panel-port/") && path != "/api/panel-settings"
+		return path != "/api/rescue" && path != "/api/fleet-hub" && path != "/api/usb-replica" && path != "/api/headscale-deploy" && path != "/api/list-tools" && path != "/api/geo-import" && path != "/api/route-sync" && path != "/api/backup-schedule" && path != "/api/password" && !strings.HasPrefix(path, "/api/panel-port/") && path != "/api/panel-settings"
 	}
 	if s.role != "viewer" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		return false

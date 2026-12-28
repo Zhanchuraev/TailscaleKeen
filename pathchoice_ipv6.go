@@ -48,6 +48,10 @@ func choiceNeighbor6(ctx context.Context, run choiceCommand, key, mac string) bo
 	if err != nil {
 		return false
 	}
+	return matchingChoiceNeighbor6(out, ip, mac)
+}
+
+func matchingChoiceNeighbor6(out, ip, mac string) bool {
 	found := false
 	for line := range strings.Lines(out) {
 		f := strings.Fields(line)
@@ -60,6 +64,37 @@ func choiceNeighbor6(ctx context.Context, run choiceCommand, key, mac string) bo
 		found = true
 	}
 	return found
+}
+
+// Future members can join after the original preview. Verify their current
+// address, interface and MAC before adding or keeping an inherited selector.
+// One neighbor dump per bridge is enough for all eligible IPv6 scopes.
+func (v *choiceScan) checkGroupNeighbors6(ctx context.Context, run choiceCommand, cfg *choiceState) {
+	v.deferred6 = nil
+	if !v.ipv6 || v.realm == "" || v.realm != cfg.Realm || len(cfg.groups()) == 0 {
+		return
+	}
+	explicit := cfg.clients()
+	dumps := make(map[string]string)
+	for key, client := range cfg.effective(v) {
+		if choiceFamily(key) != "-6" || explicit[key].MAC != "" {
+			continue
+		}
+		_, ip, br := choiceParts(key)
+		if _, ok := dumps[br]; !ok {
+			text, err := run(ctx, "ip", "-6", "neigh", "show", "dev", br)
+			if err != nil {
+				text = ""
+			}
+			dumps[br] = text
+		}
+		if !matchingChoiceNeighbor6(dumps[br], ip, client.MAC) {
+			if v.deferred6 == nil {
+				v.deferred6 = map[string]bool{}
+			}
+			v.deferred6[key] = true
+		}
+	}
 }
 
 func choiceZT6(owned map[string]string) map[string]string {
@@ -83,12 +118,20 @@ func (cfg *choiceState) handoffs6(c M) []string {
 		return nil
 	}
 	sources := choiceLAN6(c)
-	clients := cfg.clients()
+	clients, groups := cfg.clients(), cfg.groups()
 	var rules []string
 	for _, key := range netSorted(zt) {
 		dst, ip, br := choiceParts(key)
 		src, ok := sources[ip]
-		client := clients[key]
+		client, explicit := clients[key]
+		if !explicit && ok {
+			name := gs(gm(c, "group_matches"), src.inventory+" "+src.mac)
+			group, inherited := groups[dst+"|"+name]
+			if !inherited || name == "" || group.Mode != "zt" && !group.Failover {
+				continue
+			}
+			client = choiceClient{group.choicePreference, src.mac, group.Target, group.Failover, group.Nested}
+		}
 		if !ok || src.bridge != br || src.mac != client.MAC || !choiceValidPref(client.choicePreference) {
 			continue
 		}

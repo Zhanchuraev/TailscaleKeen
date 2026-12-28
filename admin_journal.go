@@ -16,7 +16,7 @@ func adminAuditLabel(fields M) (string, string) {
 	case "certIssue":
 		return "admin/local/certIssue", ""
 	case "memberRole", "memberSuspend", "memberRestore", "memberApprove", "authIssue", "authRevoke", "shareInvite", "shareCancel", "memberInvite", "memberCancel", "streamSet", "streamStop",
-		"applyPolicy", "cloudApply", "cloudCreate", "cloudDelete", "cloudUpdate", "cloudTest", "register", "routes", "revokeUnused", "rename", "delete", "authorize", "expire", "tags", "createUser", "updateUser", "deleteUser", "invite", "inviteRevoke", "roomSchedule", "peerSchedule", "careEnable", "careStop", "careRestore", "careDiscard", "archiveEnable", "archivePause", "archiveResume", "archiveErase", "batchCommit", "batchUndo":
+		"applyPolicy", "cloudApply", "cloudCreate", "cloudDelete", "cloudUpdate", "cloudTest", "register", "routes", "revokeUnused", "rename", "delete", "authorize", "expire", "tags", "createUser", "updateUser", "deleteUser", "invite", "inviteRevoke", "roomSchedule", "peerSchedule", "careEnable", "keyAuditEnable", "careStop", "careRestore", "careDiscard", "archiveEnable", "archivePause", "archiveResume", "archiveErase", "batchCommit", "batchUndo":
 	default:
 		return "admin", ""
 	}

@@ -89,7 +89,7 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 			return
 		}
 		if strings.HasPrefix(gs(p, "action"), "fetch-") {
-			result, e := a.usbFetch.state(session.publicID, p)
+			result, e := a.usbFetch.state(session.publicID, p, session)
 			if e != nil {
 				fail(e)
 				return
@@ -135,7 +135,7 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 			fail(e)
 			return
 		}
-		if view, _ := a.usbFetch.state(session.publicID, nil); view != nil {
+		if view, _ := a.usbFetch.state(session.publicID, nil, session); view != nil {
 			data["fetch"] = view
 		}
 		a.write(w, r, jsonReply(200, data))

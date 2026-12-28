@@ -17,11 +17,15 @@ type usbProfileScope struct {
 type usbSubscription struct{ cancel context.CancelFunc }
 
 func (s *Service) usbSubscribe(parent context.Context) (context.Context, func(), error) {
+	return s.usbSubscribeFor(parent, dropTimeout)
+}
+
+func (s *Service) usbSubscribeFor(parent context.Context, timeout time.Duration) (context.Context, func(), error) {
 	if !s.profileGate.TryRLock() {
 		return nil, nil, E(profileBusy, 409)
 	}
 	defer s.profileGate.RUnlock()
-	ctx, cancel := context.WithTimeout(parent, dropTimeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	token := &usbSubscription{cancel}
 	scope := &s.usbTransfers
 	scope.mu.Lock()

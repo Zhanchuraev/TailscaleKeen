@@ -9,15 +9,19 @@ Open **My routers → Files**. Each router card shows its name and Tailscale add
 - Updating the panel preserves existing permissions. Offline routers and routers without USB access receive no file listing requests. For search and storage summaries, update both panels to 11.0 or later.
 - The workspace requires an active Tailscale connection. For local storage only, use **Files → File manager**.
 
-## Sending a file
+## Sending a file with Taildrop
 
 1. Select the source router, drive and folder.
-2. Drag the file onto another router card. On mobile or with a keyboard use **Send** and select a recipient.
+2. Drag a file up to 2 GiB onto another router card. On mobile or with a keyboard use **Taildrop** and select a recipient.
 3. Check the recipient name and address. Confirm the transfer and wait for Taildrop to acknowledge delivery.
 
 The copy arrives in **Files → Taildrop** on the receiving router. The original stays on USB. The managing panel handles commands and metadata. The source router sends the file through Tailscale.
 
-This gesture sends one regular file of up to 2 GiB at a time. It does not choose a destination folder or send a directory. Both routers must be reachable and Taildrop must permit the transfer within the same account. If an address or profile changes, refresh the list and choose the recipient again. If delivery is uncertain, check the inbox before retrying.
+Both routers must be reachable and Taildrop must permit the transfer within the same account. If an address or profile changes, refresh the list and choose the recipient again. If delivery is uncertain, check the inbox before retrying.
+
+## Choosing a destination folder
+
+Select **Copy to USB** or drag a folder or a file over 2 GiB onto the recipient's card. Review the drive and folder before confirming. Files and folders up to 64 GiB total are supported. The source must grant the receiver **USB and Taildrop** access. [Destination selection, permissions and limits](copy-112.md).
 
 ## Finding files and checking disks
 

@@ -136,7 +136,8 @@ func (v *choiceScan) clientGrants() map[string]string {
 		}
 	}
 	rows := strList(c["devices"])
-	for _, v6 := range choiceLAN6(c) {
+	v.sources6 = choiceLAN6(c)
+	for _, v6 := range v.sources6 {
 		for _, grant := range v6.routes {
 			for _, prefix := range scopes[grant] {
 				key := choiceKey(prefix, v6.address, v6.bridge)
@@ -169,7 +170,7 @@ func (v *choiceScan) clientGrants() map[string]string {
 func (v *choiceScan) setAccess(c M) { v.lan = c; v.grants = nil }
 func (v *choiceScan) clientMode(key string, c choiceClient, cfg *choiceState) string {
 	dst, _, _ := choiceParts(key)
-	if v.clientGrants()[key] != c.MAC || c.Nested != v.pair(dst) {
+	if v.deferred6[key] || v.clientGrants()[key] != c.MAC || c.Nested != v.pair(dst) {
 		return ""
 	}
 	if t := cfg.Trial; !c.Failover || t != nil && t.Clients[key] != "" {
@@ -192,7 +193,6 @@ func (v *choiceScan) clientMode(key string, c choiceClient, cfg *choiceState) st
 	return ""
 }
 func (cfg *choiceState) clientInfo(v *choiceScan, rt *pathChoiceRuntime, live choiceLive, result M) {
-	group := gm(v.lan, "group_matches")
 	clients := map[string][]M{}
 	grants := v.clientGrants()
 	for _, key := range netSorted(grants) {
@@ -201,7 +201,7 @@ func (cfg *choiceState) clientInfo(v *choiceScan, rt *pathChoiceRuntime, live ch
 		if v.routerDevice(dst) == "" || mac == "" {
 			continue
 		}
-		clients[dst] = append(clients[dst], M{"key": key, "ip": ip, "bridge": br, "mac": mac, "group": gs(group, ip+" "+mac)})
+		clients[dst] = append(clients[dst], M{"key": key, "ip": ip, "bridge": br, "mac": mac, "group": v.groupOf(key)})
 	}
 	result["clients"] = clients
 	var saved []M

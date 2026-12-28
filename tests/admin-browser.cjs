@@ -52,7 +52,7 @@ async function fixture(t,{width=1280,origin='http://127.0.0.1:18092',lang='en',s
    }
    if(Object.hasOwn(body,'savedToken')){
     assert.equal(saving,true);
-    assert.equal(body.savedToken,wrapped);
+    assert.equal(body.savedToken,app.tokens?.get(body.server)||wrapped);
     assert.ok(!Object.hasOwn(body,'token')&&!Object.hasOwn(body,'remember'));
    }else assert.equal(body.token,secret);
    app.calls.push(body);
@@ -1061,6 +1061,103 @@ for(const users of [true,false])test('Batch name edits require review and a sepa
  await page.waitForSelector('#batch-done');assert.equal(calls.at(-1).ticket,'two');assert.equal(calls.at(-1).id,'entry');
 });
 
+test('Move device only registers at the selected saved Headscale, verifies a new record and retains the source',async t=>{
+ const app=await fixture(t,{saving:true,width:320,role:'owner'}),{page,calls}=app;
+ await connect(app);
+ await page.click('#admin-move');
+ assert.match(await page.innerText('#admin-editor'),/save its token/);
+ await page.click('#admin-close');
+ const server='https://target.example.org',token='test_saved_destination_'.repeat(4);
+ app.tokens=new Map([[server,token]]);
+ await page.evaluate(([server,savedToken])=>{
+  const key='ts-panel-admin-v1',entry=JSON.parse(localStorage.getItem(key));
+  entry.others=[{provider:'headscale',control:entry.control,server,savedToken},
+   {provider:'headscale',control:'https://different.example.org',server:'https://another.example.org',savedToken}];
+  localStorage.setItem(key,JSON.stringify(entry));
+ },[server,token]);
+ const target={users:[{id:'17',name:'new-owner'}],devices:[{...sample,id:'700',userId:'17'}]};
+ app.guard=async(body,r,send)=>{
+  if(body.server!==server)return false;
+  assert.equal(body.savedToken,token);assert.ok(!body.token);
+  if(body.action==='list')await send(target);
+  else if(body.action==='register')await send({ok:true});
+  else throw Error('unapproved move command');
+  return true;
+ };
+ const before=calls.length;
+ await page.click('#admin-move');
+ assert.equal(await page.locator('#admin-move-target option').count(),2);
+ await page.selectOption('#admin-move-node','0');
+ await page.check('#admin-move-check');
+ await page.selectOption('#admin-move-target','0');
+ assert.equal(await page.isChecked('#admin-move-check'),false);
+ await page.click('#admin-move-form [type=submit]');assert.equal(calls.length,before);
+ await page.check('#admin-move-check');
+ await page.click('#admin-move-form [type=submit]');
+ await page.waitForSelector('#admin-owner');
+ assert.equal(await page.locator('#admin-owner option[value="7"]').count(),0);
+ await page.selectOption('#admin-owner','17');
+ assert.match(await page.innerText('#admin-editor'),/target\.example\.org/);
+ const authId='hskey-authreq-device-move-test';
+ await page.fill('#admin-auth-id',authId);await page.click('#admin-change [type=submit]');
+ assert.ok(!(await page.content()).includes(authId));assert.ok(!(await page.content()).includes(token));
+ assert.equal(calls.length,before+1);
+ await page.click('#admin-apply');await page.waitForSelector('#admin-move-result');
+ assert.match(await page.innerText('#admin-move-result'),/could not be matched/);
+ target.devices.push({...sample,id:'701',userId:'17',user:'new-owner',online:false,authorized:false,ips:['100.64.2.2']});
+ await page.click('#admin-move-recheck');await page.getByText('Unconfirmed',{exact:true}).waitFor();
+ target.devices[1].authorized=target.devices[1].online=true;
+ await page.click('#admin-move-recheck');await page.getByText(/Compare the new IP/).waitFor();
+ assert.match(await page.innerText('#admin-move-result'),/100\.64\.2\.2/);
+ assert.equal(await page.locator('#admin-editor input[autofocus]').count(),0);
+ assert.ok(await page.locator('#admin-editor').evaluate(el=>el.scrollWidth<=el.clientWidth));
+ assert.deepEqual(calls.slice(before).map(q=>q.action),['list','register','list','list','list']);
+ assert.deepEqual(calls[before+1],{action:'register',provider:'headscale',server,savedToken:token,userId:'17',authId});
+ await page.click('#admin-cancel');
+ await page.click('#admin-refresh');await page.waitForSelector('#admin-shell:not([aria-busy]) #admin-refresh');
+ assert.equal(calls.at(-1).server,app.server);
+ assert.equal(calls.at(-1).savedToken,wrapped);
+ await clean(page);await fits(page);
+});
+test('Move device revalidates the saved destination and never retries registration on an uncertain answer',async t=>{
+ const app=await fixture(t,{saving:true,width:390,role:'owner'}),{page,calls}=app;
+ await connect(app);
+ const server='https://target.example.org',token='test_saved_destination_'.repeat(4);
+ app.tokens=new Map([[server,token]]);
+ const replace=key=>page.evaluate(([server,savedToken])=>{
+  const k='ts-panel-admin-v1',entry=JSON.parse(localStorage.getItem(k));
+  entry.others=[{provider:'headscale',control:entry.control,server,savedToken}];
+  localStorage.setItem(k,JSON.stringify(entry));
+ },[server,key]);
+ app.guard=async(body,r,send)=>{
+  if(body.action==='register'){await send({error:'uncertain'},502);return true}
+  return false;
+ };
+ async function prepare(){
+  await replace(token);
+  await page.click('#admin-move');
+  await page.selectOption('#admin-move-node','0');await page.selectOption('#admin-move-target','0');
+  await page.check('#admin-move-check');await page.click('#admin-move-form [type=submit]');
+  await page.selectOption('#admin-owner','7');await page.fill('#admin-auth-id','hskey-authreq-uncertain');
+  await page.click('#admin-change [type=submit]');
+ }
+ await prepare();await replace(token+'x');await page.click('#admin-apply');
+ await page.getByText(/Unable to check the destination/).waitFor();
+ assert.equal(calls.filter(v=>v.action==='register').length,0);
+ await page.click('#admin-cancel');
+ await prepare();await page.click('#admin-apply');
+ await page.getByText(/Registration was not confirmed/).waitFor();
+ await page.click('#admin-move-recheck');await page.waitForSelector('#admin-move-recheck:enabled');
+ assert.equal(calls.filter(v=>v.action==='register').length,1);
+ assert.deepEqual(calls.slice(-3).map(v=>v.action),['register','list','list']);
+ assert.ok(!(await page.content()).includes('hskey-authreq-uncertain'));
+});
+test('Move device is unavailable on Tailscale and to non-owners',async t=>{
+ const app=await fixture(t,{role:'admin'});await connect(app);
+ assert.equal(await app.page.locator('#admin-move').count(),0);
+ const owner=await fixture(t,{role:'owner'});await connect(owner,true);
+ assert.equal(await owner.page.locator('#admin-move').count(),0);
+});
 test('Saved controllers switch explicitly and are forgotten independently without sending credentials to another server',async t=>{
  const app=await fixture(t,{saving:true,width:320,role:'owner'}),{page,calls}=app;
  await connect(app);
@@ -1322,4 +1419,89 @@ for(const inherited of [false,true])test('Device Posture edits a draft only and 
  assert.equal(draft.includes('"srcPosture": ["posture:work"]'),!inherited);
  assert.equal(draft.includes('"defaultSrcPosture":["posture:test"]'),inherited);
  assert.deepEqual(calls.map(c=>c.action),['list','cloudRead']);
+});
+
+test('Headscale · grant search, duplication and service presets never edit the original rule',async t=>{
+ const first={src:['group:ops'],dst:['tag:server'],ip:['tcp:22','udp:53']};
+ const second={src:['group:test'],dst:['tag:web'],ip:['tcp:443']};
+ const {page,calls}=await policyPage(t,{policy:JSON.stringify({grants:[first,second]})},{width:320});
+ await page.selectOption('#policy-kind','grants');
+ await page.fill('#policy-search','tag:server');
+ assert.equal(await page.locator('[data-policy-copy]').count(),1);
+ await page.click('[data-policy-copy]');await fits(page);
+ assert.equal(await page.inputValue('#policy-proto-1'),'udp');
+ await page.click('[data-remove-service]');
+ await page.click('#policy-service-add');
+ await page.click('[data-policy-service="2"] [data-preset-port="22"]');
+ await page.click('#policy-form [type=submit]');
+ assert.match(await page.textContent('#admin-editor-error'),/duplicate/i);
+ await page.click('[data-policy-service="2"] [data-preset-port="443"]');
+ await page.fill('#policy-dst','tag:extra');
+ await page.click('#policy-form [type=submit]');
+ await page.locator('#policy-form').waitFor({state:'hidden'});await fits(page);
+ assert.deepEqual(JSON.parse(await page.inputValue('#policy-source')).grants,[first,second,{src:first.src,dst:['tag:extra'],ip:['tcp:22','tcp:443']}]);
+ assert.equal(calls.length,2);
+});
+test('Headscale · key checks require separate consent and narrowed approvals need a second preview',async t=>{
+ const app=await fixture(t,{width:320,lang:'ru',role:'owner'}),{page,data,calls}=app;
+ data.devices[0].approved=['8.8.8.8/32','9.9.9.9/32'];
+ const task={kind:'cleanup',name:'router',removed:data.devices[0].approved,id:'42',expect:'scope'};
+ const audit={kind:'key-audit',audit:{days:30,api:1,enrollment:2,soon:1,expired:2,unlimited:0},expect:'review'};
+ let enabled=false;
+ app.guard=async(body,r,send)=>{
+  if(body.action==='list')return false;
+  if(body.action==='careView')await send({jobs:enabled?[{...audit,phase:'waiting',last:new Date()}]:[]});
+  else if(body.action==='keyAuditPreview')await send(audit);
+  else if(body.action==='keyAuditEnable'){enabled=true;await send({...audit,phase:'waiting',last:new Date(),end:new Date()})}
+  else if(body.action==='carePreview')await send({...task,removed:body.careRoutes||task.removed});
+  else throw Error(body.action);
+  return true;
+ };
+ await connect(app);
+ await page.click('#admin-care');await page.click('#care-audit');
+ await page.selectOption('#audit-days','30');await page.click('#audit-preview');
+ assert.ok(await page.isDisabled('#audit-enable'));await fits(page);
+ await page.check('#audit-confirm');await page.click('#audit-enable');await page.waitForSelector('#audit-stop');
+ assert.equal(calls.at(-1).expect,'review');assert.equal(calls.at(-1).careConsent,true);
+ await page.click('#audit-back');await page.click('#care-new');await page.click('#care-preview');
+ await page.click('#care-select');
+ assert.ok(await page.isDisabled('#care-route-review'));
+ await page.check('[data-care-address="1"]');await page.click('#care-route-review');
+ await page.waitForSelector('#care-arm');await fits(page);
+ assert.deepEqual(calls.at(-1).careRoutes,['9.9.9.9/32']);
+ assert.equal(calls.at(-1).action,'carePreview');
+ assert.ok(await page.isDisabled('#care-arm'));
+});
+
+test('Starting a new network requires a fresh approved plan and a separate confirmation',async t=>{
+ const app=await fixture(t,{role:'owner',width:320,lang:'en'}),{page}=app;
+ const calls=[];
+ await page.route('**/api/headscale-deploy',async route=>{
+  const q=route.request().postDataJSON();calls.push(q);
+  assert.equal(q.plan.domain,'second.example.org');
+  assert.equal(q.password,'z'.repeat(40));
+  assert.equal(route.request().headers()['x-csrf-token'],'csrf-fixture');
+  await route.fulfill({json:{digest:'d'.repeat(64),state:q.action==='check'?'ready':'healthy'}});
+ });
+ await page.click('#deployment-panel > summary');
+ await page.fill('#deploy-name','office');await page.fill('#deploy-domain','second.example.org');
+ await page.click('#deploy-build');
+ await page.click('#deploy-out details:has(#deploy-check) > summary');
+ const form=page.locator('#deploy-out form');
+ await form.locator('[name=base]').fill('https://worker.example.org');
+ await form.locator('[name=secret]').fill('z'.repeat(40));
+ assert.equal(await page.isDisabled('#deploy-launch'),true);
+ await page.click('#deploy-check');
+ await page.waitForSelector('#deploy-launch:enabled');
+ await fits(page);
+ page.once('dialog',d=>d.dismiss());
+ await page.click('#deploy-launch');assert.equal(calls.length,1);
+ page.once('dialog',d=>d.accept());
+ await page.click('#deploy-launch');
+ await form.getByText('Container healthy',{exact:false}).waitFor();
+ assert.equal(calls[1].confirm,true);
+ assert.equal(calls[1].digest,'d'.repeat(64));
+ assert.equal(await form.locator('[name=secret]').inputValue(),'');
+ assert.equal(await page.isDisabled('#deploy-launch'),true);
+ await clean(page);
 });

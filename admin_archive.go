@@ -50,6 +50,9 @@ func (c adminCare) conflicts(next adminCare) bool {
 	if c.Kind == "" || !sameCareServer(c.Server, next.Server) {
 		return false
 	}
+	if c.Kind == "key-audit" || next.Kind == "key-audit" {
+		return c.Kind == next.Kind
+	}
 	if c.Kind == "archive" || next.Kind == "archive" {
 		return c.Kind == next.Kind
 	}

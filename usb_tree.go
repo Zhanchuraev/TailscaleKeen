@@ -44,13 +44,14 @@ func usbSameObject(file *os.File, current *os.File) bool {
 }
 
 type usbTreeWriter struct {
-	v     usbVolume
-	ctx   context.Context
-	dest  string
-	root  *os.File
-	made  map[string]bool
-	order []string
-	bytes int64
+	v        usbVolume
+	ctx      context.Context
+	dest     string
+	root     *os.File
+	made     map[string]bool
+	order    []string
+	bytes    int64
+	peerPull bool
 }
 
 func (w *usbTreeWriter) enter(p string, create bool) (*os.File, error) {
@@ -105,7 +106,11 @@ func (w *usbTreeWriter) rollback() {
 }
 
 func (w *usbTreeWriter) add(name string, dir bool, size int64, open func() (io.ReadCloser, error)) error {
-	if !usbPathOK(name) || !w.v.allows(path.Join(w.dest, name)) || size < 0 || size > dropMax-w.bytes || w.ctx.Err() != nil {
+	limit := dropMax
+	if w.peerPull {
+		limit = usbPeerMax
+	}
+	if !usbPathOK(name) || !w.v.allows(path.Join(w.dest, name)) || size < 0 || size > limit-w.bytes || w.ctx.Err() != nil {
 		return E("usb_archive")
 	}
 	if _, known := w.made[name]; known && !dir {
@@ -293,6 +298,7 @@ func (a *App) prepareUSBFolder(v usbVolume, p M) (*usbWork, error) {
 }
 
 func (w *usbTreeWriter) pullFolder(peer M, list func(context.Context, M) (any, error), fetch func(M) usbFetchOpen, verify func() bool) error {
+	w.peerPull = true
 	src, realm, vol, base := gs(peer, "source"), gs(peer, "realm"), gs(peer, "volume"), gs(peer, "path")
 	count, pages := 0, 0
 	var walk func(string, string) error

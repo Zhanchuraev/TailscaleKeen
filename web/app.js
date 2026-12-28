@@ -8,7 +8,7 @@ const labels={accept_dns:uiText("Принимать DNS с сервера"),acce
 async function api(url,body,signal){
  const opt={headers:{},credentials:'same-origin',signal:signal||AbortSignal.timeout(45000)};
  if(url==='/api/dashboard'&&body===undefined)opt.headers['X-Panel-Jobs']='summary';
- if(url==='/api/usb-replica'||url==='/api/fleet-extra'||url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'||url==='/api/usb-manager'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
+ if(url==='/api/headscale-deploy'||url==='/api/usb-replica'||url==='/api/fleet-extra'||url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'||url==='/api/usb-manager'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
  if(body!==undefined){opt.method='POST';opt.headers={'Content-Type':'application/json','X-CSRF-Token':session.csrf||''};opt.body=JSON.stringify(body)}
  let r;try{r=await fetch(url,opt)}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw Error(uiText("Роутер не ответил вовремя. Проверьте состояние операции перед повтором."));throw Error(uiText("Нет связи с панелью. Проверьте подключение к роутеру."))}
  let d;try{d=await r.json()}catch{throw Error(uiText("Роутер вернул неполный ответ. Проверьте соединение."))}
@@ -2298,78 +2298,250 @@ function bindLanAccess(){
 // browser's File object outside dashboard data and release it after sending.
 function filesView(){return fileQueue.view()}
 // A snapshot is independent of the router. Never reuse link access or DAV passwords.
-document.addEventListener('click',async event=>{
+document.addEventListener('click',event=>{
  const button=event.target.closest?.('[data-mirror-id],[data-replica-manager]');
  if(!button||session.role!=='owner'||page!=='files'||!button.closest('#file-content'))return;
- const t=serveText,account=session,host=$('#file-content'),id=button.dataset.mirrorId;
+ openReplicaDialog(button);
+});
+function openReplicaDialog(button){
+ const t=serveText,account=session,host=$('#file-content'),id=button.dataset.mirrorId,folder=button.dataset.folder==='1';
  const box=document.createElement('dialog'),cancel=new AbortController();
- const alive=()=>box.open&&box.isConnected&&account===session&&host.contains(button);
+ const alive=()=>box.open&&box.isConnected&&account===session&&session.role==='owner'&&host.contains(button);
  box.setAttribute('aria-labelledby','replica-title');
  box.className='replica-dialog';
- const help=t('Отдельная защищённая копия на вашем VPS. Она доступна при выключенном роутере. Изменение или отзыв основной ссылки не затрагивает копию. Удалите её отдельно или дождитесь истечения срока.','Independent protected snapshot on your VPS. It remains available when this router is off or the original link is revoked. Delete the copy separately or wait for expiry.');
- box.innerHTML='<div class="dialog-head"><h2 id="replica-title">'+t('Автономные копии на VPS','Offline VPS copies')+'</h2></div><p>'+help+'</p><div data-body></div><p class="note warn" role="alert"></p><div class="actions"><button type="button" data-close>'+t('Закрыть','Close')+'</button></div>';
+ box.innerHTML=`<div class="dialog-head"><h2 id="replica-title">${t('Автономные копии на VPS','Offline VPS copies')}</h2></div>
+  <div data-content>
+   ${id?'':`<div role="group" aria-labelledby="replica-title" class="serve-tabs">
+    <button type="button" data-tab="copies">${t('Копии','Copies')}</button>
+    <button type="button" data-tab="catalog">${t('Общий каталог','Catalog')}</button>
+    <button type="button" data-tab="health">${t('Служба','Service')}</button>
+   </div>`}
+   <div data-body></div>
+  </div>
+  <p class="note" role="status"></p><p class="note warn" role="alert"></p>
+  <div class="actions"><button type="button" data-close>${t('Закрыть','Close')}</button></div>`;
  host.append(box);box.showModal();
- const area=$('[data-body]',box),error=$('[role=alert]',box);
- const stop=()=>{cancel.abort();box.remove()};
+ const area=$('[data-body]',box),content=$('[data-content]',box),error=$('[role=alert]',box),status=$('[role=status]',box);
+ const changed=new MutationObserver(()=>{if(!alive())stop()});
+ function stop(){changed.disconnect();cancel.abort();box.remove()}
  box.onclose=stop;$('[data-close]',box).onclick=()=>box.close();
- const changed=new MutationObserver(()=>{if(!alive()){changed.disconnect();stop()}});
  changed.observe(document.getElementById('main'),{childList:true,subtree:true});
- const request=data=>api('/api/usb-replica',data,AbortSignal.any([cancel.signal,AbortSignal.timeout(1800000)]));
- const form=document.createElement('form');
- const password='<label>'+t('Пароль загрузки VPS','VPS publisher password')+'<input autocomplete="new-password" type="password" minlength="32" maxlength="128" name="password" required></label>';
- const folder=button.dataset.folder==='1';
- const note=folder?t('Проверьте службу tsk-replica версии 11 и список копий. Допускается до 4 096 объектов и 8 ГиБ с учётом ZIP.','Check tsk-replica v11 and your copies. Up to 4,096 entries and 8 GiB including ZIP overhead.'):t('Проверьте список копий перед повтором. Требуется настроенная служба tsk-replica. Подходит один файл без дополнительных получателей, квот и ограничений до 8 ГиБ.','Check the copies list before retrying. Requires tsk-replica. One unrestricted file up to 8 GiB with no extra recipients.');
- const when=stamp=>new Date(stamp*1000).toLocaleString();
+
+ const password=`<label>${t('Пароль загрузки VPS','VPS publisher password')}<input autocomplete="new-password" type="password" minlength="32" maxlength="128" name="password" required></label>`;
+ const service=`<label>${t('Адрес службы','Service origin')}<input name="base" type="url" required pattern="https://.+" placeholder="https://files.example.org" autocomplete="off"></label>`;
+ const forever=t('Бессрочно','No expiry');
+ const when=stamp=>stamp===0?forever:new Date(stamp*1000).toLocaleString(panelLocale);
+ const term=`<div class="replica-term">
+  <label>${t('Срок в днях','Days')}<input name="days" type="number" value="7" min="1" max="30" required></label>
+  <label class="check-row"><input type="checkbox" name="forever"><span>${forever}</span></label>
+ </div><p data-indefinite class="note warn" hidden>${t('Ссылка останется на VPS, пока вы не удалите её или не зададите срок. Требуется tsk-replica 11.5.','The link remains on the VPS until you delete it or set an expiry. Requires tsk-replica 11.5.')}</p>`;
+ const independent=t('Копия доступна, даже если роутер выключен. Отзыв основной ссылки не закрывает доступ к копии.','The copy works when this router is off. Revoking the original link does not revoke the copy.');
+ const request=data=>api('/api/usb-replica',data,AbortSignal.any([cancel.signal,AbortSignal.timeout(86400000)]));
+ const tabs=$$('[data-tab]',box);
  let list=[];
- if(id){
-  form.innerHTML='<p class="muted small">'+t('Нужна служба tsk-replica. Файл передаётся по HTTPS и хранится на сервере без шифрования диска со стороны панели. Пароль скачивания будет новым.','Requires tsk-replica. HTTPS transfer, no storage encryption by the panel. A new download password will be issued.')+'</p><label>'+t('Адрес службы','Service origin')+'<input name="base" type="url" required placeholder="https://files.example.org"></label>'+password+'<label>'+t('Срок в днях','Days')+'<input name="days" type="number" value="7" min="1" max="30" required></label>';
-  if(folder)form.insertAdjacentHTML('beforeend','<p class="small muted">'+t('Нужна tsk-replica 11 на VPS. До 4 096 объектов с корневой папкой и 8 ГиБ вместе с ZIP. Исключения применяются до передачи.','Requires tsk-replica 11. Up to 4,096 items including the root and 8 GiB including ZIP. Exclusions apply before transfer.')+'</p><label class="check-row"><input type="checkbox" name="syncFolder"><span>'+t('Обновлять копию каждый час','Update the copy hourly')+'</span></label><p class="small muted">'+t('Если включить, роутер сохранит пароли в зашифрованном виде. Любое изменение состава приведёт к отправке папки целиком, включая новые файлы. Смена настроек исходной ссылки остановит обновления.','When enabled the router saves encrypted credentials. Changes trigger a full upload, including new files. Changing source settings stops updates.')+'</p>');
- }else{
-  area.textContent=t('Загрузка…','Loading…');
-  try{list=(await request({action:'view'})).copies||[]}catch{area.textContent=note;return}
-  if(!alive())return;
-  if(!list.length){area.textContent=t('Копий пока нет.','No copies yet.');return}
-  form.innerHTML='<label>'+t('Файл на сервере','File on server')+'<select name="copyIndex">'+list.map((r,i)=>'<option value="'+i+'">'+E(r.file+' · '+r.base+' · '+when(r.until)+(r.verified?'':' · ?'))+'</option>').join('')+'</select></label><p data-info></p><p data-sync-info class="small muted"></p><button type="button" class="text-link" data-unsync hidden>'+t('Остановить синхронизацию','Stop sync')+'</button>'+password;
-  const unsync=$('[data-unsync]',form);
-  unsync.onclick=async()=>{
-   const r=list[Number(form.elements.copyIndex.value)];
-   if(!r?.next||!window.confirm(t('Оставить копию на VPS без дальнейших обновлений?','Keep the snapshot without future updates?')))return;
-   form.inert=true;
-   try{await request({action:'unsync',id:r.id,confirm:true});r.next=0;r.state='stopped';show()}
-   catch{error.textContent=note}finally{form.inert=false}
-  };
-  const show=()=>{
-   const r=list[Number(form.elements.copyIndex.value)];
-   $('[data-info]',form).textContent=r.verified?r.base+'/tsk-download/'+r.id+(r.folder?'?browse=1':''):t('Передача не подтверждена. Можно удалить остатки на VPS.','Transfer not confirmed. You can delete partial files on the VPS.');
-   unsync.hidden=!r.next;
-   $('[data-sync-info]',form).textContent=[r.last?t('Последняя проверка','Last checked')+' · '+when(r.last):'',r.state==='retry'?t('Не удалось обновить копию.','Update failed.'):r.state==='stopped'?t('Синхронизация остановлена.','Sync stopped.'):r.folder&&!r.next?t('Разовая копия','One-time copy'):'',r.next?t('Следующая проверка','Next check')+' · '+when(r.next):''].filter(Boolean).join(' · ');
-  };
-  form.elements.copyIndex.onchange=show;show();
+ function clear(){error.textContent='';status.textContent=''}
+ function showError(text){error.textContent=text;error.scrollIntoView({block:'nearest'})}
+ function build(html){
+  area.innerHTML=`<form autocomplete="off">${html}</form>`;
+  const form=$('form',area);
+  bindTerm(form);
+  decorateFields(form);
+  return form;
  }
- const action=document.createElement('button');
- action.type='submit';action.className=id?'primary':'danger';
- action.textContent=id?t('Создать копию','Create copy'):t('Удалить копию с VPS','Delete VPS copy');
- form.append(action);area.replaceChildren(form);decorateFields(form);
- form.onsubmit=async e=>{
-  e.preventDefault();if(!alive()||action.disabled)return;
+ function bindTerm(form){
   const fields=form.elements;
-  const target=id?fields.base.value.trim():list[Number(fields.copyIndex.value)].base;
-  if(!window.confirm(action.textContent+' · '+target+'?'))return;
-  const params=id?{...(folder?{action:'folder',sync:fields.syncFolder.checked}:{action:'create'}),id,revision:button.dataset.mirrorRevision,base:target,days:Number(fields.days.value)}:{action:'delete',id:list[Number(fields.copyIndex.value)].id};
-  action.disabled=true;error.textContent=t('Выполняется… Оставьте окно открытым.','Working… Keep this window open.');
+  if(fields.forever)fields.forever.onchange=()=>{
+   fields.days.disabled=fields.forever.checked;
+   $('[data-indefinite]',form).hidden=!fields.forever.checked;
+  };
+ }
+ function days(form){return form.elements.forever.checked?0:Number(form.elements.days.value)}
+ async function run(params,title,done){
+  if(content.inert||!alive())return;
+  const secret=$('[name=password]',area);
+  if(title){
+   const expiry=params.days===0?t('\nВключить бессрочный доступ?','\nAllow access without an expiry?'):'';
+   if(!window.confirm(title+'?'+expiry))return;
+   params.confirm=true;
+   if(secret&&params.action!=='unsync'&&params.action!=='sync-now')params.password=secret.value;
+   if(secret)secret.value='';
+  }
+  clear();content.inert=true;
+  status.textContent=title?t('Выполняется… Оставьте окно открытым.','Working… Keep this window open.'):t('Загрузка…','Loading…');
   try{
-   const promise=request({...params,password:fields.password.value,confirm:true});fields.password.value='';
-   const result=await promise;
+   const result=await request(params);
+   if(alive()){clear();await done(result)}
+  }catch(e){
    if(!alive())return;
-   error.textContent='';
-   if(!id){area.textContent=t('Удалено с VPS.','Deleted from VPS.');return}
-   area.innerHTML='<p>'+t('Сохраните данные сейчас. Пароль повторно не показывается.','Save these details now. Password is shown once.')+'</p><textarea rows="5" readonly aria-label="'+t('Данные для скачивания','Download details')+'"></textarea><button type="button" data-copy>'+t('Скопировать','Copy')+'</button>';
-   const output=$('textarea',area);
-   output.value=[result.url,result.login,result.password,when(result.until)].join('\n');
-   $('[data-copy]',area).onclick=async()=>{output.select();try{await navigator.clipboard.writeText(output.value)}catch{document.execCommand('copy')}};
-  }catch{error.textContent=note}
- };
-});
+   clear();
+   if(params.action==='view')showError(t('Не удалось получить список копий. Откройте окно заново.','Could not load copies. Reopen this dialog.'));
+   else if(params.action==='health')showError(t('Проверьте HTTPS-адрес, пароль загрузки и версию tsk-replica. Для проверки нужна версия 11.5.','Check the HTTPS origin, publisher password and service version. Service status requires tsk-replica 11.5.'));
+   else showError(t('Операция не подтверждена. Перед повтором проверьте список копий, версию службы, пароль загрузки и ограничения VPS.','Operation not confirmed. Check the copies list, service version, publisher password and VPS limits before retrying.'));
+  }finally{content.inert=false}
+ }
+ function receipt(result){
+  if(tabs.length)tabs[0].parentElement.hidden=true;
+  area.innerHTML=`<p>${t('Сохраните данные сейчас. Пароль повторно не показывается.','Save these details now. Password is shown once.')}</p>
+   <textarea rows="6" readonly aria-label="${t('Данные для скачивания','Download details')}"></textarea>
+   <button type="button" data-copy>${t('Скопировать','Copy')}</button>`;
+  const output=$('textarea',area);
+  output.value=[result.url,result.login,result.password,when(result.until)].join('\n');
+  $('[data-copy]',area).onclick=async()=>{
+   output.select();
+   try{await navigator.clipboard.writeText(output.value)}catch{document.execCommand('copy')}
+  };
+ }
+ function create(){
+  const form=build(`<p>${independent}</p>
+   <p class="muted small">${t('Передача по HTTPS. Панель не шифрует диск VPS. У копии будет новый пароль для скачивания.','HTTPS transfer. The panel does not encrypt VPS storage. The copy gets a new download password.')}</p>
+   ${service}${password}${term}
+   <p class="muted small">${t('В tsk-replica 11.5 доступно до 64 ГиБ. В более ранних версиях до 8 ГиБ.','Up to 64 GiB with tsk-replica 11.5 or 8 GiB with older versions.')}</p>
+   ${folder?`<p class="muted small">${t('До 4 096 объектов вместе с корневой папкой. Учитывается размер ZIP. Исключения применяются до передачи.','Up to 4,096 entries including the root. ZIP overhead counts. Exclusions apply before transfer.')}</p>
+   <label class="check-row"><input type="checkbox" name="syncFolder"><span>${t('Обновлять копию каждый час','Update the copy hourly')}</span></label>
+   <p class="small muted">${t('Роутер сохранит пароли в зашифрованном виде. В версии 11.5 передаются только новые и изменённые файлы, в старых версиях вся папка. Изменение настроек исходной ссылки остановит обновления.','The router stores encrypted credentials. Version 11.5 sends only new and changed files. Older versions upload the whole folder. Changing the original link settings stops updates.')}</p>`:''}
+   <button type="submit" class="primary">${t('Создать копию','Create copy')}</button>`);
+  form.onsubmit=e=>{
+   e.preventDefault();
+   const base=form.elements.base.value.trim();
+   const kind=folder?{action:'folder',sync:form.elements.syncFolder.checked}:{action:'create'};
+   run({...kind,id,revision:button.dataset.mirrorRevision,base,days:days(form)},t('Создать копию','Create copy')+' · '+base,receipt);
+  };
+ }
+ const live=r=>!r.pending&&r.verified&&(r.until===0||r.until>Date.now()/1000);
+ const kind=r=>r.catalog?t('Каталог','Catalog'):r.folder?t('Папка','Folder'):t('Файл','File');
+ const link=r=>r.base+'/tsk-download/'+r.id+(r.folder||r.catalog?'?browse=1':'');
+ function copies(selected){
+  if(!list.length){area.textContent=t('Копий пока нет. Создайте копию из публичной ссылки.','No copies yet. Create one from a public link.');return}
+  area.innerHTML=`<label>${t('Копия на сервере','Server copy')}<select name="copyIndex">${list.map((r,i)=>`<option value="${i}">${E([kind(r),r.file,r.base,when(r.until)].join(' · '))}</option>`).join('')}</select></label>
+   <div data-copy-view></div>`;
+  decorateFields(area);
+  const select=$('[name=copyIndex]',area),view=$('[data-copy-view]',area);
+  if(selected)select.selectedIndex=Math.max(0,list.findIndex(r=>r.id===selected));
+  const show=()=>{
+   clear();
+   const r=list[select.selectedIndex],sync=live(r)&&r.folder&&!r.catalog&&!!r.next;
+   view.innerHTML=`<strong>${E(r.file)}</strong>
+    <p class="small muted">${E(kind(r))} · ${r.pending?t('Срок не подтверждён. Задайте его повторно или удалите копию.','Expiry unconfirmed. Set it again or remove the copy.'):E(when(r.until))}</p>
+    <p data-info>${live(r)?E(link(r)):t('Передача не подтверждена или срок истёк. Можно удалить остатки на VPS.','Transfer not confirmed or expired. You can delete partial files on the VPS.')}</p>
+    <p class="small muted">${r.catalog?t('Отзыв каталога сохранит отдельные ссылки на папки.','Revoking the catalog keeps individual folder links active.'):independent}</p>
+    <p data-sync-info class="small muted"></p>
+    <div class="actions">
+     <button type="button" data-sync-now ${sync?'':'hidden'}>${t('Обновить сейчас','Sync now')}</button>
+     <button type="button" class="text-link" data-unsync ${sync?'':'hidden'}>${t('Остановить синхронизацию','Stop sync')}</button>
+     <button type="button" data-renew ${live(r)||r.pending?'':'hidden'}>${t('Изменить срок','Change expiry')}</button>
+     <button type="button" class="text-link" data-delete>${r.catalog?t('Отозвать каталог','Revoke catalog'):t('Удалить копию с VPS','Delete VPS copy')}</button>
+    </div><div data-edit></div>`;
+   $('[data-sync-info]',view).textContent=[
+    r.last?t('Последняя успешная проверка','Last successful check')+' · '+when(r.last):'',
+    r.state==='retry'?t('Не удалось обновить копию.','Update failed.'):r.state==='stopped'?t('Синхронизация остановлена.','Sync stopped.'):r.folder&&!r.catalog&&!r.next?t('Разовая копия','One-time copy'):'',
+    sync?(r.delta?t('Передаются изменения','Changes only'):t('Передаётся вся папка','Full folder uploads')):'',
+    sync?t('Следующая проверка','Next check')+' · '+when(r.next):''
+   ].filter(Boolean).join(' · ');
+   $('[data-unsync]',view).onclick=()=>run({action:'unsync',id:r.id},t('Оставить копию на VPS без дальнейших обновлений','Keep the snapshot without future updates'),()=>{
+    r.next=0;r.state='stopped';show();
+   });
+   $('[data-sync-now]',view).onclick=()=>run({action:'sync-now',id:r.id},t('Проверить изменения и обновить копию','Check for changes and update the copy')+' · '+r.file,async()=>{
+    list=(await request({action:'view'})).copies||[];
+    if(alive())copies(r.id);
+   });
+   function edit(renew){
+    clear();
+    const target=$('[data-edit]',view),label=renew?t('Изменить срок','Change expiry'):$('[data-delete]',view).textContent;
+    target.innerHTML=`<form autocomplete="off">
+     ${renew?`<p>${t('Новый срок отсчитывается с текущего момента.','The new term starts now.')}</p>${term}`:
+      `<p class="note warn">${r.catalog?t('Общая ссылка перестанет работать.','The shared catalog link will stop working.'):t('Удаление отключит ссылку на копию и уберёт её из общих каталогов. Оригинал на USB сохранится.','Deleting this copy revokes its link and removes it from catalogs. The USB original stays intact.')}</p>`}
+     ${password}<div class="actions">
+     <button type="submit" class="${renew?'primary':'danger'}">${label}</button>
+     <button type="button" data-cancel>${t('Отмена','Cancel')}</button></div></form>`;
+    const form=$('form',target);
+    decorateFields(form);
+    if(renew)bindTerm(form);
+    $('[data-cancel]',form).onclick=show;
+    $('input',form).focus();
+    form.onsubmit=e=>{
+     e.preventDefault();
+     const op=renew?{action:'renew',days:days(form)}:{action:'delete'};
+     run({...op,id:r.id},[label,r.file,r.base].join(' · '),result=>{
+      if(renew){r.until=result.until;r.pending=false}else list=list.filter(item=>item.id!==r.id);
+      copies(renew?r.id:null);
+      status.textContent=renew?t('Новый срок','New expiry')+' · '+when(r.until):t('Удалено с VPS.','Deleted from VPS.');
+     });
+    };
+   }
+   $('[data-renew]',view).onclick=()=>edit(true);
+   $('[data-delete]',view).onclick=()=>edit(false);
+  };
+  select.onchange=show;show();
+ }
+ function catalog(){
+  const groups=new Map();
+  for(const r of list){
+   if(!live(r)||!r.folder||r.catalog)continue;
+   if(!groups.has(r.base))groups.set(r.base,[]);
+   groups.get(r.base).push(r);
+  }
+  const servers=[...groups.keys()].filter(k=>groups.get(k).length>=2);
+  if(!servers.length){area.textContent=t('Для общего каталога нужны хотя бы две действующие копии папок на одном VPS.','A catalog needs at least two active folder copies on one VPS.');return}
+  const form=build(`<p>${t('Один логин и пароль откроют все выбранные папки, включая будущие изменения. Если удалить копию с VPS, она исчезнет из каталога.','One username and password grant access to all selected folders, including future changes. Deleting a VPS copy removes it from the catalog.')}</p>
+   <label>${t('Сервер','Server')}<select name="base">${servers.map(base=>`<option>${E(base)}</option>`).join('')}</select></label>
+   <label>${t('Название каталога','Catalog name')}<input type="text" name="catalogName" maxlength="80" required></label>
+   <fieldset><legend>${t('Папки','Folders')} · <span data-count aria-live="polite"></span></legend>
+    <div data-folders></div></fieldset>
+   <p class="small muted">${t('Выберите от 2 до 16 папок. Для каждой действует собственный срок.','Select 2–16 folders. Each folder retains its own expiry.')}</p>
+   ${term}${password}<button type="submit" class="primary">${t('Создать каталог','Create catalog')}</button>`);
+  const fields=form.elements,items=$('[data-folders]',form),submit=$('[type=submit]',form);
+  const chosen=()=>$$('input:checked',items).map(el=>el.value);
+  const update=()=>{
+   const n=chosen().length;
+   $('[data-count]',form).textContent=n+' / 16';
+   for(const input of $$('input',items))input.disabled=n>=16&&!input.checked;
+   submit.disabled=n<2||n>16||!fields.catalogName.value.trim()||/[\\/\x00-\x1f\x7f]/.test(fields.catalogName.value);
+  };
+  const load=()=>{
+   clear();fields.password.value='';
+   items.innerHTML=groups.get(fields.base.value).map(r=>`<label class="check-row"><input type="checkbox" value="${E(r.id)}">
+    <span>${E(r.file)}<small>${E(when(r.until))} · …${E(r.id.slice(-8))}</small></span></label>`).join('');
+   update();
+  };
+  fields.base.onchange=load;fields.catalogName.oninput=update;items.onchange=update;load();
+  form.onsubmit=e=>{
+   e.preventDefault();update();
+   if(submit.disabled)return;
+   const params={action:'catalog',base:fields.base.value,name:fields.catalogName.value.trim(),ids:chosen(),days:days(form)};
+   run(params,t('Открыть доступ по одному паролю ко всем выбранным папкам','Share all selected folders with one password')+' · '+params.ids.length+' · '+params.base,receipt);
+  };
+ }
+ function health(){
+  const form=build(`<p>${t('Проверьте службу tsk-replica 11.5 и объём копий на VPS. Файлы не передаются.','Check tsk-replica 11.5 and storage use without transferring files.')}</p>
+   ${service}${password}<button type="submit" class="primary">${t('Проверить службу','Check service')}</button>
+   <div data-health aria-live="polite"></div>`);
+  const fields=form.elements,info=$('[data-health]',form);
+  fields.base.value=list[0]?.base||'';
+  fields.base.oninput=()=>{clear();fields.password.value='';info.textContent=''};
+  form.onsubmit=e=>{
+   e.preventDefault();info.textContent='';
+   const base=fields.base.value.trim();
+   run({action:'health',base},t('Проверить службу','Check service')+' · '+base,result=>{
+    const data=[['tsk-replica',result.version],[t('Файлы','Files'),result.files],[t('Папки','Folders'),result.folders],
+     [t('Каталоги','Catalogs'),result.catalogs],[t('Объём копий','Stored copies'),bytes(result.bytes)],[t('Лимит','Limit'),bytes(result.maxBytes)]];
+    info.innerHTML=`<dl class="definition">${data.map(([label,value])=>`<dt>${label}</dt><dd>${E(value)}</dd>`).join('')}</dl>`;
+   });
+  };
+ }
+ function navigate(key){
+  if(content.inert||!alive())return;
+  clear();
+  for(const tab of tabs)tab.setAttribute('aria-pressed',String(tab.dataset.tab===key));
+  if(key==='catalog')catalog();else if(key==='health')health();else copies();
+ }
+ for(const tab of tabs)tab.onclick=()=>navigate(tab.dataset.tab);
+ if(id)create();
+ else run({action:'view'},'',result=>{
+  list=result.copies||[];
+  copies();
+  tabs[0].setAttribute('aria-pressed','true');
+ });
+}
 function bindFiles(){fileQueue.bind()}
 
 function systemFooter(){

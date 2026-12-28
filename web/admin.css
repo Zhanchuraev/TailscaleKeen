@@ -193,3 +193,11 @@
 #posture-form .dialog-actions{margin-top:0}
 #posture-form [hidden]{display:none}
 #posture-form output{overflow-wrap:anywhere;white-space:pre-wrap}
+
+#admin-editor .policy-presets{display:flex;flex-wrap:wrap;gap:4px 14px;margin:-8px 0 16px}
+#admin-editor .policy-presets button{min-height:32px;font-size:13px}
+#admin-editor [data-policy-service]+[data-policy-service]{border-top:1px solid var(--line);padding-top:18px}
+#admin-editor #policy-service-add{max-width:100%;height:auto;min-height:36px;white-space:normal;margin-bottom:12px}
+#admin-editor #care-route-options{max-height:34dvh;overflow:auto;overscroll-behavior:contain}
+#admin-editor #care-route-options bdi{overflow-wrap:anywhere}
+#admin-shell #policy-search-box .outlined-field{width:min(100%,380px);margin:0 0 12px}

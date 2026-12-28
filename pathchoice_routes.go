@@ -51,6 +51,8 @@ type choiceScan struct {
 	paths           map[string]choicePaths
 	overrides       map[string]string
 	grants          map[string]string
+	sources6        map[string]choiceSource6
+	deferred6       map[string]bool
 }
 
 func choiceMinBits(ip netip.Addr) int {
@@ -427,6 +429,9 @@ func choiceRead(ctx context.Context, run choiceCommand, scan *choiceScan, cfg *c
 		}
 	}
 	live.excludeReserved(scan)
+	if scan != nil {
+		scan.checkGroupNeighbors6(ctx, run, cfg)
+	}
 	return live, nil
 }
 

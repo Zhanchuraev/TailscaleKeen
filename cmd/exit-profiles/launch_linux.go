@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -49,12 +50,14 @@ func launch(ctx context.Context, c config, p profile) (result error) {
 	}
 	for _, a := range addrs {
 		addr, err := netip.ParsePrefix(a.String())
-		if err == nil && (addr.Addr() == p.Gateway || addr.Addr() == p.Client || addr.Addr() == c.Router) {
+		if err == nil && (addr.Addr() == p.Gateway || slices.Contains(p.clients(), addr.Addr()) || addr.Addr() == c.Router) {
 			return fmt.Errorf("use a separate host, LAN address already belongs to this machine")
 		}
 	}
 	name := p.name()
-	fingerprint := sha256.Sum256([]byte(fmt.Sprint(c.Parent, c.LAN, c.Server, c.Router, p)))
+	// Keep the identity directory of plans generated before group support.
+	legacy := struct{ Client, Gateway, Exit netip.Addr }{p.Client, p.Gateway, p.Exit}
+	fingerprint := sha256.Sum256([]byte(fmt.Sprint(c.Parent, c.LAN, c.Server, c.Router, legacy)))
 	root := "/var/lib/tsk-exits"
 	dir := filepath.Join(root, fmt.Sprintf("%s-%x", name, fingerprint[:12]))
 	for _, folder := range []string{root, dir} {
@@ -178,8 +181,12 @@ func launch(ctx context.Context, c config, p profile) (result error) {
 	if e = up.Run(); e != nil {
 		return fmt.Errorf("register this separate node: %w", e)
 	}
-	if e = run(ctx, cli("set", "--exit-node="+p.Exit.String(), "--exit-node-allow-lan-access=true")...); e != nil {
-		return e
+	active := p.Exit
+	choose := func(ip netip.Addr) bool {
+		return run(ctx, cli("set", "--exit-node="+ip.String(), "--exit-node-allow-lan-access=true")...) == nil
+	}
+	if !choose(active) && !p.Backup.IsValid() {
+		return fmt.Errorf("cannot select primary exit")
 	}
 	// Linux may reject a forwarded route lookup before ip_forward is
 	// enabled. The first FORWARD rule still blocks every packet.
@@ -188,7 +195,7 @@ func launch(ctx context.Context, c config, p profile) (result error) {
 	}
 	defer run(context.Background(), ns("sysctl", "-qw", "net.ipv4.ip_forward=0")...)
 	ready := func() bool {
-		check, cancel := context.WithTimeout(ctx, 4*time.Second)
+		check, cancel := context.WithTimeout(ctx, 4*time.Second+time.Duration(len(p.Members))*350*time.Millisecond)
 		defer cancel()
 		raw, err := cmd(check, cli("status", "--json")...).Output()
 		var status struct {
@@ -202,42 +209,72 @@ func launch(ctx context.Context, c config, p profile) (result error) {
 			return false
 		}
 		for _, ip := range status.ExitNodeStatus.TailscaleIPs {
-			if ip.Addr() == p.Exit {
-				// FIB lookup only, no request to a public IP.
-				out, err := cmd(check, ns("ip", "-4", "route", "get", "1.1.1.1", "from", p.Client.String(), "iif", "lan0")...).Output()
-				return err == nil && strings.Contains(" "+strings.Join(strings.Fields(string(out)), " ")+" ", " dev tsk0 ")
+			if ip.Addr() == active {
+				for _, client := range p.clients() {
+					// FIB lookup only, no request to a public IP.
+					out, err := cmd(check, ns("ip", "-4", "route", "get", "1.1.1.1", "from", client.String(), "iif", "lan0")...).Output()
+					if err != nil || !strings.Contains(" "+strings.Join(strings.Fields(string(out)), " ")+" ", " dev tsk0 ") {
+						return false
+					}
+				}
+				return true
 			}
 		}
 		return false
 	}
-	for retry := 0; !ready(); retry++ {
-		if retry >= 20 {
-			return fmt.Errorf("exit offline or path not verified")
-		}
-		select {
-		case <-done:
-			return fmt.Errorf("daemon exited")
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Second):
-		}
-	}
-	if e = run(ctx, ns("iptables", "-D", "FORWARD", "-j", "DROP")...); e != nil {
-		return e
-	}
-	fmt.Printf("Ready. Set IPv4 gateway on %s to %s. Restore the original gateway before Ctrl+C.\n", p.Client, p.Gateway)
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
+
+	// While selecting and verifying a route, the unconditional DROP precedes
+	// every per-client ACCEPT, even for established connections.
+	blocked, failures, started := true, 0, false
 	for {
+		if ready() {
+			failures = 0
+			if blocked {
+				if err := run(ctx, ns("iptables", "-D", "FORWARD", "-j", "DROP")...); err != nil {
+					return err
+				}
+				blocked, started = false, true
+				fmt.Printf("Ready: %v via %s to %s. Restore the original gateway before stopping.\n", p.clients(), p.Gateway, active)
+			}
+		} else {
+			failures++
+			if !blocked {
+				if err := run(ctx, ns("iptables", "-I", "FORWARD", "1", "-j", "DROP")...); err != nil {
+					return err
+				}
+				blocked = true
+			}
+			limit := 3
+			if !started {
+				limit = 20
+			}
+			if failures >= limit {
+				next := p.alternate(active)
+				if !next.IsValid() {
+					return fmt.Errorf("exit offline or path not verified, restore the client gateway")
+				}
+				if choose(next) {
+					fmt.Printf("Gateway %s verifying %s after %s failed\n", p.Gateway, next, active)
+					active = next
+				} else if !started {
+					_ = choose(active)
+				}
+				failures = 0
+			}
+		}
+		delay := 15 * time.Second
+		if blocked {
+			delay = 5 * time.Second
+			if !started {
+				delay = time.Second
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-done:
 			return fmt.Errorf("tailscaled exited")
-		case <-ticker.C:
-			if !ready() {
-				return fmt.Errorf("lost selected exit or route, stopping. Restore the client gateway")
-			}
+		case <-time.After(delay):
 		}
 	}
 }

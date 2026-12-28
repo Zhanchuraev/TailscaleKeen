@@ -788,6 +788,7 @@ const fleetPanel=(()=>{
    fleet_wake:t('Отправлено пробуждение по сети','Wake-on-LAN packet sent'),fleet_install:t('Запущена установка обновления','Update installation started'),
    fleet_usb_mkdir:t('Создана папка','Folder created'),fleet_usb_move:t('Файл или папка перемещены','File or folder moved'),fleet_usb_prepare:t('Подготовлена папка USB','USB folder prepared'),
    fleet_usb_send:t('Отправка Taildrop запущена','Taildrop transfer started'),fleet_link_create:t('Создана публичная ссылка','Public link created'),fleet_link_revoke:t('Ссылка отозвана','Link revoked'),
+   fleet_usb_copy:t('Копирование на USB запущено','USB copy started'),
    fleet_link_access:t('Изменён доступ к публичной ссылке','Public link access changed'),
    fleet_service_apply:t('Изменены порты и сервисы','Ports and services changed'),fleet_change_failed:t('Изменение не подтверждено','Change not confirmed'),
    self:t('Подключение роутера','Router connection'),peer:t('Доступность устройства','Peer availability'),key_soon:t('Скоро истекает ключ','Key expires soon'),key_expired:t('Ключ истёк','Key expired'),

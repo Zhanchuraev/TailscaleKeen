@@ -19,6 +19,7 @@ import (
 // Neither the browser nor an API response can supply an endpoint or HTTP verb.
 // The authenticated handler validates the configured origin and pins its dialer.
 type adminRequest struct {
+	CareRoutes  []string        `json:"careRoutes"`
 	CareWeeks   int             `json:"careWeeks"`
 	CareConsent bool            `json:"careConsent"`
 	IncludeIPv6 bool            `json:"includeIPv6"`
@@ -277,7 +278,7 @@ func adminProvider(ctx context.Context, client *http.Client, req adminRequest) (
 		return nil, errAdminRequest
 	}
 	switch req.Action {
-	case "archivePreview", "archiveEnable", "archiveRead", "archivePause", "archiveResume", "archiveErase", "keyExpiry", "batchPreview", "batchCommit", "batchHistory", "batchUndoPreview", "batchUndo",
+	case "keyAuditPreview", "keyAuditEnable", "archivePreview", "archiveEnable", "archiveRead", "archivePause", "archiveResume", "archiveErase", "keyExpiry", "batchPreview", "batchCommit", "batchHistory", "batchUndoPreview", "batchUndo",
 		"careView", "carePreview", "careEnable", "careStop", "careRestore", "careDiscard", "roomPreview", "roomSchedule", "peerPreview", "peerSchedule", "invite", "inviteRevoke":
 		if a.cloud || req.ownerName == "" || req.ownerRevision == "" || req.policyCtx.runtime == nil || req.policyCtx.state == "" {
 			return nil, errAdminRequest

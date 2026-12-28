@@ -26,6 +26,8 @@ type usbFetchState struct {
 }
 type usbFetchJob struct {
 	saved                     *usbQueueRef
+	auto                      *usbQueueAuto
+	unattended                bool
 	mu                        sync.Mutex
 	id, owner, phase, failure string
 	kind                      string
@@ -46,7 +48,7 @@ func (j *usbFetchJob) active() bool {
 	return false
 }
 func (j *usbFetchJob) snapshot() M {
-	return M{"id": j.id, "kind": j.kind, "position": j.position, "phase": j.phase, "error": j.failure, "received": j.received, "total": j.total, "resumable": j.canResume}
+	return M{"id": j.id, "kind": j.kind, "position": j.position, "phase": j.phase, "error": j.failure, "received": j.received, "total": j.total, "resumable": j.canResume, "auto_resume": j.auto != nil, "unattended": j.unattended}
 }
 
 // Only the owning login sees pending work. Keep controls tied to the exact
@@ -63,10 +65,13 @@ func (f *usbFetchState) view() M {
 	return v
 }
 
-func (f *usbFetchState) state(owner string, query M) (M, error) {
+func (f *usbFetchState) state(owner string, query M, viewer ...*Session) (M, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	j := f.job
+	if j != nil && j.unattended && len(viewer) == 1 && viewer[0].role == "owner" {
+		owner = usbBootOwner(viewer[0].rev)
+	}
 	if j == nil || j.owner != owner {
 		if query == nil {
 			return nil, nil
@@ -115,11 +120,17 @@ func (f *usbFetchState) state(owner string, query M) (M, error) {
 		if j.phase != "running" || !j.canResume || j.received >= j.total {
 			return nil, E("usb_changed", 409)
 		}
+		if err := j.setUSBQueuePause(true); err != nil {
+			return nil, err
+		}
 		j.phase = "paused"
 		j.interrupt()
 	case "fetch-resume":
 		if j.phase != "paused" && j.phase != "interrupted" {
 			return nil, E("usb_changed", 409)
+		}
+		if err := j.setUSBQueuePause(false); err != nil {
+			return nil, err
 		}
 		j.phase = "connecting"
 		select {
@@ -296,7 +307,7 @@ func (b *usbFetchBody) Read(buf []byte) (int, error) {
 			if j.phase != "stopping" {
 				j.phase = "checking"
 			}
-		case e != nil && j.received < j.total && j.canResume && !b.failFast && b.ctx.Err() == nil && !errors.Is(e, errUSBSource):
+		case e != nil && j.received < j.total && j.canResume && (!b.failFast || j.phase == "paused" || j.phase == "connecting") && b.ctx.Err() == nil && !errors.Is(e, errUSBSource):
 			if j.phase == "running" {
 				j.phase = "interrupted"
 			}
@@ -329,6 +340,11 @@ type usbWork struct {
 }
 
 func (a *App) prepareUSBFetch(session *Session, v usbVolume, p M, realm string) (*usbWork, error) {
+	return a.prepareUSBPull(session.user, v, p, realm)
+}
+
+// Boot recovery uses a bound account identifier, never a browser session.
+func (a *App) prepareUSBPull(user string, v usbVolume, p M, realm string) (*usbWork, error) {
 	dir, name := gs(p, "path"), gs(p, "name")
 	if p["confirm"] != true || !usbComponent(name) || !dropName(name) || !v.allows(dir) || !v.allows(path.Join(dir, name)) {
 		return nil, E("usb_invalid")
@@ -364,15 +380,20 @@ func (a *App) prepareUSBFetch(session *Session, v usbVolume, p M, realm string) 
 		if a.svc.usbRealm() != realm {
 			return errUSBSource
 		}
-		body := &usbFetchBody{ctx: ctx, job: job, open: open, verify: func() bool { return ctx.Err() == nil && a.svc.usbRealm() == realm && ctx.Err() == nil }}
+		body := &usbFetchBody{ctx: ctx, job: job, open: open, failFast: job.unattended, verify: func() bool {
+			return ctx.Err() == nil && a.svc.usbRealm() == realm && a.usbQueueOwnerOK(job.auto, user) && ctx.Err() == nil
+		}}
 		defer body.close()
 		err := errUSBSource
 		if realm != "" && ctx.Err() == nil && (p["peer"] == nil || gs(gm(p, "peer"), "realm") == realm) {
 			go watchUSBRealm(ctx, realm, a.svc.usbRealm, job.cancel, 10*time.Second)
 			if restart {
-				return a.usbResumeFile(v, dir, name, session.user, realm, p, body)
+				return a.usbResumeFile(v, dir, name, user, realm, p, body)
 			}
 			err = body.connect()
+		}
+		if err == nil && kind == "peer" {
+			return a.writeUSBPeer(ctx, v, dir, name, job.total, body)
 		}
 		if err == nil {
 			dest := path.Join(dir, name)
@@ -404,7 +425,11 @@ func (a *App) enqueueUSB(session *Session, kind string, run func(context.Context
 }
 
 func (a *App) enqueueUSBBatch(session *Session, tasks []*usbWork, journal ...*usbQueueAdmission) (M, error) {
-	if session.publicID == "" || session.lifetime == nil || len(tasks) == 0 || len(tasks) > 8 {
+	return a.enqueueUSBJobs(session.publicID, session.lifetime, session.expires, false, tasks, journal...)
+}
+
+func (a *App) enqueueUSBJobs(owner string, lifetime context.Context, expires time.Time, unattended bool, tasks []*usbWork, journal ...*usbQueueAdmission) (M, error) {
+	if owner == "" || lifetime == nil || len(tasks) == 0 || len(tasks) > 8 {
 		return nil, E("usb_invalid")
 	}
 	f := &a.usbFetch
@@ -415,14 +440,18 @@ func (a *App) enqueueUSBBatch(session *Session, tasks []*usbWork, journal ...*us
 		old.mu.Lock()
 		busy = old.active()
 		old.mu.Unlock()
-		if busy && (old.owner != session.publicID || len(f.waiting)+len(tasks) > 7) {
+		if busy && (unattended || old.owner != owner || len(f.waiting)+len(tasks) > 7) {
 			return nil, E(dropUSBBusy, 429)
 		}
 	}
 	jobs := make([]*usbFetchJob, 0, len(tasks))
 	for i, task := range tasks {
-		ctx, cancel := context.WithDeadline(session.lifetime, session.expires)
-		ctx, stop, err := a.svc.usbSubscribe(ctx)
+		ctx, cancel := context.WithDeadline(lifetime, expires)
+		timeout := dropTimeout
+		if task.kind == "peer" || task.kind == "folder" {
+			timeout = usbPeerTimeout
+		}
+		ctx, stop, err := a.svc.usbSubscribeFor(ctx, timeout)
 		if err != nil {
 			cancel()
 			for _, q := range jobs {
@@ -430,7 +459,7 @@ func (a *App) enqueueUSBBatch(session *Session, tasks []*usbWork, journal ...*us
 			}
 			return nil, err
 		}
-		job := &usbFetchJob{owner: session.publicID, kind: task.kind, id: randHex(16), phase: "connecting", total: -1, wake: make(chan struct{}, 1), cancel: cancel}
+		job := &usbFetchJob{owner: owner, unattended: unattended, kind: task.kind, id: randHex(16), phase: "connecting", total: -1, wake: make(chan struct{}, 1), cancel: cancel}
 		job.release = func() { stop(); cancel() }
 		job.run = func() error {
 			if ctx.Err() != nil {

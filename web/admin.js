@@ -33,16 +33,18 @@ const networkAdmin=(()=>{
   accessNotice(false)+'<div id="admin-shell"></div>';
  function accessNotice(link){
   if(session.role!=='owner')return '';
-  return `<div class="note warn" role="alert" id="admin-access-warning"${data.admin_access_warning?'':' hidden'}><strong>${t('Проверьте временный доступ Headscale.','Check temporary Headscale access.')}</strong> ${t('Закрытие не подтверждено. Проверьте права на сервере и при необходимости отзовите доступ вручную.','Closure is unconfirmed. Verify permissions on the server and revoke access manually if needed.')} ${link?`<a href="#admin">${E(title())}</a>`:t('Откройте «Обслуживание Headscale».','Open Headscale maintenance.')}</div>`;
+  return `<div class="note warn" role="alert" id="admin-key-warning"${data.admin_key_warning?'':' hidden'}><strong>${t('Проверьте сроки ключей Headscale.','Check Headscale key expiry.')}</strong> ${t('Есть истёкшие ключи, срок менее недели или проверка прервана.','Keys have expired, are expiring within a week or the check was interrupted.')} ${link?`<a href="#admin">${E(title())}</a>`:t('Откройте «Обслуживание Headscale».','Open Headscale maintenance.')}</div>`+
+   `<div class="note warn" role="alert" id="admin-access-warning"${data.admin_access_warning?'':' hidden'}><strong>${t('Проверьте временный доступ Headscale.','Check temporary Headscale access.')}</strong> ${t('Закрытие не подтверждено. Проверьте права на сервере и при необходимости отзовите доступ вручную.','Closure is unconfirmed. Verify permissions on the server and revoke access manually if needed.')} ${link?`<a href="#admin">${E(title())}</a>`:t('Откройте «Обслуживание Headscale».','Open Headscale maintenance.')}</div>`;
  }
  // Use the ordinary authenticated dashboard poll. Do not query the controller
  // or keep the administration session alive for these notices.
  function watchNotice(){
-  const el=$('#admin-access-warning');
+  const el=$('#admin-access-warning'),keys=$('#admin-key-warning');
   if(!el||session.role!=='owner')return;
   const timer=setInterval(()=>{
-   if(!el.isConnected||!session.authenticated||session.role!=='owner'){el.hidden=true;clearInterval(timer);return}
+   if(!el.isConnected||!session.authenticated||session.role!=='owner'){el.hidden=true;if(keys)keys.hidden=true;clearInterval(timer);return}
    el.hidden=!data?.admin_access_warning;
+   if(keys)keys.hidden=!data?.admin_key_warning;
   },5000);
  }
  const formatDate=s=>s&&Date.parse(s)>0?new Date(s).toLocaleString(panelLocale,{dateStyle:'medium',timeStyle:'short'}):'—';
@@ -405,16 +407,26 @@ const networkAdmin=(()=>{
    };
   }
 
-  async function send(action,fields={}){
+  async function send(action,fields={},destination=null){
    if(!connected()||!allowedPanel()||flight||deadline<=Date.now()){
     checkTime();throw Error(t('Сеанс управления недоступен.','Administration session unavailable.'));
    }
+   let account=login;
+   if(destination){
+    // A move may only list or register against the explicitly selected
+    // controller. Never merge credentials from two admin sessions.
+    const target=profiles().find(v=>sameProfile(v,destination)&&v.savedToken===destination.savedToken);
+    if(owner.role!=='owner'||login.provider!=='headscale'||target?.provider!=='headscale'||target.server===login.server||
+       target.control!==activeControl()||!['list','register'].includes(action))throw Error(t('Сохранённый сервер изменился. Откройте мастер заново.','Saved server changed. Reopen the wizard.'));
+    account={provider:target.provider,server:target.server,savedToken:target.savedToken};
+    fields=action==='register'?{userId:fields.userId,authId:fields.authId}:{};
+   }
    renew();
-   if(login.provider==='tailscale')action=({getPolicy:'cloudRead',checkPolicy:'cloudCheck',getPolicyBackup:'cloudBackup',applyPolicy:'cloudApply'})[action]||action;
+   if(account.provider==='tailscale')action=({getPolicy:'cloudRead',checkPolicy:'cloudCheck',getPolicyBackup:'cloudBackup',applyPolicy:'cloudApply'})[action]||action;
    const controller=flight=new AbortController();
    const cutoff=setTimeout(()=>controller.abort(),45000);
    root.setAttribute('aria-busy','true');
-   try{return await api('/api/admin',['controllerJournal','tailLockView','tailLockSign'].includes(action)?{...fields,action}:{...fields,...login,action},controller.signal)}
+   try{return await api('/api/admin',['controllerJournal','tailLockView','tailLockSign'].includes(action)?{...fields,action}:{...fields,...account,action},controller.signal)}
    finally{
     clearTimeout(cutoff);
     if(flight===controller){flight=null;root.removeAttribute('aria-busy')}
@@ -490,7 +502,9 @@ const networkAdmin=(()=>{
    </div>
    ${section==='policy'||section==='health'||section==='cloud'||section==='tenant'||section==='journal'?'':`<div class="section-heading admin-tools">
     <input id="admin-filter" class="search" type="search" autocomplete="off" placeholder="${t('Имя, адрес или пользователь','Name, address or user')}" aria-label="${t('Поиск в списке','Search this list')}" maxlength="160">
-    ${hs&&!stale?`<div class="actions">${owner.role==='owner'?actionButton('admin-batch',section==='users'?t('Изменить имена','Edit names'):t('Переименовать','Rename devices')):''}${actionButton('admin-new-user',t('Добавить пользователя','Add user'),section==='users'?'primary':'')}${state.users.length?actionButton('admin-register',t('Зарегистрировать устройство','Register device'),section==='devices'?'primary':''):''}</div>`:''}
+    ${hs&&!stale?`<div class="actions">${owner.role==='owner'?actionButton('admin-batch',section==='users'?t('Изменить имена','Edit names'):t('Переименовать','Rename devices')):''}
+     ${owner.role==='owner'&&section==='devices'&&state.devices.length?actionButton('admin-move',moveTitle):''}
+     ${actionButton('admin-new-user',t('Добавить пользователя','Add user'),section==='users'?'primary':'')}${state.users.length?actionButton('admin-register',t('Зарегистрировать устройство','Register device'),section==='devices'?'primary':''):''}</div>`:''}
    </div>`}
    <div id="admin-results"></div>${certMarkup()}
    <dialog id="admin-editor" aria-labelledby="admin-title"></dialog>`;
@@ -535,6 +549,7 @@ const networkAdmin=(()=>{
    filter.oninput=()=>{query=filter.value;results()};
    if($('#admin-new-user'))$('#admin-new-user').onclick=()=>startAction('createUser');
    if($('#admin-register'))$('#admin-register').onclick=()=>startAction('register');
+   if($('#admin-move'))$('#admin-move').onclick=moveDevice;
    results();
   }
 
@@ -1276,7 +1291,7 @@ const networkAdmin=(()=>{
     ${!file&&!p.policy.trim()?`<p class="note warn">${t('На сервере пока нет правил для резервной копии. Первую политику задайте на сервере.','There is no policy to back up yet. Set the first policy on the server.')}</p>`:''}
     <p id="policy-warning" class="note warn" hidden></p>
     <div id="policy-room-summary" hidden></div>
-    <p id="policy-hint" class="muted"></p><div id="policy-list"></div>
+    <p id="policy-hint" class="muted"></p><div id="policy-search-box" hidden><label>${t('Поиск по правилам','Find a rule')}<input type="search" autocomplete="off" id="policy-search"></label></div><div id="policy-list"></div>
     <details id="policy-code"><summary>${t('Редактор HuJSON','HuJSON editor')}</summary>
      <textarea id="policy-source" aria-label="HuJSON" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
     </details>
@@ -1516,6 +1531,8 @@ const networkAdmin=(()=>{
    const p=policy,kind=p.kind,box=$('#policy-list'),add=$('#policy-add'),warn=$('#policy-warning');
    const rules=kind==='acls'||kind==='grants',exit=kind==='exitNode';
    add.disabled=true;warn.hidden=true;box.replaceChildren();p.doc=null;
+   const search=$('#policy-search');
+   $('#policy-search-box').hidden=true;search.value='';search.oninput=null;
    const roomBox=$('#policy-room-summary');
    roomBox.hidden=true;
    $('#policy-hint').textContent=policyHelp[kind];
@@ -1565,7 +1582,8 @@ const networkAdmin=(()=>{
     }
     const section=policySections(kind).reduce((v,k)=>v?.[k],all);
     if(section!==undefined&&(!section||typeof section!=='object'||Array.isArray(section)!==(rules||exit)))throw Error();
-    const rows=exit?(section?.length?[[null,section]]:[]):Object.entries(section||{});
+    const initial=exit?(section?.length?[[null,section]]:[]):Object.entries(section||{});
+    let rows=initial;
     add.disabled=p.uncertain||managed&&rules||exit&&rows.length>0;
     if(managed&&rules)$('#policy-hint').textContent=t('Чтобы изменить состав групп и разрешённые направления, откройте «Изоляция устройств».','Open Device isolation to change membership and allowed connections.');
     if(!rows.length){box.textContent=t('Нет записей','No entries');return}
@@ -1575,6 +1593,7 @@ const networkAdmin=(()=>{
     columns.push(t('Действия','Actions'));
     let offset=0;
     const renderRows=()=>{
+     if(!rows.length){box.textContent=t('Совпадений нет','No matches');return}
      const end=Math.min(offset+32,rows.length);
      box.innerHTML=table(columns,rows.slice(offset,end).map(([k,v],index)=>{
       const values=rules?[
@@ -1583,6 +1602,7 @@ const networkAdmin=(()=>{
        summary(v.ip||v.proto||t('По умолчанию','Default'))
       ]:[exit?'Exit Node':k,summary(v)];
       const controls=`<div class="actions"><button type="button" class="text-link" data-policy-edit="${index}">${t('Изменить','Edit')}</button>
+       ${rules&&policyRule(v,kind==='acls')?`<button type="button" class="text-link" data-policy-copy="${index}">${t('Дублировать','Duplicate')}</button>`:''}
        <button type="button" class="text-link" data-policy-remove="${index}">${t('Удалить','Delete')}</button></div>`;
       return [...values.map(E),p.uncertain||managed&&rules?'':controls];
      }))+(rows.length>32?`<div class="actions"><button type="button" id="policy-prev" ${offset?'':'disabled'}>${t('Назад','Back')}</button>
@@ -1592,11 +1612,23 @@ const networkAdmin=(()=>{
       const [k,value]=rows[offset+Number(btn.dataset.policyEdit??btn.dataset.policyRemove)];
       btn.onclick=()=>editPolicy(rules?Number(k):k,value,remove);
      }
+     for(const button of $$('[data-policy-copy]',box)){
+      const value=rows[offset+Number(button.dataset.policyCopy)][1];
+      button.onclick=()=>editPolicy(undefined,value);
+     }
      if($('#policy-next',box)){
       $('#policy-next').onclick=()=>{offset+=32;renderRows()};
       $('#policy-prev').onclick=()=>{offset-=32;renderRows()};
      }
     };
+    if(initial.length>1){
+     $('#policy-search-box').hidden=false;
+     search.oninput=()=>{
+      const term=search.value.trim().toLowerCase();
+      rows=term?initial.filter(row=>JSON.stringify(row).toLowerCase().includes(term)):initial;
+      offset=0;renderRows();
+     };
+    }
     renderRows();
    }catch{
     p.doc=null;add.disabled=true;
@@ -1638,9 +1670,46 @@ const networkAdmin=(()=>{
     if(!list(dst)||!v.dst.every(s=>s.endsWith(':'+ports))||!['tcp','udp',undefined].includes(v.proto))return;
     return {src:v.src,dst,proto:v.proto||'',ports};
    }
-   if(!list(v.dst)||!Array.isArray(v.ip)||v.ip.length!==1||typeof v.ip[0]!=='string')return;
-   const match=/^(?:(tcp|udp):)?([*\d,-]+)$/.exec(v.ip[0]);
-   if(match)return {src:v.src,dst:v.dst,proto:match[1]||'',ports:match[2]};
+   if(!list(v.dst)||!Array.isArray(v.ip)||!v.ip.length||v.ip.length>16)return;
+   const ports=[];
+   for(const selector of v.ip){
+    const match=typeof selector==='string'&&/^(?:(tcp|udp):)?([*\d,-]+)$/.exec(selector);
+    if(!match)return;
+    ports.push({proto:match[1]||'',ports:match[2]});
+   }
+   return {src:v.src,dst:v.dst,...ports[0],extra:ports.slice(1)};
+  }
+  function protocolRow(proto,ports,id){
+   const suffix=id?'-'+id:'';
+   return `<section data-policy-service="${id}">
+    <div class="policy-pair"><label>${t('Протокол','Protocol')}<select id="policy-proto${suffix}">
+     ${['tcp','udp',''].map(v=>`<option value="${v}" ${v===proto?'selected':''}>${v.toUpperCase()||t('По умолчанию','Default')}</option>`).join('')}</select></label>
+     ${policyInput('ports'+suffix,t('Порты или *','Ports or *'),'80,443,8000-8010',ports)}</div>
+     <div class="policy-presets">${[['SSH','tcp','22'],['HTTPS','tcp','443'],['DNS','udp','53'],['RDP','tcp','3389']].map(([label,p,n])=>`<button type="button" class="text-link" data-preset-proto="${p}" data-preset-port="${n}">${label} · ${p.toUpperCase()} ${n}</button>`).join('')}
+     ${id?`<button type="button" data-remove-service class="text-link">${uiText('Удалить')}</button>`:''}</div></section>`;
+  }
+  function bindProtocols(){
+   const list=$('#policy-services'),add=$('#policy-service-add');
+   let next=$$('[data-policy-service]',list).length;
+   if(add){
+    add.disabled=next>=16;
+    add.onclick=()=>{
+     if($$('[data-policy-service]',list).length>=16)return;
+     list.insertAdjacentHTML('beforeend',protocolRow('tcp','',next++));
+     const last=list.lastElementChild;decorateFields(last);
+     add.disabled=$$('[data-policy-service]',list).length>=16;
+     $('input[id^=policy-ports]',last).focus();
+    };
+   }
+   list.onclick=e=>{
+    const button=e.target.closest('button[data-preset-proto],button[data-remove-service]');
+    if(!button)return;
+    const row=button.closest('[data-policy-service]');
+    if(button.hasAttribute('data-remove-service')){row.remove();add.disabled=false;return}
+    const proto=$('select',row),ports=$('input[id^=policy-ports]',row);
+    proto.value=button.dataset.presetProto;proto.dispatchEvent(new Event('change',{bubbles:true}));
+    ports.value=button.dataset.presetPort;ports.dispatchEvent(new Event('input',{bubbles:true}));
+   };
   }
   function editPolicy(key,value,remove=false){
    if(policyBusy()||!policy.doc)return;
@@ -1656,9 +1725,8 @@ const networkAdmin=(()=>{
     if(!r){$('#policy-code').open=true;policyFeedback(t('Для этого правила используйте редактор HuJSON.','Edit this rule in the HuJSON editor.'),true);return}
     fields=policySelectors('src',t('Откуда','Source'),'devices','group:office',r.src,all)+
      policySelectors('dst',t('Куда','Destination'),'devices','tag:server',r.dst,all)+
-     `<div class="policy-pair"><label>${t('Протокол','Protocol')}<select id="policy-proto">
-      ${['tcp','udp',''].map(v=>`<option value="${v}" ${v===r.proto?'selected':''}>${v.toUpperCase()||t('По умолчанию','Default')}</option>`).join('')}</select></label>
-      ${policyInput('ports',t('Порты или *','Ports or *'),'80,443,8000-8010',r.ports)}</div>`;
+     `<div id="policy-services">${[r,...(r.extra||[])].map((x,i)=>protocolRow(x.proto,x.ports,i)).join('')}</div>
+     ${acl?'':actionButton('policy-service-add',t('Добавить протокол и порты','Add protocol and ports'))}`;
    }else{
     if(existing&&(host?typeof value!=='string':!Array.isArray(value)||!value.every(s=>typeof s==='string'&&!/[\s,]/.test(s)))){
      $('#policy-code').open=true;policyFeedback(t('Используйте редактор HuJSON.','Use the HuJSON editor.'),true);return;
@@ -1679,6 +1747,7 @@ const networkAdmin=(()=>{
    openEditor(policyKinds[kind],`<form id="policy-form"><p class="muted">${policyHelp[kind]}${remove||host?'':' '+issue}</p>${fields}
     <div class="dialog-actions"><button type="submit" class="${remove?'danger':'primary'}">${apply}</button>${actionButton('admin-cancel',uiText('Отмена'))}</div></form>`);
    $('#admin-cancel').onclick=()=>dialog.close();
+   if(rule&&!remove)bindProtocols();
    const input=id=>$('#policy-'+id),get=id=>input(id).value.trim();
    const list=id=>[...new Set(get(id).split(/[\s,]+/).filter(Boolean))];
    for(const picker of $$('[data-policy-picker]',dialog)){
@@ -1697,14 +1766,23 @@ const networkAdmin=(()=>{
     if(existing){if(!exit)path.push(key)}
     if(!remove){
      if(rule){
-      const ports=get('ports').replace(/\s/g,''),proto=get('proto'),src=list('src'),dst=list('dst');
+      const src=list('src'),dst=list('dst'),services=[];
       if(!src.length||!dst.length){error.textContent=issue;return}
-      if(ports!=='*'&&!ports.split(',').every(v=>{
-       const [a,b=a]=v.split('-').map(Number);
-       return /^\d{1,5}(-\d{1,5})?$/.test(v)&&a>0&&b<=65535&&a<=b;
-      })){error.textContent=t('Укажите порты 1–65535, диапазоны или *.','Use ports 1–65535, ranges or *.');return}
+      for(const row of $$('[data-policy-service]',dialog)){
+       const proto=$('select',row).value,ports=$('input[id^=policy-ports]',row).value.replace(/\s/g,'');
+       if(ports!=='*'&&!ports.split(',').every(v=>{
+        const [a,b=a]=v.split('-').map(Number);
+        return /^\d{1,5}(-\d{1,5})?$/.test(v)&&a>0&&b<=65535&&a<=b;
+       })){error.textContent=t('Укажите порты 1–65535, диапазоны или *.','Use ports 1–65535, ranges or *.');return}
+       services.push({proto,ports});
+      }
+      const ip=services.map(({proto,ports})=>(proto?proto+':':'')+ports);
+      if(!ip.length||ip.length>16||new Set(ip).size!==ip.length||ip.length>1&&ip.includes('*')){
+       error.textContent=t('Проверьте повторяющиеся или неограниченные разрешения.','Check duplicate or unrestricted permissions.');return;
+      }
       if(!existing)path.push(all[kind]?.length||0);
-      next=acl?{action:'accept',src,dst:dst.map(v=>v+':'+ports),...(proto?{proto}:{})}:{src,dst,ip:[(proto?proto+':':'')+ports]};
+      const {ports,proto}=services[0];
+      next=acl?{action:'accept',src,dst:dst.map(v=>v+':'+ports),...(proto?{proto}:{})}:{src,dst,ip};
      }else{
       if(!existing&&!exit){
        let name=get('key');
@@ -1819,7 +1897,7 @@ const networkAdmin=(()=>{
   }
   function careHome(payload){
    const jobs=payload.jobs;
-   const name=j=>j.kind==='periodic'?t('Еженедельная очистка','Weekly cleanup'):j.kind==='window'?t('Временный доступ','Temporary access'):j.kind==='archive'?t('Копирование','Backups'):t('Очистка','Cleanup');
+   const name=j=>j.kind==='key-audit'?t('Проверка ключей','Key audit'):j.kind==='periodic'?t('Еженедельная очистка','Weekly cleanup'):j.kind==='window'?t('Временный доступ','Temporary access'):j.kind==='archive'?t('Копирование','Backups'):t('Очистка','Cleanup');
    const phases={waiting:t('По расписанию','Scheduled'),open:t('Доступ открыт','Access open'),closed:t('Закрыто','Closed'),closing:t('Закрытие','Closing'),review:t('Проверьте','Review'),retry:t('Повтор','Retry'),paused:t('Приостановлено','Paused'),cancelled:t('Отменено','Cancelled'),done:t('Завершено','Done')};
    openEditor(careTitle,`<div class="admin-care"><div class="actions">
     ${actionButton('care-keys',t('Сроки ключей','Key expiry'))}
@@ -1827,9 +1905,11 @@ const networkAdmin=(()=>{
     ${payload.damaged?`<p class="note warn">${t('Не все задания читаются. Проверьте права на сервере. Новые задания заблокированы.','Some tasks could not be read. Verify server access. New tasks are blocked.')}</p>`:''}
     <h3>${t('Задания сервера','Server tasks')} · ${jobs.length}</h3>
     ${jobs.map((j,i)=>`<button type="button" class="care-job" data-care-slot="${i}"><strong>${name(j)}</strong> ${E(j.name)}
-       <small>${E(phases[j.phase]||'—')} · ${E(careTime(j.last))}</small></button>`).join('')}
+       <small>${E(phases[j.phase]||'—')} · ${E(careTime(j.last))}</small>
+       ${j.audit?.soon||j.audit?.expired?`<small class="error">${t('Истекают за 7 дней','Expiring in 7 days')} · ${E(j.audit.soon)} · ${t('Истекли','Expired')} · ${E(j.audit.expired)}</small>`:''}</button>`).join('')}
     <p class="muted small">${t('До 8 заданий на роутер. Одновременно можно проверять разные устройства. Временный доступ требует отдельной проверки правил без параллельной очистки на этом сервере.','Up to 8 tasks per router. Different devices may be checked in parallel. Temporary access requires exclusive policy checks without a cleanup on this server.')}</p>
     <div class="actions">${actionButton('care-new',t('Очистка одобрений','Approval cleanup'),'primary')}
+    ${jobs.some(j=>j.kind==='key-audit')?'':actionButton('care-audit',t('Проверять ключи ежедневно','Check keys daily'))}
     ${jobs.some(j=>j.kind==='archive')?'':actionButton('care-archive',t('Резервные копии','Backups'))}</div>
     <p class="muted small">${t('В «Правилах доступа» можно запланировать подключение между двумя устройствами или между сохранёнными группами.','Schedule a connection between two devices or saved groups under Access rules.')}</p>
     </div>`);
@@ -1838,6 +1918,37 @@ const networkAdmin=(()=>{
    $('#care-history').onclick=batchHistory;
    $('#care-keys').onclick=()=>void careRequest('keyExpiry',{},keysView);
    if($('#care-archive'))$('#care-archive').onclick=archiveOffer;
+   if($('#care-audit'))$('#care-audit').onclick=()=>keyAuditDialog();
+  }
+  function keyAuditDialog(job){
+   const audit=job?.audit,preview=audit&&!job.phase;
+   const title=t('Ежедневная проверка ключей','Daily key audit');
+   const states={waiting:t('Включено','Enabled'),review:t('Проверка остановлена. Проверьте доступ к обоим спискам ключей.','Check stopped. Verify access to both key lists.'),cancelled:t('Отменено','Cancelled'),done:t('Завершено','Done')};
+   openEditor(title,`<div class="admin-care"><p>${E(login.server)}</p>
+    <p>${t('Раз в сутки роутер проверяет сроки ключей API и регистрации. Результат виден в обслуживании Headscale. Ключи остаются без изменений.','The router checks API and enrollment key expiry daily. Headscale maintenance shows the result. Keys are never modified.')}</p>
+    ${!audit?`<label>${t('Срок наблюдения, дней','Monitoring period in days')}<select id="audit-days"><option>7</option><option>30</option><option>90</option></select></label>
+     ${actionButton('audit-preview',t('Проверить ключи','Check keys'),'primary')}`:
+    `<p>API · ${E(audit.api)} · ${t('Регистрация','Enrollment')} · ${E(audit.enrollment)}</p>
+     <p class="note ${audit.soon||audit.expired?'warn':''}">${t('Истекают за 7 дней','Expiring within 7 days')} · ${E(audit.soon)}<br>
+     ${t('Истекли','Expired')} · ${E(audit.expired)}<br>${t('Бессрочные','No expiry')} · ${E(audit.unlimited)}</p>
+     ${preview?`<label class="check-row"><input type="checkbox" id="audit-confirm"><span>${t('Разрешаю проверки и хранение зашифрованного токена на роутере. Число дней','Allow checks and encrypted token storage on this router. Days')} · ${E(audit.days)}</span></label>
+      ${actionButton('audit-enable',t('Включить','Enable'),'primary')}`:
+     `<p>${E(states[job.phase])} · ${E(job.completed)}<br>${t('Последний результат','Last result')} · ${E(careTime(job.last))}<br>${t('Окончание','End')} · ${E(careTime(job.end))}</p>
+      <div class="actions">${actionButton('audit-keys',t('Сроки ключей','Key expiry'))}${actionButton('audit-stop',job.phase==='waiting'?t('Остановить','Stop'):t('Удалить отчёт','Delete report'),'danger')}</div>`}`}
+    ${actionButton('audit-back',careTitle,'text-link')}</div>`);
+   $('#audit-back').onclick=showCare;
+   if(!audit){
+    $('#audit-preview').onclick=()=>void careRequest('keyAuditPreview',{days:Number($('#audit-days').value)},keyAuditDialog);
+   }else if(preview){
+    const confirm=$('#audit-confirm'),enable=$('#audit-enable');
+    enable.disabled=true;confirm.onchange=()=>enable.disabled=!confirm.checked;
+    enable.onclick=()=>confirm.checked&&void careRequest('keyAuditEnable',{days:audit.days,careConsent:true,expect:job.expect},keyAuditDialog);
+   }else{
+    $('#audit-keys').onclick=()=>void careRequest('keyExpiry',{},keysView);
+    $('#audit-stop').onclick=()=>{
+     if(window.confirm(t('Удалить задание и сводку проверки ключей?','Remove this task and its key report?')))void careRequest('careStop',{slot:job.slot,expect:job.expect},showCare);
+    };
+   }
   }
   function keysView(info){
    const labels={soon:t('До 7 дней','Within 7 days'),expired:t('Истёк','Expired'),unlimited:t('Без срока','No expiry'),valid:t('Действует','Valid'),used:t('Использован','Used'),revoked:t('Отозван','Revoked')};
@@ -2031,6 +2142,7 @@ const networkAdmin=(()=>{
   function careStatus(job){
    if(Array.isArray(job.jobs))return careHome(job);
    if(job.kind==='archive')return archiveStatus(job);
+   if(job.kind==='key-audit')return keyAuditDialog(job);
    if(!job.kind){
     const choices=state.devices.filter(d=>d.online&&d.authorized&&!d.expired&&!d.routesUnavailable&&
      d.approved?.some(s=>(s.endsWith('/32')||s.endsWith('/128'))&&!d.advertised?.includes(s)));
@@ -2078,16 +2190,55 @@ const networkAdmin=(()=>{
    if($('#care-discard'))$('#care-discard').onclick=()=>act('careDiscard',t('Права уже проверены и отозваны вручную. Удалить запись задания','Access was reviewed and revoked manually. Delete task record'));
    if(restore)$('#care-restore').onclick=()=>act('careRestore',t('Вернуть одобрения','Restore approvals'));
   }
+  function selectCareRoutes(job,args){
+   const minimum=args.careWeeks||1,selected=new Set();
+   openEditor(t('Выбрать одобрения','Select approvals'),`<div class="admin-care">
+    <strong>${E(job.name)}</strong>
+    <p>${t('Отметьте адреса для повторной проверки. Лимит выбора','Select addresses to recheck. Selection limit')} · ${minimum}–128</p>
+    <label>${t('Поиск по адресу','Find an address')}<input id="care-route-filter" type="search" dir="ltr"></label>
+    <div id="care-route-options" class="care-routes"></div>
+    <div class="actions">${actionButton('care-route-prev',t('Назад','Back'))}${actionButton('care-route-next',t('Далее','Next'))}
+    <span role="status" id="care-route-count"></span></div>
+    <div class="actions">${actionButton('care-route-review',t('Перепроверить выбранные','Recheck selected'),'primary')}${actionButton('care-route-back',uiText('Отмена'))}</div></div>`);
+   const run=$('#care-route-review'),filter=$('#care-route-filter'),prev=$('#care-route-prev'),next=$('#care-route-next');
+   let offset=0;
+   const status=()=>{
+    run.disabled=selected.size<minimum||selected.size>128;
+    $('#care-route-count').textContent=t('Выбрано','Selected')+' · '+selected.size;
+    for(const input of $$('[data-care-address]',dialog))input.disabled=!input.checked&&selected.size>=128;
+   };
+   const show=()=>{
+    const rows=job.removed.filter(s=>s.includes(filter.value.trim().toLowerCase()));
+    const page=rows.slice(offset,offset+32);
+    $('#care-route-options').innerHTML=page.map((s,i)=>`<label class="check-row"><input type="checkbox" data-care-address="${i}" ${selected.has(s)?'checked':''}><bdi>${E(s)}</bdi></label>`).join('')||t('Нет адресов','No addresses');
+    for(const input of $$('[data-care-address]',dialog))input.onchange=()=>{
+     const route=page[+input.dataset.careAddress];
+     if(input.checked)selected.add(route);else selected.delete(route);
+     status();
+    };
+    prev.disabled=!offset;next.disabled=offset+32>=rows.length;status();
+   };
+   prev.onclick=()=>{offset-=32;show()};next.onclick=()=>{offset+=32;show()};
+   filter.oninput=()=>{offset=0;show()};show();
+   $('#care-route-back').onclick=()=>reviewCare(job,args);
+   run.onclick=()=>{
+    if(run.disabled)return;
+    const narrow={...args,careRoutes:[...selected]};
+    void careRequest('carePreview',narrow,result=>reviewCare(result,narrow));
+   };
+  }
   function reviewCare(job,args){
    const windowed=job.kind==='window';
    const direct=windowed&&args.pair,periodic=job.kind==='periodic';
    openEditor(t('Проверьте задание','Review task'),`<div class="admin-care">${careSummary(job)}
+    ${!windowed&&job.removed.length>1?actionButton('care-select',t('Выбрать часть адресов','Select specific addresses')):''}
     <p class="note warn">${windowed?(direct?t('Разрешение действует в одну сторону и только на указанный порт. После отзыва останется доступ по другим правилам. ','Access applies in one direction on the selected port only. Other rules remain in effect after revocation. '):t('Устройства первой группы получат доступ ко всем портам второй. ','The first group gains access to all ports in the second. '))+t('Закрытие выполняет этот роутер. Срок может сдвинуться из-за очереди заданий или задержки ответа сервера. Если роутер или сервер недоступен, изменились правила, адреса, пароль или токен, доступ может остаться открытым. Проверьте и закройте его вручную.','This router closes access. Queued tasks or server latency can delay revocation. Outages, policy, address, password or token changes can leave access open. Verify and revoke manually.'):
       periodic?t('Каждые 7 дней будет снята следующая партия одобрений. Новые адреса не добавятся. При изменении набора или политики следующие этапы отменятся. Для возврата потребуется повторное объявление адресов.','Every 7 days one batch of approvals will be removed. New addresses are excluded. A change to the set or policy stops later batches. Restoring requires re-advertisement.'):
       t('Через 7 дней панель автоматически снимет только перечисленные одобрения, если они всё ещё не используются. Для возврата понадобится повторное объявление адресов.','After 7 days the panel automatically removes only these approvals if still unused. To restore, the device must advertise these addresses again.')}</p>
     ${periodic?`<label class="check-row"><input type="checkbox" id="care-consent"><span>${t('Разрешаю каждую еженедельную партию из этого списка.','Authorize every weekly batch listed above.')}</span></label>`:''}
     <label class="check-row"><input type="checkbox" id="care-confirm"><span>${t('Разрешаю задание и хранение зашифрованного API-токена на этом роутере до завершения задания. Выход из браузера его не отменяет.','Allow this task and encrypted API token storage on this router until completion. Signing out will not cancel it.')}</span></label>
     <div class="dialog-actions">${actionButton('care-arm',t('Запланировать','Schedule'),'primary')}${actionButton('care-cancel',uiText('Отмена'))}</div></div>`);
+   if($('#care-select'))$('#care-select').onclick=()=>selectCareRoutes(job,args);
    const arm=$('#care-arm');arm.disabled=true;
    const authorized=()=>$('#care-confirm').checked&&(!periodic||$('#care-consent').checked);
    $('#care-confirm').onchange=()=>arm.disabled=!authorized();
@@ -2382,11 +2533,89 @@ const networkAdmin=(()=>{
     bind,selected:()=>toggles.filter(row=>row.active).flatMap(row=>row.items)
    };
   }
-  function startAction(action,node){
+  const moveTitle=t('Перенести устройство','Move device');
+  function moveDevice(){
+   if(!connected()||flight||stale||owner.role!=='owner'||login.provider!=='headscale')return;
+   const targets=profiles().filter(v=>v.provider==='headscale'&&v.control===activeControl()&&v.server!==login.server);
+   if(!targets.length){
+    openEditor(moveTitle,`<p>${t('Сначала войдите на второй сервер Headscale в этой панели и сохраните его токен. Затем вернитесь к исходному серверу и откройте мастер.','First connect to a second Headscale server in this panel and save its token. Return to the source server and open the wizard.')}</p>`);
+    return;
+   }
+   openEditor(moveTitle,`<form id="admin-move-form" autocomplete="off">
+    <p>${t('Текущий сервер','Current server')} · <bdi>${E(login.server)}</bdi></p>
+    <label>${t('Устройство','Device')}<select id="admin-move-node" required><option value="">${t('Выберите устройство','Select device')}</option>
+     ${state.devices.map((d,i)=>`<option value="${i}">${E(deviceName(d))} · ${E(d.ips[0]||d.id)}</option>`).join('')}</select></label>
+    <label>${t('Новый сервер Headscale','New Headscale server')}<select id="admin-move-target" required><option value="">${t('Выберите сервер','Select server')}</option>
+     ${targets.map((v,i)=>`<option value="${i}">${E(v.server)}</option>`).join('')}</select></label>
+    <p class="note warn">${t('Потребуется новый вход на самом устройстве. Сохраните независимый доступ к нему. Запись и права в прежней сети останутся без изменений. Теги, маршруты и разрешения не переносятся.','The device must sign in again. Keep an independent way to reach it. Its old registration and permissions remain intact. Tags, routes and permissions are not copied.')}</p>
+    <label class="check-row"><input id="admin-move-check" type="checkbox" required><span>${t('Я сверил адрес нового сервера','I verified the new server address')}</span></label>
+    <div class="dialog-actions"><button type="submit" class="primary">${t('Проверить сервер','Check server')}</button>${actionButton('admin-cancel',uiText('Отмена'))}</div></form>`);
+   const form=$('#admin-move-form'),curr=dialog;
+   for(const select of $$('select',form))select.onchange=()=>{$('#admin-move-check').checked=false};
+   $('#admin-cancel').onclick=()=>curr.close();
+   form.onsubmit=async e=>{
+    e.preventDefault();
+    if(flight||!connected()||stale||!form.checkValidity())return;
+    const node=state.devices[Number($('#admin-move-node').value)],target=targets[Number($('#admin-move-target').value)];
+    if(!node||!target)return;
+    lockEditor();
+    try{
+     const result=await send('list',{},target);
+     if(!connected()||dialog!==curr||!curr.open)return;
+     if(!Array.isArray(result?.users)||!result.users.length||!Array.isArray(result.devices))throw Error(t('Проверьте список пользователей и устройств на новом сервере. Сначала нужен владелец устройства.','Check users and devices on the new server. Create a user there first.'));
+     const move={node,target,users:result.users,before:new Set(result.devices.map(d=>d.id))};
+     startAction('register',null,move);
+    }catch(error){
+     if(!connected()||dialog!==curr)return;
+     moveDevice();$('#admin-editor-error').textContent=error.message;
+    }
+   };
+  }
+  function moveSummary(move){
+   return pairs([[t('Устройство','Device'),E(deviceName(move.node))+' · '+E(move.node.ips[0]||move.node.id)],
+    [t('Текущая сеть','Current network'),E(login.server)],[t('Новая сеть','New network'),E(move.target.server)]]);
+  }
+  async function checkMove(move,accepted){
+   if(!connected()||flight||owner.role!=='owner')return;
+   const curr=dialog;
+   const result=text=>{
+    openEditor(moveTitle,moveSummary(move)+`<p>${accepted?t('Новый сервер принял регистрацию.','The new server accepted registration.'):t('Ответ о регистрации не получен. Проверьте список до повторной попытки.','Registration was not confirmed. Check the list before trying again.')}</p>
+     <div id="admin-move-result" role="status">${text}</div>
+     <div class="dialog-actions">${actionButton('admin-move-recheck',t('Проверить ещё раз','Check again'),'primary')}${actionButton('admin-cancel',uiText('Закрыть'))}</div>`);
+    $('#admin-move-recheck').onclick=()=>checkMove(move,accepted);
+    $('#admin-cancel').onclick=()=>curr.close();
+   };
+   lockEditor();
+   try{
+    const next=await send('list',{},move.target);
+    if(!connected()||dialog!==curr||!curr.open)return;
+    if(!Array.isArray(next?.devices))throw Error();
+    // Registration returns no node ID. Do not equate the selected source
+    // with an existing namesake, an unrelated join or a repeated owner ID.
+    const host=d=>(d.hostname||d.name||'').trim().toLowerCase();
+    const candidates=next.devices.filter(d=>d.id&&!move.before.has(d.id)&&d.userId===move.userId&&host(d)&&host(d)===host(move.node));
+    if(candidates.length!==1){
+     result(`<p class="note warn">${t('Не удалось однозначно определить новую запись по имени хоста и владельцу. Вернитесь в клиент, затем сверьте устройство и адрес на новом сервере.','A unique new record could not be matched by hostname and owner. Return to the client and compare its device and address on the new server.')}</p>`);
+     return;
+    }
+    const node=candidates[0],addresses=Array.isArray(node.ips)?node.ips:[];
+    const allowed=node.authorized===true&&!node.expired&&!(Date.parse(node.expiry)>0&&Date.parse(node.expiry)<=Date.now());
+    const present=allowed&&node.online===true&&addresses.length>0;
+    result(pairs([[t('Новая запись','New record'),E(deviceName(node))+' · '+E(node.id)],
+     [t('Адрес в новой сети','New address'),addresses.map(E).join('<br>')||'—'],
+     [t('Владелец','Owner'),E(node.user||move.userId)],
+     [t('Допуск к сети','Network admission'),allowed?t('Разрешено','Allowed'):t('Не подтверждён','Unconfirmed')],
+     [t('Подключение','Connection'),node.online?t('В сети','Online'):t('Не в сети','Offline')]])+
+     `<p class="${present?'':'note warn'}">${present?t('Сверьте новый IP на устройстве и откройте нужный ресурс. Доступ к отдельным сервисам зависит от правил новой сети.','Compare the new IP on the device and open the intended resource. Individual services depend on the new network policy.'):t('Вернитесь в клиент. Проверьте подключение, допуск и срок ключа на новом сервере.','Return to the client. Check its connection, admission and key expiry on the new server.')}</p>`);
+   }catch{
+    if(connected()&&dialog===curr&&curr.open)result(`<p class="note warn">${t('Не удалось проверить новый сервер. Сверьте сохранённый профиль и повторите проверку.','Unable to check the destination. Review the saved profile and check again.')}</p>`);
+   }
+  }
+  function startAction(action,node,move=null){
    if(!connected()||flight||stale)return;
    const hs=login.provider==='headscale',user=action==='createUser';
    const request=node?{id:node.id,revision:node.revision,previousName:node.name}:{};
-   const description=node?`<p><strong>${E(deviceName(node))}</strong> · ${E(node.ips[0]||node.id)}</p>`:'';
+   const description=move?moveSummary(move):node?`<p><strong>${E(deviceName(node))}</strong> · ${E(node.ips[0]||node.id)}</p>`:'';
    const caution=t('Проверьте, что у вас останется другой способ доступа к роутеру.','Make sure you have another way to reach the router.');
    if(action==='expire'){
     review(action,request,t('Завершить сеанс устройства?','Expire this device key?'),description+
@@ -2414,9 +2643,10 @@ const networkAdmin=(()=>{
    if(routes){
     heading=routesLabel;body=routes.html;
    }else if(action==='register'){
-    heading=t('Зарегистрировать устройство','Register device');
-    body=`<p>${t('Введите код hskey-authreq-… со страницы регистрации и выберите владельца.','Enter the hskey-authreq-… code from the registration screen, then select the owner.')}</p>
-     <label>${t('Владелец','Owner')}<select id="admin-owner" required><option value="">${t('Выберите пользователя','Select a user')}</option>${state.users.map(u=>`<option value="${E(u.id)}">${E(userName(u))} · ${E(u.id)}</option>`).join('')}</select></label>
+    heading=move?moveTitle:t('Зарегистрировать устройство','Register device');
+    body=`${move?`<p>${t('На выбранном устройстве добавьте новый профиль или выберите другой сервер входа. Укажите адрес новой сети, начните вход и проверьте домен страницы регистрации. Используйте только свежий код с этого устройства.','On the selected device, add a profile or choose another login server. Enter the new network address, start sign-in and verify the registration page domain. Use only a fresh code from this device.')}</p>`:''}
+     <p>${t('Введите код hskey-authreq-… со страницы регистрации и выберите владельца.','Enter the hskey-authreq-… code from the registration screen, then select the owner.')}</p>
+     <label>${t('Владелец','Owner')}<select id="admin-owner" required><option value="">${t('Выберите пользователя','Select a user')}</option>${(move?move.users:state.users).map(u=>`<option value="${E(u.id)}">${E(userName(u))} · ${E(u.id)}</option>`).join('')}</select></label>
      ${password('auth-id',t('Код регистрации','Registration ID'))}`;
    }else{
     heading=user?t('Добавить пользователя','Add user'):t('Переименовать устройство','Rename device');
@@ -2456,12 +2686,13 @@ const networkAdmin=(()=>{
      }
      body+=pairs([[user?t('Имя пользователя','Username'):t('Новое имя','New name'),E(request.name)]]);
     }
-    review(action,request,heading,body);
+    if(move)move.userId=request.userId;
+    review(action,request,heading,body,false,move);
    };
   }
-  function review(action,request,heading,body,danger=false){
+  function review(action,request,heading,body,danger=false,move=null){
    const submitLabel=danger?t('Подтвердить','Confirm'):uiText('Применить');
-   openEditor(heading,`<p class="muted">${E(login.server)}</p>${body}
+   openEditor(heading,`<p class="muted">${E(move?move.target.server:login.server)}</p>${body}
     <div class="dialog-actions">${actionButton('admin-apply',submitLabel,danger?'danger':'primary')}${actionButton('admin-cancel',uiText('Отмена'))}</div>`);
    $('#admin-cancel').onclick=()=>dialog.close();
    $('#admin-cancel').focus();
@@ -2470,8 +2701,9 @@ const networkAdmin=(()=>{
     const curr=dialog;
     lockEditor();
     try{
-     const result=await send(action,request);
+     const result=await send(action,request,move?.target);
      if(!connected()||dialog!==curr)return;
+     if(move){request.authId='';await checkMove(move,result?.ok===true);return}
      if(result?.ok!==true)throw Error(t('Результат операции неизвестен. Обновите список.','Operation result unknown. Refresh the list.'));
      curr.close();
      section=['createUser','updateUser','deleteUser'].includes(action)?'users':'devices';query='';
@@ -2479,6 +2711,7 @@ const networkAdmin=(()=>{
     }catch(error){
      if(!connected()||dialog!==curr)return;
      // A network failure can occur after a mutation succeeds. No automatic replay.
+     if(move){request.authId='';await checkMove(move,false);return}
      stale=true;
      curr.close();dashboard();
      status(error.message+' '+t('Перед повтором обновите список.','Refresh the list before trying again.'),true);
@@ -2492,8 +2725,7 @@ const networkAdmin=(()=>{
  return {view,bind,reset,accessNotice,watchNotice,policyTree,knownServer:host=>profiles().some(p=>new URL(p.server).hostname===host)||activeControl()==='https://'+host};
 })();
 
-// Local export only. Inputs are never posted, persisted or interpolated as
-// shell fragments. Images are pinned to multi-platform Docker Hub manifests.
+// Export remains local. The optional deployment endpoint accepts a typed plan only.
 const deploymentPanel=(()=>{
  const t=(ru,en)=>panelLanguage==='en'?en:ru;
  const hsImage='docker.io/headscale/headscale:0.29.9@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8';
@@ -2505,7 +2737,7 @@ const deploymentPanel=(()=>{
   if(!authorized())return '';
   return `<details id="deployment-panel">
    <summary>${t('Подготовка сервера Headscale и записи SSH','Prepare a Headscale server or SSH recorder')}</summary>
-   <p class="muted">${t('Мастер формирует файлы в браузере. Настройки роутера, сервера и правила доступа останутся прежними.','The wizard generates local files in your browser. Router settings, servers and access policies stay unchanged.')}</p>
+   <p class="muted">${t('Мастер формирует файлы в браузере. Для запуска Headscale на VPS требуется отдельное подтверждение.','The wizard generates files locally. Starting Headscale on a VPS requires a separate confirmation.')}</p>
    <form id="deploy-form" autocomplete="off">
     <div class="deploy-fields"><label>${t('Сценарий','Deployment')}<select id="deploy-kind"><option value="headscale">${t('Отдельная сеть Headscale','Independent Headscale network')}</option><option value="ssh">Tailscale SSH · tsrecorder</option></select></label>
     <label>${t('Имя проекта','Project name')}<input id="deploy-name" placeholder="office" maxlength="24" required autocapitalize="off" spellcheck="false"></label></div>
@@ -2545,6 +2777,51 @@ const deploymentPanel=(()=>{
   const slot=Number($('#deploy-slot').value);
   if(!Number.isInteger(slot)||slot<1||slot>8191)return null;
   return {slot,v4:`100.${64+Math.floor(slot/256)}.${slot%256}.0/24`,v6:`fd7a:115c:a1e0:${slot.toString(16)}::/64`};
+ }
+ function deployOnVPS(out,plan,save){
+  const block=document.createElement('details');
+  block.innerHTML=`<summary>${t('Запуск на VPS','Start on VPS')}</summary>
+   <p>${t('На VPS нужна служба tsk-deployer и разрешение именно для этого проекта. Добавьте запись в plans.json на сервере. Используйте отдельный пароль службы.','Install tsk-deployer on your VPS and allow this exact project in plans.json. Use the separate service password.')}</p>
+   <div class="actions"><button type="button" id="deploy-plan">${t('Скачать запись для plans.json','Download plans.json entry')}</button></div>
+   <form autocomplete="off">
+    <div class="deploy-fields"><label>${t('Адрес службы HTTPS','Service HTTPS origin')}<input type="url" required name="base" maxlength="280" placeholder="https://deploy.example.org"></label>
+    <label>${t('Пароль tsk-deployer','tsk-deployer password')}<input type="password" required name="secret" minlength="32" maxlength="128" autocomplete="new-password"></label></div>
+    <p class="note warn">${t('Запуск создаст новый контейнер и том. Домен, HTTPS и права настраиваются отдельно.','Starting creates a new container and volume. Configure DNS, HTTPS and permissions separately.')}</p>
+    <div class="actions"><button type="submit" id="deploy-check">${t('Проверить VPS','Check VPS')}</button>
+    <button class="primary" type="button" id="deploy-launch" disabled>${t('Запустить сеть','Start network')}</button></div>
+    <p role="status"></p>
+   </form>`;
+  out.prepend(block);
+  const form=$('form',block),start=$('#deploy-launch',block),check=$('#deploy-check',block),status=$('[role=status]',block);
+  let digest='',busy=false;
+  const invalidate=()=>{digest='';start.disabled=true;status.textContent=''};
+  form.oninput=invalidate;
+  $('#deploy-plan',block).onclick=()=>save(JSON.stringify([plan.spec],null,2)+'\n',plan.filename.replace('.yaml','.json'),'application/json');
+  async function send(launch){
+   if(busy||!authorized()||!block.isConnected||!form.reportValidity())return;
+   const base=form.elements.base.value.trim(),password=form.elements.secret.value;
+   if(!/^https:\/\/[^/?#@\s]+\/?$/.test(base)){status.textContent=t('Укажите HTTPS-адрес службы без пути.','Enter an HTTPS origin without a path.');return}
+   if(launch&&(!digest||!window.confirm(t('Создать отдельную сеть на VPS?','Create a separate network on this VPS?')+'\n'+base+'\n'+plan.summary)))return;
+   const q={base,password,plan:plan.spec,action:launch?'launch':'check',...(launch?{digest,confirm:true}:{})};
+   invalidate();busy=true;check.disabled=true;form.inert=true;
+   status.textContent=launch?t('Идёт запуск. Дождитесь проверки контейнера.','Starting and checking container health…'):t('Проверка…','Checking…');
+   if(launch)form.elements.secret.value='';
+   try{
+    const reply=await api('/api/headscale-deploy',q,AbortSignal.timeout(310000));
+    if(!authorized()||!block.isConnected)return;
+    if(!launch&&reply.state==='ready'&&/^[a-f0-9]{64}$/.test(reply.digest)&&form.elements.base.value.trim()===base){
+     digest=reply.digest;start.disabled=false;
+     status.textContent=t('Проект разрешён. Имя и порт свободны.','Project approved. Name and port are available.');
+    }else if(launch&&reply.state==='healthy'){
+     status.textContent=t('Контейнер запущен. Подключите HTTPS и настройте права до регистрации устройств.','Container healthy. Set up HTTPS and permissions before enrolling devices.');
+    }else{
+     status.textContent=reply.state==='occupied'?t('Проект, порт или том уже занят. Проверьте VPS.','Project, port or volume already in use. Inspect the VPS.'):t('Запуск не подтверждён. Проверьте Docker и каталог проекта на VPS.','Start was not confirmed. Inspect Docker and the project directory on the VPS.');
+    }
+   }catch{status.textContent=t('Проверьте службу, разрешение проекта и пароль. После обрыва проверьте состояние на VPS.','Check the service, approved plan and password. After interruption verify VPS state.')}
+   finally{q.password='';busy=false;check.disabled=false;form.inert=false;if(!digest)form.elements.secret.value=''}
+  }
+  form.onsubmit=e=>{e.preventDefault();send(false)};
+  start.onclick=()=>send(true);
  }
  function headscale(name){
   const host=$('#deploy-domain').value.trim().toLowerCase(),port=Number($('#deploy-port').value),subnet=ranges();
@@ -2611,7 +2888,7 @@ configs:
         enabled: false
 `;
   const filename=project+'.yaml',cmd='docker compose -f '+filename;
-  return {filename,yaml,summary:`Headscale ${version} · https://${host} → http://127.0.0.1:${port} · ${subnet.v4} · ${subnet.v6}`,
+  return {filename,yaml,spec:{name,domain:host,slot:subnet.slot,port,version:beta?'beta':'stable'},summary:`Headscale ${version} · https://${host} → http://127.0.0.1:${port} · ${subnet.v4} · ${subnet.v6}`,
    steps:[
     t('Проверьте проект, том, порт и пересечения сетей на хосте. Каждый проект использует свою базу SQLite и ключи. Команды рассчитаны на Docker Compose 2.23.1 или новее.','Check project, volume, port and network conflicts on the host. Each project uses a separate SQLite database and keys. These commands require Docker Compose 2.23.1 or later.'),
     cmd+' config --quiet',cmd+' run --rm --no-deps headscale '+(beta?'check config':'configtest'),
@@ -2735,6 +3012,7 @@ volumes:
      link.href=URL.createObjectURL(new Blob([content],{type}));link.download=file;link.click();
      setTimeout(()=>URL.revokeObjectURL(link.href),2000);
     };
+    if(plan.spec)deployOnVPS(out,plan,save);
     $('#deploy-download').onclick=()=>save(plan.yaml,plan.filename,'application/yaml');
     if(plan.patch)$('#deploy-download-patch').onclick=()=>save(plan.patch,plan.filename.replace('.yaml','.patch.json'),'application/json-patch+json');
    }catch(error){$('#deploy-error').textContent=error.message}

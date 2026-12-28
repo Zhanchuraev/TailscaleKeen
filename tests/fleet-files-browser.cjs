@@ -229,7 +229,7 @@ test('Remote replica submits once and returns a one-time result after polling',a
  assert.deepEqual(await p.evaluate(()=>ff.log.filter(x=>x.kind==='replicas').map(x=>x.action)),['create','status']);
 });
 
-async function fleetFileCenter(t,owner=false){
+async function fleetFileCenter(t,owner=false,usbTest=false){
  const {page}=await fixture(t,owner?'ru':'en');
  page.setDefaultTimeout(7500);
  await page.waitForSelector('[data-serve=new]');
@@ -255,7 +255,15 @@ async function fleetFileCenter(t,owner=false){
   const link={id:'docid',name:'doc.pdf',active:true,protected:true,available:true,domain:'files.example.test'};
   const inbound={...link,id:'upload-id',name:'Incoming',uploadMiB:65536,uploadBatch:true};
   switch(p.action){
-  case 'list':return send({volumes:[volume],entries:[item,{name:'Photos',dir:true,stamp:'folderstamp'}],path:p.path});
+  case 'list':{
+   const entries=[item,{name:'Photos',dir:true,stamp:'folderstamp'}];
+   if(usbTest&&q.source==='self1')entries.push({name:'movie.bin',size:4*1024**3,dir:false,stamp:'movieStamp'});
+   if(usbTest&&q.source==='peer1')entries.splice(0,entries.length,...(p.path?[]:[{name:'Backup',dir:true,stamp:'backupStamp'}]));
+   return send({volumes:[volume],entries,path:p.path,directory_stamp:'dir-'+p.path});
+  }
+  case 'usb-copy':return send({id:'job-usb',status:'copying',received:0,total:p.item.size});
+  case 'usb-copy-status':return send({id:'job-usb',status:'copied'});
+  case 'usb-copy-stop':return send({id:'job-usb',status:'stopped'});
   case 'targets':return send({targets:[{...office},{...locked}],revision:'rev'});
   case 'send':return send({id:'job',status:'sending'});
   case 'status':return send({id:'job',status:'sent'});
@@ -277,7 +285,7 @@ test('Fleet files workspace copies only after a confirmed drop to an authorized 
  const {page,calls}=await fleetFileCenter(t);
  assert.equal(await page.locator('.ff-router').count(),4);
  assert.equal(await page.locator('.ff-router:disabled').count(),2);
- assert.equal(await page.locator('[data-ff-row][draggable=true]').count(),1);
+ assert.equal(await page.locator('[data-ff-row][draggable=true]').count(),2);
  const drop=()=>page.locator('[data-ff-row="0"] .fm-item').dragTo(page.locator('[data-ff-router="1"]'));
  await drop();
  await page.locator('#usb-manager dialog').getByText(/Office/).first().waitFor();
@@ -293,6 +301,53 @@ test('Fleet files workspace copies only after a confirmed drop to an authorized 
  await page.waitForSelector('.ff-all [data-ff=send]');
  assert.equal(calls.at(-1).source,'peer1');
  assert.equal(await page.locator('[data-ff=create]').count(),0);
+});
+
+test('USB folder drag pins a reviewed remote folder and leaves Taildrop untouched',async t=>{
+ const {page,calls}=await fleetFileCenter(t,false,true);
+ const drag=()=>page.locator('[data-ff-row="1"] .fm-item').dragTo(page.locator('[data-ff-router="1"]'));
+ await drag();
+ await page.locator('dialog [data-ff=dir0]').waitFor();
+ await page.click('dialog [data-ff=cancel]');
+ assert.equal(calls.some(q=>q.params.confirm),false);
+ await drag();
+ await page.click('dialog [data-ff=dir0]');
+ await page.locator('dialog [data-ff=copy-summary]').getByText('/Backup/Photos').waitFor();
+ assert.equal(calls.some(q=>q.params.confirm),false);
+ await page.click('dialog [data-ff=confirm-copy]');
+ await page.waitForSelector('[data-ff=show-copy]');
+ assert.deepEqual(calls.filter(q=>q.params.confirm),[{
+  source:'peer1',realm:'scope1',kind:'files',params:{action:'usb-copy',source:'self1',
+   item:{volume:'drive1',path:'Photos',stamp:'folderstamp',directory:true,size:0},
+   volume:'drive1',path:'Backup',stamp:'dir-Backup',confirm:true}
+ }]);
+ assert.equal(calls.some(q=>q.params.action==='targets'),false);
+ await page.click('[data-ff=show-copy]');
+ await page.waitForSelector('[data-ff-router="1"][aria-pressed=true]');
+ assert.equal(calls.at(-1).params.path,'Backup');
+});
+
+test('USB large file drag and mobile button exclude inaccessible nodes and only submit after review',async t=>{
+ const {page,calls}=await fleetFileCenter(t,true,true);
+ const row=page.locator('[data-ff-row="2"]');
+ assert.equal(await row.locator('[data-ff=send]').count(),0);
+ await row.locator('.fm-item').dragTo(page.locator('[data-ff-router="1"]'));
+ await page.waitForSelector('dialog [data-ff=confirm-copy]:enabled');
+ await page.click('dialog [data-ff=cancel]');
+ await page.setViewportSize({width:320,height:780});
+ await row.locator('[data-ff=copy-usb]').click();
+ assert.equal(await page.locator('dialog [data-ff=receiver] option').count(),2);
+ assert.ok(await page.isDisabled('dialog [data-ff=confirm-copy]'));
+ await page.selectOption('dialog [data-ff=receiver]','0',{force:true});
+ await page.waitForSelector('dialog [data-ff=confirm-copy]:enabled');
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ assert.equal(calls.some(q=>q.params.confirm),false);
+ await page.click('dialog [data-ff=confirm-copy]');
+ await page.click('[data-ff=stop-copy]');
+ await page.getByText('Копирование остановлено.').waitFor();
+ const changes=calls.filter(q=>q.params.confirm);
+ assert.equal(changes[0].params.item.size,4*1024**3);
+ assert.deepEqual(changes[1].params,{action:'usb-copy-stop',id:'job-usb',confirm:true});
 });
 
 test('Fleet files workspace sums readable disks and finds files across granted sources',async t=>{

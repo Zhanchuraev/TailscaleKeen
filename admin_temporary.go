@@ -200,6 +200,7 @@ func (a *adminAPI) advanceWindow(ctx adminPolicyContext, b adminPolicyStore, c a
 // task contents or credentials. A due operation always rereads its sealed
 // record under the operation lock before touching the controller.
 type adminCareSignal struct {
+	keyWarning    bool
 	file          os.FileInfo
 	next, warning time.Time
 	order         int
@@ -238,6 +239,9 @@ func (s *adminCareAlert) signals(state string, now time.Time, force bool) [admin
 			continue
 		}
 		sig := adminCareSignal{file: st, order: careOrder(c)}
+		if c.Kind == "key-audit" && c.Audit != nil {
+			sig.keyWarning = c.Phase == "review" || c.Phase == "waiting" && (c.Audit.Soon > 0 || c.Audit.Expired > 0)
+		}
 		if c.Kind == "window" {
 			switch c.Phase {
 			case "open":
@@ -256,6 +260,10 @@ func (s *adminCareAlert) signals(state string, now time.Time, force bool) [admin
 					sig.next = c.End
 				default:
 					sig.next = now
+				}
+			case "key-audit":
+				if c.Phase == "waiting" && c.Audit != nil {
+					sig.next = c.keyAuditDue()
 				}
 			case "cleanup", "periodic":
 				sig.next = c.Last.Add(time.Hour)

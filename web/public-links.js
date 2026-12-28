@@ -616,11 +616,12 @@ const publicLinks=(()=>{
   const root=$('#public-links',parent);
   if(!root)return;
   const reload=()=>{parent.innerHTML=render();void bind(parent)};
+  const replicaManager=()=>session.role==='owner'?`<button type="button" data-replica-manager>${t('Копии на VPS','VPS copies')}</button>`:'';
   let s,working=false;
   function list(){
    reset();
    root.innerHTML=`<div class="section-heading"><h2 id="public-title">${t('Публичные ссылки','Public links')} <span class="pill">${s.links.length}</span></h2>
-    <div class="actions">${button('new',t('Создать ссылку','Create link'),'primary')}${button('request',t('Запросить файл','Request file'))}${button('reload',t('Обновить','Refresh'))}</div></div>
+    <div class="actions">${button('new',t('Создать ссылку','Create link'),'primary')}${button('request',t('Запросить файл','Request file'))}${replicaManager()}${button('reload',t('Обновить','Refresh'))}</div></div>
     <p>${t('Поделитесь файлом или папкой с USB либо запросите до 16 файлов. Нужен HTTPS на роутере или VPS.','Share a USB file or folder, or request up to 16 files. HTTPS is required on the router or VPS.')}</p>
     ${s.externalCheck===true?`<p class="muted small">${t('Для проверки из интернета роутер отправляет на VPS только домен и одноразовый код. Ссылка, пароль и содержимое файла не передаются.','For an internet check, the router sends only the domain and a one-time code to the VPS. The link, password and file contents stay private.')}</p>`:''}
     ${dnsHint(s)}${help(s)}<p class="note warn" role="alert" hidden data-pl="error"></p>
@@ -716,7 +717,7 @@ const publicLinks=(()=>{
    if(root.isConnected)list();
   }catch(e){
    if(!root.isConnected)return;
-   root.innerHTML=`<h2 id="public-title">${t('Публичные ссылки','Public links')}</h2><p class="note warn" role="alert">${E(message(e))}</p>${button('reload',t('Повторить','Try again'))}`;
+   root.innerHTML=`<h2 id="public-title">${t('Публичные ссылки','Public links')}</h2><p class="note warn" role="alert">${E(message(e))}</p><div class="actions">${button('reload',t('Повторить','Try again'))}${replicaManager()}</div>`;
    control(root,'reload').onclick=reload;
   }
  }

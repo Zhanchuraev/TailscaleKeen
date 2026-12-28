@@ -16,6 +16,11 @@ import (
 const usbPeerEndpoint = "/api/usb-peer"
 const usbPeerType = "application/octet-stream"
 
+// Only authenticated peer-to-peer pulls have a larger budget. Taildrop,
+// browser uploads, URL downloads and local ZIP processing retain their caps.
+const usbPeerMax = int64(64 << 30)
+const usbPeerTimeout = 12 * time.Hour
+
 func usbPeerRequest(r *http.Request) (fleetRequest, bool) {
 	var q fleetRequest
 	if r.Method != "POST" || r.ContentLength <= 0 || r.ContentLength > 16<<10 || r.URL.RawQuery != "" || r.URL.RawPath != "" || r.URL.IsAbs() ||
@@ -34,7 +39,7 @@ func usbPeerRequest(r *http.Request) (fleetRequest, bool) {
 	if gs(p, "action") == "exchange" {
 		return q, len(p) == 2 && usbIdentity.MatchString(gs(p, "pair"))
 	}
-	size, ok := nativeInteger(p["size"], 0, int(dropMax))
+	size, ok := nativeInteger(p["size"], 0, int(usbPeerMax))
 	offset, valid := nativeInteger(p["offset"], 0, size)
 	return q, len(p) == 6 && ok && valid && (size == 0 || offset < size) && gs(p, "action") == "pull" && usbIdentity.MatchString(gs(p, "volume")) &&
 		usbPathOK(gs(p, "path")) && usbIdentity.MatchString(gs(p, "stamp"))
@@ -80,7 +85,11 @@ func (a *App) serveUSBPeer(w http.ResponseWriter, r *http.Request) {
 		deny()
 		return
 	}
-	ctx, cancel, e := s.usbSubscribe(r.Context())
+	timeout := dropTimeout
+	if gs(q.Extra.Params, "action") == "pull" {
+		timeout = usbPeerTimeout
+	}
+	ctx, cancel, e := s.usbSubscribeFor(r.Context(), timeout)
 	if e != nil {
 		deny()
 		return
@@ -144,7 +153,7 @@ func (a *App) serveUSBPeer(w http.ResponseWriter, r *http.Request) {
 
 func usbPeerSend(ctx context.Context, w http.ResponseWriter, v usbVolume, q fleetRequest, allowed func() bool) {
 	p := q.Extra.Params
-	size, _ := nativeInteger(p["size"], 0, int(dropMax))
+	size, _ := nativeInteger(p["size"], 0, int(usbPeerMax))
 	offset, _ := nativeInteger(p["offset"], 0, size)
 	src, stamp := gs(p, "path"), gs(p, "stamp")
 	f, info, e := v.managerOpen(src, stamp)
@@ -212,7 +221,7 @@ func usbPeerReply(resp *http.Response, q fleetRequest, stamp string, size int64)
 }
 
 func (s *Service) usbPeerFetch(p M) usbFetchOpen {
-	size, ok := nativeInteger(p["size"], 0, int(dropMax))
+	size, ok := nativeInteger(p["size"], 0, int(usbPeerMax))
 	source, realm, volume, file, stamp := gs(p, "source"), gs(p, "realm"), gs(p, "volume"), gs(p, "path"), gs(p, "stamp")
 	if len(p) != 6 || !ok || !usbIdentity.MatchString(volume) || !usbPathOK(file) || !usbIdentity.MatchString(stamp) ||
 		!serviceScopeRE.MatchString(realm) || !lanPeerID.MatchString(source) {

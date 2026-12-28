@@ -28,6 +28,10 @@ async function fixture(t,width,lang){
    case '/api/dashboard':return send({panel_version:'1.55.0',config:{port:8092,tun:'opkgtun0'},system:{},devices:{p0:{revision:"test"}},jobs:[],
     tailscale:{monitor_epoch:state.epoch,online:true,backend_state:'Running',prefs:{},self:{ID:'self',HostName:'Test',TailscaleIPs:['100.64.1.6']},peers}});
    case '/api/update-notices':return send({client:{status:'ok'},panel:{status:'ok'}});
+   case '/api/monitor/history':{
+    assert.equal(url.searchParams.get('period'),'paths');
+    return send({epoch:'one',from:'self',at:1700000000,partial:true,rows:state.localHistory||[]});
+   }
    case '/api/fleet':{
     state.remote.push('find');
     const row={online:true,status:'ready',role:'admin',extras:{topology:true,activePath:true}};
@@ -38,6 +42,7 @@ async function fixture(t,width,lang){
     state.remote.push(q.postDataJSON());
     if(state.denied)return send({error:'denied'},403);
     const {source,params}=q.postDataJSON();
+    if(params.action==='history')return send({epoch:state.historyEpoch||'one',from:source,at:1700000000,rows:state.remoteHistory||[]});
     if(params.action==='ping')return send({epoch:'one',from:source,to:params.target,at:1700000000,ping:{state:'ok',ms:8.5,path:'derp'}});
     const rows=[{id:'p1',state:'direct'},{id:'p2',state:'idle'},{id:'secret',state:'direct'},{id:'p6',state:'bad'}];
     for(let i=7;i<=17;i++)rows.push({id:'p'+i,state:'derp'});
@@ -63,6 +68,32 @@ async function fixture(t,width,lang){
  await p.waitForSelector('[data-topo-id]');
  return {p,state};
 }
+test('Topology history groups duplicate losses, compares routers and signs out stale observers',async t=>{
+ const {p,state}=await fixture(t,320,'en');
+ const loss=(id,at)=>({id,at,before:'online',after:'offline'});
+ state.localHistory=[loss('p1',1699999750),loss('self',1699999500),
+  {id:'p2',at:1699999650,before:'direct',after:'derp'},{id:'p2',at:1699999710,before:'derp',after:'relay'},
+  {id:'p2',at:1699999770,before:'relay',after:'direct'}];
+ state.remoteHistory=[loss('p0',1699999560),loss('p1',1699999810),loss('secret',1699999900)];
+ assert.deepEqual(state.remote,[]);
+ await p.click('#topo-history');
+ await p.waitForSelector('.topo-match');
+ assert.deepEqual(state.remote,['find',{source:'p0',kind:'topology',params:{action:'history'},realm:'network'}]);
+ assert.match(await p.innerText('#topo-history-status'),/Reports · 2.*Incomplete/);
+ assert.match(await p.innerText('#topo-history-body'),/Seen by multiple routers/);
+ assert.match(await p.innerText('#topo-history-body'),/Another router disconnected/);
+ assert.match(await p.innerText('#topo-history-body'),/Peer Relay → Direct/);
+ assert.equal(await p.locator('.topo-event').count(),7);
+ assert.equal(await p.locator('.topo-flags>div').count(),1);
+ assert.match(await p.innerText('.topo-flags'),/Device <img> 2.*Path changes · 3/);
+ assert.equal(await p.locator('#topo-history-body img').count(),0);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ state.historyEpoch='other';
+ await p.click('#topo-history');
+ await p.getByText(/Reports · 1/).waitFor();
+ assert.equal(await p.locator('.topo-match').count(),0);
+ assert.match(await p.innerText('#topo-history-status'),/Some panels unavailable/);
+});
 for(const [width,lang] of [[320,'ru'],[390,'en']])test('Map only loads shared paths from an authorized observer '+lang,async t=>{
  const {p,state}=await fixture(t,width,lang);
  assert.deepEqual(state.remote,[]);

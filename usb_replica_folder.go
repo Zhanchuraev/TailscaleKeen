@@ -32,6 +32,8 @@ type folderCopy struct {
 	plan                   publicZipPlan
 	base, manifest, digest string
 	size                   int64
+	stamped                bool
+	refs                   map[string]bool
 }
 
 func (s *Service) folderPlan(ctx context.Context, l publicLink, disks []usbVolume) (*folderCopy, error) {
@@ -53,7 +55,7 @@ func (s *Service) folderPlan(ctx context.Context, l publicLink, disks []usbVolum
 	}
 	slices.SortFunc(out.plan.entries, func(a, b publicZipEntry) int { return strings.Compare(a.file, b.file) })
 	out.size = out.plan.zipSize(out.base)
-	if out.size <= 0 || out.size > 8<<30 {
+	if out.size <= 0 || out.size > replicaMax {
 		return nil, E("replica_restricted", 409)
 	}
 	out.manifest = out.plan.revision()
@@ -63,7 +65,15 @@ func (c *folderCopy) write(ctx context.Context, w io.Writer, volumes func() ([]u
 	z := zip.NewWriter(w)
 	buf := make([]byte, 64<<10)
 	for _, entry := range c.plan.entries {
-		if e := entry.appendTo(ctx, z, c.disk, c.link, c.base, buf); e != nil {
+		comment := ""
+		if c.stamped {
+			comment = entry.stamp
+			if !entry.dir && c.refs[entry.stamp] {
+				entry.size = 0
+				comment = "ref:" + entry.stamp
+			}
+		}
+		if e := entry.appendTo(ctx, z, c.disk, c.link, c.base, buf, comment); e != nil {
 			return e
 		}
 	}
@@ -103,6 +113,24 @@ func (c *folderCopy) send(parent context.Context, client *http.Client, rec *usbC
 	resp.Body.Close()
 	if resp.StatusCode != 204 || resp.Header.Get("X-Replica-Folder") != "1" {
 		return false
+	}
+	if resp.Header.Get("X-Replica-Protocol") != "2" {
+		if days == 0 || c.size > 8<<30 || match != "" && rec.Delta {
+			return false
+		}
+		rec.Delta = false
+	}
+	if rec.Delta {
+		if match != "" {
+			refs, ok := replicaManifest(ctx, client, *rec, secret, access, match)
+			if !ok {
+				return false
+			}
+			c.refs = refs
+		}
+		if !c.deltaSize() {
+			return false
+		}
 	}
 	rd, wr := io.Pipe()
 	done := make(chan struct{})
@@ -146,7 +174,7 @@ func (s *Service) syncOneFolder(parent context.Context, r *usbCopyReceipt) strin
 	if !replicaFolderAllowed(link) || folderBinding(link) != key.Revision {
 		return "stopped"
 	}
-	ctx, cancel, e := s.usbSubscribe(parent)
+	ctx, cancel, e := s.usbSubscribeFor(parent, replicaTimeout)
 	if e != nil {
 		return "retry"
 	}
@@ -166,7 +194,7 @@ func (s *Service) syncOneFolder(parent context.Context, r *usbCopyReceipt) strin
 	if e != nil {
 		return "retry"
 	}
-	client.Timeout = dropTimeout
+	replicaLongClient(client)
 	defer client.CloseIdleConnections()
 	if !copy.send(ctx, client, r, 30, key.Publisher, key.Access, key.Digest) {
 		return "retry"
@@ -183,7 +211,7 @@ func (s *Service) syncOneFolder(parent context.Context, r *usbCopyReceipt) strin
 func (s *Service) runFolderSync(ctx context.Context, file string, rows []usbCopyReceipt, now int64) error {
 	index := -1
 	for i, r := range rows {
-		if r.Folder && r.Verified && r.Next > 0 && r.Next <= now && r.Until > now &&
+		if !r.Pending && r.Folder && r.Verified && r.Next > 0 && r.Next <= now && (r.Until == 0 || r.Until > now) &&
 			(index < 0 || r.Next < rows[index].Next) {
 			index = i
 		}

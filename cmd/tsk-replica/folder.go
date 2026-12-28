@@ -34,6 +34,9 @@ type catalogFile struct {
 }
 
 func (f *catalogFile) ReadAt(p []byte, off int64) (int, error) {
+	if f.left < 0 {
+		return f.ReaderAt.ReadAt(p, off)
+	}
 	if f.left < len(p) {
 		return 0, io.ErrUnexpectedEOF
 	}
@@ -41,7 +44,7 @@ func (f *catalogFile) ReadAt(p []byte, off int64) (int, error) {
 	return f.ReaderAt.ReadAt(p, off)
 }
 func readSnapshot(f *os.File, n int64) *zip.Reader {
-	rd := &catalogFile{f, 2 << 20}
+	rd := &catalogFile{f, 12 << 20}
 	z, e := zip.NewReader(rd, n)
 	if e != nil || len(z.File) < 1 || len(z.File) > 4096 {
 		return nil
@@ -62,9 +65,11 @@ func readSnapshot(f *os.File, n int64) *zip.Reader {
 			return nil
 		}
 	}
+	// Data reads after validation must not count against the directory budget.
+	rd.left = -1
 	return z
 }
-func serveSnapshot(w http.ResponseWriter, r *http.Request, m record, f *os.File) {
+func serveSnapshot(w http.ResponseWriter, r *http.Request, m record, f *os.File, prefix string) {
 	q := r.URL.RawQuery
 	index := -1
 	if q != "browse=1" {
@@ -105,12 +110,16 @@ func serveSnapshot(w http.ResponseWriter, r *http.Request, m record, f *os.File)
 		return
 	}
 	root := z.File[0].Name
-	fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Общая папка</title><style>:root{color-scheme:light dark}body{font:16px/1.6 system-ui;max-width:48rem;margin:6vh auto;padding:0 1rem;overflow-wrap:anywhere}a{display:block;color:#076ea5;padding:.75rem 0;border-bottom:1px solid #879aaa55}a:first-of-type{background:#076ea5;color:white;border-radius:8px;padding:.65rem 1rem;text-align:center;text-decoration:none;margin-bottom:1rem}small{opacity:.8;margin-left:1em}@media(prefers-color-scheme:dark){a{color:#86caff}}</style><h1><bdi>%s</bdi></h1><a download href="%s">Скачать папку в ZIP</a>`, html.EscapeString(strings.TrimSuffix(root, "/")), html.EscapeString(r.URL.Path))
+	zipPath := r.URL.Path
+	if prefix != "" {
+		zipPath += "?" + prefix + "zip=1"
+	}
+	fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Общая папка</title><style>:root{color-scheme:light dark}body{font:16px/1.6 system-ui;max-width:48rem;margin:6vh auto;padding:0 1rem;overflow-wrap:anywhere}a{display:block;color:#076ea5;padding:.75rem 0;border-bottom:1px solid #879aaa55}a:first-of-type{background:#076ea5;color:white;border-radius:8px;padding:.65rem 1rem;text-align:center;text-decoration:none;margin-bottom:1rem}small{opacity:.8;margin-left:1em}@media(prefers-color-scheme:dark){a{color:#86caff}}</style><h1><bdi>%s</bdi></h1><a download href="%s">Скачать папку в ZIP</a>`, html.EscapeString(strings.TrimSuffix(root, "/")), html.EscapeString(zipPath))
 	for i, x := range z.File {
 		if strings.HasSuffix(x.Name, "/") {
 			continue
 		}
-		if _, e := fmt.Fprintf(w, `<a download href="?entry=%s.%d"><bdi>%s</bdi><small>%d Б</small></a>`, m.Digest, i, html.EscapeString(strings.TrimPrefix(x.Name, root)), x.UncompressedSize64); e != nil {
+		if _, e := fmt.Fprintf(w, `<a download href="?%sentry=%s.%d"><bdi>%s</bdi><small>%d Б</small></a>`, html.EscapeString(prefix), m.Digest, i, html.EscapeString(strings.TrimPrefix(x.Name, root)), x.UncompressedSize64); e != nil {
 			return
 		}
 	}

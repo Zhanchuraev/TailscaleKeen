@@ -12,6 +12,7 @@ const presenceLimit = 512
 type visibilityState struct {
 	name, state, pending string
 	since, change        int64
+	path                 uint8
 }
 type visibilityEvent struct {
 	At      int64  `json:"at"`
@@ -23,6 +24,7 @@ type visibilityEvent struct {
 	Seconds int64  `json:"seconds"`
 }
 type presenceLog struct {
+	paths             pathJournal
 	extended          bool
 	active            map[string]visibilityState
 	rows              []visibilityEvent
@@ -54,6 +56,9 @@ func (j *presenceLog) interrupt(reason string) {
 	j.base = 0
 }
 func (j *presenceLog) append(at int64, id string, p visibilityState, next string) {
+	if p.state == "online" && next == "offline" {
+		j.paths.add(pathTransition{at, id, "online", "offline"})
+	}
 	kind := next
 	if p.state == "" {
 		kind = "appeared"
@@ -114,7 +119,7 @@ func (j *presenceLog) sample(at int64, snap M) {
 			j.start = at
 		}
 		for id, p := range now {
-			j.active[id] = visibilityState{name: monitorEventName(p), state: peerState(at, p), since: at}
+			j.active[id] = visibilityState{name: monitorEventName(p), state: peerState(at, p), since: at, path: observedPath(at, p)}
 		}
 		return
 	}
@@ -131,10 +136,18 @@ func (j *presenceLog) sample(at int64, snap M) {
 	for _, id := range ids {
 		s := j.active[id]
 		current := "absent"
+		var path uint8
 		if p := now[id]; p != nil {
 			s.name = monitorEventName(p)
 			current = peerState(at, p)
+			path = observedPath(at, p)
 		}
+		// Inactive or unknown minutes break continuity. A configured DERP
+		// region alone is never evidence of a change of path.
+		if s.path != 0 && path != 0 && path != s.path {
+			j.paths.add(pathTransition{at, id, monitorPaths[s.path-1], monitorPaths[path-1]})
+		}
+		s.path = path
 		switch {
 		case current == "absent" && s.state == "":
 			delete(j.active, id)
