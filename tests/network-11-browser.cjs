@@ -15,9 +15,11 @@ for(const lang of ['ru','en'])test('On-demand private route checks, exit cycles 
  await page.route('**/api/dashboard',r=>r.fulfill({json:{config:{tun:'opkgtun0'},devices:{},jobs:[],system:{},panel_version:'11.0.0',tailscale:{
   monitor_epoch:epoch,backend_state:'Running',online:true,health:[],prefs:{},self:{ID:'self',HostName:'Router'},peers:[{ID:target,HostName:'C',Online:true,PrimaryRoutes:[prefix,'1.1.1.1/32','0.0.0.0/0','fd12:3456::/64','fd7a:115c:a1e0:b1a::/64']}]}}}));
  await page.route('**/api/fleet',r=>r.fulfill({json:{realm:'local',ready:true,self,peers}}));
- await page.route('**/api/fleet-control',r=>{
+ await page.route('**/api/fleet-control',async r=>{
   const q=r.request().postDataJSON();checks.push(q.source);
   assert.deepEqual(Object.keys(q).sort(),['realm','source']);
+  // Exercise both response orders without changing the displayed cycle.
+  if(q.source===(lang==='ru'?'self':'peer2'))await new Promise(resolve=>setTimeout(resolve,150));
   return r.fulfill({json:{source:q.source,pending:null,network:{settings:{exit_node:exit[q.source]}}}});
  });
  await page.route('**/api/fleet-extra',r=>{

@@ -188,7 +188,8 @@ const troublePanel=(function(){
   const clear=()=>{clearTimeout(expire);proofs.replaceChildren()};
   ctrl.signal.addEventListener('abort',()=>{clearTimeout(expire);clearTimeout(expireCycles)},{once:true});
   async function collect(input,check){
-   const out=new Map();
+   // Keep the initiating router first, even when a peer replies faster.
+   const out=new Map(input.map(row=>[row.id,null]));
    let i=0;
    async function worker(){
     while(i<input.length&&live()){
