@@ -98,6 +98,19 @@ test('Batch access, DNS and copying a group submit only selected local clients f
  await fits(page);
  assert.deepEqual(applied,[]);
 });
+test('Editing existing group sources and reversing history both require a fresh reviewed plan',async t=>{
+ const ctx=await setup(t),{page,reply,network,applied}=ctx;
+ page.on('dialog',d=>d.accept());
+ const id='d'.repeat(64);
+ network.access={dns:{},policies:[{name:'Home',sources:['gw3'],lists:{},dns:false}],members:{Home:[network.devices[0].id]}};
+ reply.history={items:[{id,at:1750000000,kind:'settings',reverted:false,count:1,first:{name:'DNS',before:'On',after:'Off'}}],unavailable:false};
+ await page.click(admin);await switchTo(page,'group');
+ await page.uncheck(pick('source0'));
+ await preview(ctx,'group',{name:'Home',sources:[],dns:false});
+ await switchTo(page,'history');await fits(page);
+ await preview(ctx,'revert',{id},'[data-revert="0"]');
+ assert.deepEqual(applied,[]);
+});
 test('List exchange binds the reviewed peer and receipt and verifies the draft without publishing',async t=>{
  const {page,plans,applied}=await setup(t);
  await page.route('**/api/session',route=>route.fulfill({json:{configured:true,authenticated:true,csrf:'test',version:'7.0.0',role:'owner'}}));

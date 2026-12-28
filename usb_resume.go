@@ -80,8 +80,8 @@ func usbSaveCheckpoint(v usbVolume, stage *dropUSBStaged, file, revision string,
 	}
 	m := M{"temp": stage.temp, "identity": usbCheckpointInode(st), "offset": n, "hash": hex.EncodeToString(sum.Sum(nil)), "source": revision}
 	if len(hint) == 1 && hint[0] != "" {
-		if hint[0] == "browser" {
-			m["kind"] = "browser"
+		if hint[0] == "browser" || strings.HasPrefix(hint[0], "plan-") && usbTrashKey.MatchString(strings.TrimPrefix(hint[0], "plan-")) {
+			m["kind"] = hint[0]
 		} else {
 			m["hint"] = hint[0]
 		}
@@ -303,6 +303,9 @@ func (a *App) usbCheckpointTrash(ctx context.Context, v usbVolume, user, dir str
 			row := M{"id": id, "stamp": stamp, "size": st.Size, "deleted": st.Mtim.Sec, "partial": true}
 			if gs(meta, "kind") == "browser" {
 				row["browser"] = true
+			}
+			if plan, ok := strings.CutPrefix(gs(meta, "kind"), "plan-"); ok && usbTrashKey.MatchString(plan) {
+				row["plan"] = plan[:8]
 			}
 			if gs(meta, "hint") != "" {
 				if !checked {

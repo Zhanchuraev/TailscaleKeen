@@ -31,6 +31,9 @@ func usbPeerRequest(r *http.Request) (fleetRequest, bool) {
 		return q, false
 	}
 	p := q.Extra.Params
+	if gs(p, "action") == "exchange" {
+		return q, len(p) == 2 && usbIdentity.MatchString(gs(p, "pair"))
+	}
 	size, ok := nativeInteger(p["size"], 0, int(dropMax))
 	offset, valid := nativeInteger(p["offset"], 0, size)
 	return q, len(p) == 6 && ok && valid && (size == 0 || offset < size) && gs(p, "action") == "pull" && usbIdentity.MatchString(gs(p, "volume")) &&
@@ -86,6 +89,16 @@ func (a *App) serveUSBPeer(w http.ResponseWriter, r *http.Request) {
 	realm := s.usbPeerGrant(ctx, q, remote, local)
 	if realm == "" {
 		deny()
+		return
+	}
+	if gs(q.Extra.Params, "action") == "exchange" {
+		deadline, _ := ctx.Deadline()
+		if http.NewResponseController(w).SetWriteDeadline(deadline) != nil || !a.receiveUSBExchange(ctx, q, realm) || s.usbPeerGrant(ctx, q, remote, local) != realm {
+			deny()
+			return
+		}
+		w.Header().Set("X-Fleet-Nonce", q.Nonce)
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	select {

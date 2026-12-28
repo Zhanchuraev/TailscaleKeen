@@ -84,6 +84,9 @@ func (s *Service) runFleetControl(ctx context.Context, snap M, q fleetRequest, a
 		}
 		view := s.fleetControlSnapshot(fresh, q.Source, acl.revision())
 		if c.Step == "read" || view.Error != "" {
+			if view.Error == "" && ctx.Value(fleetHistoryKey{}) == true {
+				view.History = s.fleetChangePage(acl.Realm, q.Source)
+			}
 			response = view
 			return nil
 		}
@@ -129,7 +132,9 @@ func (s *Service) issueFleetTicket(ctx context.Context, snap M, q fleetRequest) 
 	var rec, undo M
 	var changes []M
 	var err error
-	if fleetNetworkAction(c.Action) {
+	if c.Action == "revert" {
+		rec, undo, changes, err = s.fleetRevertPlan(snap, q.Source, c.Values)
+	} else if fleetNetworkAction(c.Action) {
 		rec, undo, changes, err = s.fleetNetworkPlan(snap, p)
 	} else {
 		rec, undo, changes, err = s.fleetMaintenancePlan(snap, p)
@@ -138,6 +143,12 @@ func (s *Service) issueFleetTicket(ctx context.Context, snap M, q fleetRequest) 
 		return nil, err
 	}
 	trial := fleetNetworkAction(c.Action) || c.Action == "restore"
+	if fleetNetworkAction(c.Action) && undo != nil {
+		undo["history_changes"] = changes
+		if c.Action == "revert" {
+			undo["reverted"] = true
+		}
+	}
 	if ctx.Err() != nil || len(rec) == 0 || trial != (len(undo) > 0) || !fleetChangesSafe(changes) || len(jsonBytes(undo)) > fleetUndoLimit || len(jsonBytes(rec)) > fleetUndoLimit {
 		return nil, E(fleetControlFailed, 409)
 	}
@@ -155,6 +166,11 @@ func (s *Service) executeFleetTicket(snap M, t *fleetTicket) (*fleetControlRespo
 	var trial *fleetTrial
 	if t.undo != nil {
 		trial = &fleetTrial{ID: t.id, Owner: t.source, Realm: realm, Action: t.action, Undo: t.undo}
+		// Keep the trial readable by older panels. The inverse remains an
+		// ordinary network action with the same crash-recovery semantics.
+		if t.action == "revert" || t.action == "group" {
+			trial.Action = gs(t.undo, "kind")
+		}
 		// A crash before successful completion has no grace period.
 		if err := s.beginFleetTrial(trial); err != nil {
 			return nil, err
@@ -303,6 +319,11 @@ func (s *Service) finishFleetTrial(snap M, owner, id string, confirm bool) error
 		return E(fleetControlFailed, 500)
 	}
 	s.event("fleet_control_confirm", M{"source": owner, "realm": t.Realm, "action": t.Action})
+	// Recording history must never turn a completed confirmation into an
+	// ambiguous retry. The private watchdog journal is already cleared.
+	if err := s.rememberFleetChange(t, time.Now()); err != nil {
+		s.event("fleet_history_failed", M{"source": owner, "realm": t.Realm, "action": t.Action})
+	}
 	return nil
 }
 

@@ -41,6 +41,45 @@ async function fits(page,shot){
   }
  }
 }
+test('Network map compares four routers, keeps overlapping LANs separate and synchronizes only selected targets',async t=>{
+ const metrics=ms=>({at:1750000000,slots:Array.from({length:12},()=>({samples:1,up:1,attempts:1,answers:1,rtt:ms}))});
+ const self={...base,report:{...report,performance:metrics(20)}};
+ const peers=[2,4,5].map(i=>({...office,name:'Router '+i,id:'remote'+i,ip:'100.64.1.'+i,role:i===5?'wake':'admin',report:{...report,performance:metrics(10*i)}}));
+ const {page,reads,plans,applied}=await start(t,'ru',{self,peers:[...peers,locked]});
+ const controls=[];
+ await page.route('**/api/fleet-control',route=>{
+  const {source}=route.request().postDataJSON();controls.push(source);
+  return route.fulfill({json:{source,revision:'abc',network:{settings:{accept_dns:false,accept_routes:true,snat:true,stateful:false},devices:[{id:clients[0].ip+' '+clients[0].mac}]},maintenance:{},pending:null,
+   history:{items:[{id:'d'.repeat(64),at:1750000000,kind:'settings',reverted:false,count:1,first:{name:'DNS',before:'On',after:'Off'}}],unavailable:false}}});
+ });
+ await page.click('[data-fleet-tab=map]');
+ await page.waitForFunction(()=>document.querySelectorAll('[data-map-select]').length===4);
+ assert.equal(reads.length,4);
+ assert.deepEqual(controls.sort(),['remote2','remote4','self1']);
+ assert.equal(await page.locator('[data-map-router]').count(),5);
+ assert.equal(await page.locator('[data-map-clients] details').count(),8);
+ assert.equal(await page.locator('[data-map-clients] a').count(),0);
+ await page.fill('[data-map-query]','192.168.10.55');
+ assert.equal(await page.locator('[data-map-clients] details').count(),4);
+ await page.click('[data-map-router="1"] summary');
+ await page.waitForSelector('[data-map-router="1"] [data-map-client]');
+ await fits(page);
+ for(let i=0;i<4;i++)await page.check('[data-map-select="'+i+'"]');
+ assert.equal(await page.isDisabled('[data-map-sync]'),true);
+ await page.click('[data-map-show=compare]');
+ await page.waitForSelector('.perf-compare');
+ assert.equal(await page.locator('.perf-compare tbody tr').count(),4);
+ await fits(page);
+ await page.uncheck('[data-map-select="3"]');await page.uncheck('[data-map-select="2"]');
+ await page.click('[data-map-show=history]');
+ await page.waitForSelector('[data-map-history]');
+ assert.equal(await page.locator('[data-map-history]').count(),2);
+ await page.click('[data-map-sync]');
+ await page.waitForSelector('[data-batch-node]');
+ assert.equal(await page.locator('[data-batch-node]').count(),2);
+ assert.equal(await page.locator('[data-batch-node]:checked').count(),2);
+ assert.deepEqual(plans,[]);assert.deepEqual(applied,[]);
+});
 for(const lang of ['ru','en'])test('Quick actions respect access, support keyboard and return to the comparison '+lang,async t=>{
  const metrics=ms=>({at:1750000000,slots:Array.from({length:12},()=>({samples:1,up:1,attempts:1,answers:1,rtt:ms}))});
  const self={...base,report:{...report,performance:metrics(20)}};

@@ -32,6 +32,7 @@ type fleetControlCommand struct {
 }
 
 type fleetControlResponse struct {
+	History     *fleetChangePage  `json:"history,omitempty"`
 	Error       string            `json:"error,omitempty"`
 	Revision    string            `json:"revision,omitempty"`
 	Network     M                 `json:"network,omitempty"`
@@ -44,7 +45,7 @@ type fleetControlResponse struct {
 
 func fleetNetworkAction(a string) bool {
 	switch a {
-	case "routes", "device", "list", "settings", "devices", "policy":
+	case "routes", "device", "list", "settings", "devices", "policy", "group", "revert":
 		return true
 	}
 	return false
@@ -99,6 +100,9 @@ func fleetControlError(msg string) bool {
 }
 
 func (v fleetControlResponse) valid(c fleetControlCommand) bool {
+	if v.History != nil && (c.Step != "read" || v.Error != "" || !v.History.valid()) {
+		return false
+	}
 	if v.Pending != nil && !v.Pending.valid() {
 		return false
 	}
@@ -196,6 +200,7 @@ func (s *Service) fleetViewOnce(ctx context.Context, p M) (M, error) {
 	var v *fleetControlResponse
 	if id == idOf(gm(snap, "self")) {
 		v = s.fleetControlSnapshot(snap, id, "")
+		v.History = s.fleetChangePage(lanPeerRealm(snap), id)
 	} else {
 		v, e = s.fleetRemote(ctx, snap, id, fleetControlCommand{Step: "read"})
 		if e != nil {
@@ -205,7 +210,11 @@ func (s *Service) fleetViewOnce(ctx context.Context, p M) (M, error) {
 	if v.Error != "" {
 		return nil, E(v.Error, 409)
 	}
-	return M{"source": id, "revision": v.Revision, "network": v.Network, "maintenance": v.Maintenance, "pending": v.Pending}, nil
+	result := M{"source": id, "revision": v.Revision, "network": v.Network, "maintenance": v.Maintenance, "pending": v.Pending}
+	if v.History != nil {
+		result["history"] = v.History
+	}
+	return result, nil
 }
 
 func (s *Service) fleetDecision(ctx context.Context, p M) (M, error) {

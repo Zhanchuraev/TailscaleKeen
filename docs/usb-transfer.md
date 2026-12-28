@@ -51,18 +51,38 @@ Select a file name to go to its folder. Choose which items to move to trash and 
 The panel owner can save up to 12 plans under **Files → File manager → Backups and shared folders**. Upgrading the panel enables no plans. Select **Preview**, check the source, destination and schedule, then select **Confirm**. Reopen the form if anything changes during review.
 
 - **Local backup.** On a file or folder select **Actions → Backups and versions**. Choose a drive and an existing folder. Leave the path empty for the root of a regular drive. Use a private destination outside the source. Pick a separate drive to protect against drive failure.
-- **Folder sync.** On the receiving router select **From another router** and open the source folder. Select **Sync or add shared folder**. The panel checks the existing USB grant, network profile, peer identity and drive ID. Sync is one-way. When source entries or metadata change, the receiver saves a full new version in a separate folder. Versions include files and folders visible to the manager. Changes and deletions at the receiver never propagate upstream. Avoid reciprocal plans targeting a source folder.
+- **One-way sync.** On the receiving router select **From another router** and open the source folder. Select **Sync or add shared folder**. The panel checks the existing USB grant, network profile, peer identity and drive ID. When source entries or metadata change, the receiver saves a full new version in a separate folder. Versions include files and folders visible to the manager. Changes and deletions at the receiver never propagate upstream. Keep version folders separate from other plans’ sources.
 - **Shared folder.** In the same form select **Shared folder**. Save folders on several routers under different names. **Browse on router** checks access again and shows live contents. Copy selected items to the current drive. These shortcuts leave WebDAV permissions unchanged and create no mounts or public links.
 
 Backup and sync default to manual runs. With a 1, 6, 24 or 168 hour interval, a plan becomes due on confirmation. The panel checks schedules once per minute and starts one plan at a time. Busy drives can delay the start. Schedules survive restarts and continue after sign-out. Manual runs and restores use the current session’s queue. You can pause a schedule or stop a running job.
 
+### Two-way sync
+
+1. Use version 8.0.0 or later on both routers. Both need an existing **USB and Taildrop** grant for the other router. Choose two private subfolders outside shared paths. Drive roots and the Entware root are excluded.
+2. On the first router open the local folder, then **From another router**. Enter the remote folder and choose **Sync or add shared folder → Two-way sync**. Select the conflict policy, review both folders and confirm. On the second router set up the reverse plan using the same two folders and conflict policy.
+3. Schedule only one side. Even in manual mode the paired plan authorizes the other router to initiate the exchange. **Pause** blocks both directions. Run once from one router and check both folders.
+
+Each router pulls missing files and subfolders in turn. Existing files are never deleted or overwritten. A file deleted on one side may return from the other. The resulting folder is limited to 512 entries and 2 GiB. An exchange has a 30-minute deadline. Comparing files with matching names can read their full contents over the network.
+
+**Skip differing files** leaves each original on its router. **Keep both versions** adds a sibling copy with the suffix `.tsk-conflict-` followed by 16 digest characters. This suffix is reserved. These copies are excluded from reverse pulls. File and folder name collisions skip the conflicting subtree. Check the conflict count on each plan.
+
+After an interruption select **Compare and resume**. Completed files remain in place. The panel verifies the peer grant, source version, drive and saved prefix digest before resuming the interrupted file. An interrupted exchange can leave only one direction complete. Check both routers before retrying.
+
 ### Version history and recovery
 
-Each run can copy up to 512 items and 2 GiB in 30 minutes. At 12 versions or 8 GiB per plan, further copies pause. Existing versions stay on disk. To start a new history, check the copies, remove the plan and create a new one. **Remove plan** clears its settings and history entries. The actual folders stay on disk.
+Each run can copy up to 512 items and 2 GiB in 30 minutes. Under **Resume, quota, retention and VPS**, select 1–12 versions and 1–8192 MiB per plan. Defaults use the upper limits. Further copies pause at the quota. Optionally move old local versions to trash after 7, 30 or 90 days. Each run checks the version folders and keeps the latest copy. Edited versions require manual review. Trash still takes disk space.
+
+**Resume interrupted copies** for local or one-way backups requires room for one additional copy. On retry the panel checks the source index and SHA-256 of the saved prefix, reads the remaining bytes and builds the complete version. If the source changed, discard the partial by plan ID under **Trash and downloads** in the destination folder. Check existing versions and unfinished transfers before removing a plan. **Remove plan** clears settings and history, leaving files on disk.
 
 Use **Open latest version** or expand **Version history**. To recover one file, open the desired version and download the file. **Restore to new folder** checks the SHA-256 digest of the contents and creates a sibling folder starting with `Restore-`. The original stays in place. After a lost connection or restart check the destination and plan status before retrying.
 
 **WebDAV permissions** opens a separate permissions form for the selected version. Check the path and devices. Choose **Read** if recipients only need to view the files. Changes require separate confirmation. New versions do not inherit that rule.
+
+### Encrypted VPS backups
+
+For local and one-way backups the owner can select **Encrypted VPS backup**. First set up the panel backup schedule on your own HTTPS WebDAV server. The server needs a valid certificate, PUT and GET access and conditional writes. Check the hostname in the preview. The panel uses that schedule’s saved credentials and passphrase and checks the active profile and storage binding. It does not install servers or change permissions.
+
+After saving a local version the panel uploads a separate encrypted `.tskf` archive, reads it back and verifies the contents. A retry checks unfinished uploads first. The VPS upload can restart from the beginning. Under **Version history → Restore from VPS**, select a verified version. Recovery decrypts to a new folder on the original drive. Keep the original passphrase, storage configuration and plan history. The form needs all three for recovery. Removing a plan leaves server files in place. Version expiry is unavailable for VPS plans.
 
 ### Automatic trash cleanup
 

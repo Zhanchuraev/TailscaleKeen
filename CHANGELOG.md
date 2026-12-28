@@ -1,5 +1,23 @@
 # Изменения
 
+## 8.0.0
+
+**Русский**
+
+- **Публикация маршрутов**. Сравните два разрешённых источника одного списка. При желании включите выбор по времени ответа. Вручную можно посмотреть трафик активных соединений по спискам.
+- **Мои роутеры**. На карте можно выбрать несколько роутеров, сравнить настройки, открыть клиентов и проверить возврат подтверждённых изменений. [Управление и возврат](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.0.0/docs/fleet-center.ru.md)
+- **Файлы**. Встречные задания синхронизируют вложенные папки. Для локальных версий доступны продолжение копирования, квота и срок хранения. Зашифрованные копии можно отправлять на свой сервер WebDAV. [Настройка и ограничения](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.0.0/docs/usb-transfer.ru.md)
+- **Диагностика**. Добавлены цепочка маршрута, история трафика внешних интерфейсов и предупреждение при совпадении снижения трафика с высокой нагрузкой или температурой. В боковом меню появился фильтр, в настройках меню — компактный режим.
+- Обновление сохраняет прежний выбор источников, права доступа и расписания. [Проверка после обновления](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.0.0/docs/network-8.ru.md)
+
+**English**
+
+- **Route publishing**. Compare two permitted sources for one list. Optionally select by response time. Inspect live connection counters grouped by list.
+- **My routers**. Select routers on the map, compare settings, inspect clients and preview a rollback of confirmed changes. [Management and recovery](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.0.0/docs/fleet-center.md)
+- **Files**. Paired jobs synchronize nested folders. Local versions support resumed copies, quotas and retention. Optionally store encrypted copies on your WebDAV server. [Setup and limits](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.0.0/docs/usb-transfer.md)
+- **Diagnostics**. Inspect the expected path, WAN traffic history and warnings when traffic drops during high resource usage or heat. Filter sidebar sections and select compact desktop navigation.
+- Upgrading retains existing source preferences, access grants and schedules. [Upgrade checks](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.0.0/docs/network-8.md)
+
 ## 7.0.0
 
 **Русский**

@@ -78,6 +78,8 @@ const troublePanel=(function(){
    const wan=p.provider||(['direct','other'].includes(p.kind)?t('Не удалось сопоставить интерфейс с подключением','Interface could not be matched to a connection'):'');
    return `<article class="tr-result"><details ${i?'':'open'}>
     <summary><b>${E(p.ip)}</b> <span class="status-badge ${p.access==='denied'?'warn':''}">${E(kinds[p.kind]||t('Не определено','Undetermined'))}</span> ${p.access==='denied'?E(access.denied):''}</summary>
+    <div class="tr-hops" aria-label="${t('Расчётный путь','Expected path')}">${[x.source==='router'?t('Этот роутер','This router'):x.source,p.policy,p.dev,p.peer||p.gateway||p.provider,p.ip].filter(Boolean).map(s=>'<span>'+E(s)+'</span>').join('')}</div>
+    <p class="muted small">${t('Путь по таблицам маршрутизации. Ответы подтверждают обмен с IP, но не каждый переход.','Path from routing tables. Replies confirm traffic with the IP, not each hop.')}</p>
     <dl>${label(t('Маршрут ядра','Kernel route'),path||'—')}${label(t('Проверка','Lookup'),lookup[p.lookup])}
     ${x.source==='router'?'':label(t('Соединения клиента с этим IP','Client connections to this IP'),p.observed?(p.observed.connections+' · '+t('с ответом ','with replies ')+p.observed.replies+(p.observed.partial?t(' (частичные данные)',' (partial)'):'')):t('Нет доступа к таблице соединений','Connection table unavailable'))}
     ${label(t('Подключение провайдера','WAN connection'),wan)}
@@ -175,7 +177,18 @@ const troublePanel=(function(){
   if(a?.enabled)lines.push(t('Из архива восстановлено замеров','Samples recovered from archive')+' · '+a.restored+' · '+t('Пропущено блоков','Skipped blocks')+' · '+a.skipped);
   if(a?.error)lines.push(t('Ошибка архива. Проверьте накопитель.','History archive error. Check storage.'));
   if(u.drops||u.invalid)lines.push(u.invalid?t('Проверьте журнал службы tailscaled и свободную память. Ошибка чтения сама по себе не подтверждает обрыв VPN.','Check the tailscaled log and free memory. A read error alone does not establish a VPN outage.'):t('Сопоставьте время обрыва с состоянием провайдера и журналом Tailscale.','Compare the outage time with provider status and the Tailscale log.'));
-  const providers=j.providers.map(r=>'<li>'+E(r.name)+' · '+t('Подключено','Connected')+' '+r.connected+' / '+r.samples+' · '+t('Обрывы','Drops')+' '+r.drops+(r.changed?' · '+t('Смена состояния','State changed')+' '+E(date(r.changed)):'')+'</li>').join('');
+  const rate=n=>Number.isFinite(n)?(n*8/1e6).toLocaleString(panelLanguage,{maximumFractionDigits:2})+' '+t('Мбит/с','Mbps'):'—';
+  function history(r){
+   if(!r)return '';
+   const hours=r.hours||[],max=Math.max(1,...hours.map(h=>h.peak));
+   if(!hours.length&&!r.at)return '';
+   return `<details class="wan-history"><summary>${t('Трафик','Traffic')} · ↓ ${rate(r.rx)} ↑ ${rate(r.tx)}</summary>
+    <p class="muted small">${t('Средние значения по часовым интервалам с запуска панели. Пик за минуту. Снижение трафика может означать уменьшение спроса.','Hourly averages since startup with one-minute peaks. Lower demand can also reduce traffic.')}</p>
+    ${hours.slice().reverse().map(h=>`<div><time>${E(date(h.at))}</time><meter min="0" max="${Number(max)}" value="${Number(h.peak)}" aria-label="${t('Пик','Peak')}"></meter>
+    <span>↓ ${rate(h.rx)} ↑ ${rate(h.tx)} · ${t('пик','peak')} ${rate(h.peak)} · ${Math.round(h.seconds/60)} ${t('мин','min')}</span>
+    ${h.drops?`<small>${t('Снижений вдвое','Halvings')} · ${Number(h.drops)} · CPU ≥90% × ${Number(h.cpu)} · RAM ≥90% × ${Number(h.ram)} · ≥85°C × ${Number(h.hot)}</small>`:''}</div>`).join('')}</details>`;
+  }
+  const providers=j.providers.map(r=>'<li>'+E(r.name)+' · '+t('Подключено','Connected')+' '+r.connected+' / '+r.samples+' · '+t('Обрывы','Drops')+' '+r.drops+(r.changed?' · '+t('Смена состояния','State changed')+' '+E(date(r.changed)):'')+history(r.rate)+'</li>').join('');
   const events=j.changes.map(r=>'<li>'+E(date(r.at))+' · '+E(r.name)+' · '+path(r.from)+' → '+path(r.to)+'</li>').join('');
   return '<section data-continuity><h3>'+t('Связь Tailscale','Tailscale connectivity')+'</h3><ul>'+lines.map(s=>'<li>'+E(s)+'</li>').join('')+'</ul>'+
    '<h3>'+t('Внешние подключения','Uplinks')+'</h3><p class="muted small">'+t('Состояние интерфейсов по данным роутера с запуска панели. Доступность интернета проверьте запросом к сайту.','Interface state reported by the router since panel startup. Check internet reachability with a website test.')+'</p>'+

@@ -56,6 +56,7 @@ func (s *Service) fleetNetListPlan(snap, view, values, record, undo M) ([]M, err
 		next := maps.Clone(row)
 		next["enabled"] = enabled
 		catalog[i] = next
+		undo["list_id"], undo["list_before"], undo["list_expected"] = id, !enabled, policyRevision(next)
 		found = true
 	}
 	if !found {

@@ -42,19 +42,26 @@ const fleetBatch=(()=>{
    keys.every(k=>changes.some(c=>c?.name===wireNames[k]&&c.before===wire(row.before[k])&&c.after===wire(row.patch[k])));
  }
 
- function mount(root,{state,alive,refresh}){
+ function mount(root,{state,alive,refresh,selectedIDs=null}){
   const abort=new AbortController(),realm=state.realm;
-  const nodes=state.peers.filter(node=>state.ready&&node.id!==state.self.id&&eligible(node));
+  // An explicit map selection is a closed set. Never widen it after a
+  // revocation or a refresh. The local panel, if selected, goes last.
+  const remote=state.peers.filter(node=>state.ready&&node.id!==state.self.id&&eligible(node));
+  const nodes=selectedIDs?[...remote,state.self].filter(node=>selectedIDs.includes(node.id)):remote;
+  if(selectedIDs&&(!state.ready||nodes.length!==selectedIDs.length||nodes.length<2)){
+   root.textContent=incomplete;
+   return {changed:()=>false,dispose:()=>abort.abort()};
+  }
   let phase='edit',clock,current,rows=[],work=[],syncFrom=null;
-  const selected=new Set(),values={},excluded=new Map(nodes.map(node=>[node,new Set()]));
+  const selected=new Set(selectedIDs?nodes:[]),values={},excluded=new Map(nodes.map(node=>[node,new Set()]));
   const key='tsk-templates-v1:'+JSON.stringify([session.user,realm,state.self.id]);
-  const sources=[state.self,...nodes];
+  const sources=selectedIDs?nodes:[state.self,...nodes];
   const get=key=>root.querySelector('[data-batch="'+key+'"]');
   const active=()=>!abort.signal.aborted&&root.isConnected&&alive()&&state.realm===realm;
   const changed=()=>active()&&phase!=='end'&&(selected.size>0||Object.keys(values).length>0);
   const dispose=()=>{clearInterval(clock);abort.abort()};
   const scope=row=>({realm,source:row.node.id});
-  const ready=()=>active()&&state.ready&&current&&eligible(current.node);
+  const ready=()=>active()&&state.ready&&current&&(eligible(current.node)||current.node===state.self&&state.self.online);
   async function request(url,body,timeout=45000){
    if(!ready())throw Error(incomplete);
    const response=await api(url,body,AbortSignal.any([abort.signal,AbortSignal.timeout(timeout)]));
@@ -89,7 +96,7 @@ const fleetBatch=(()=>{
    phase='edit';
    const saved=templates(key);
    root.innerHTML='<section class="fleet-control"><h3>'+t('Выберите роутеры','Select routers')+'</h3>'+
-    '<p class="muted">'+t('В списке только те роутеры, которые сейчас в сети и разрешают этой панели управлять настройками. Настройки этого роутера сохранятся.','Only online remote routers with administrator access are listed. This router keeps its own settings.')+'</p>'+
+    '<p class="muted">'+(selectedIDs?t('В списке только роутеры, выбранные на карте. Выберите источник и нажмите «Синхронизировать». Если текущая панель получит настройки, она применит их последней.','Only routers selected on the map are listed. Choose a source and click Synchronize. If this panel is a destination, it runs last.'):t('В списке только те роутеры, которые сейчас в сети и разрешают этой панели управлять настройками. Настройки этого роутера сохранятся.','Only online remote routers with administrator access are listed. This router keeps its own settings.'))+'</p>'+
     (nodes.length?nodes.map((node,i)=>'<label class="check-row"><input type="checkbox" data-batch-node="'+i+'"'+(selected.has(node)?' checked':'')+(syncFrom?.node===node?' disabled':'')+'><span>'+E(label(node))+(syncFrom?.node===node?' · '+t('Источник','Source'):'')+'</span></label>').join('')+
     '<div class="keyline"></div><h3>'+t('Источник настроек','Settings source')+'</h3>'+
     (syncFrom?syncLabel()+button('unsync',t('Вернуться к ручному выбору','Switch to manual selection')):

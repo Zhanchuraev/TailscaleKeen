@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path"
+	"strings"
 	"time"
 )
 
@@ -104,7 +105,7 @@ func (a *App) executeUSBPlan(ctx context.Context, disks usbDiskReader, id, revis
 		}
 		if err, ok := asError(e); ok {
 			switch err.Msg {
-			case "usb_changed", "usb_quota", "usb_archive", "usb_conflict", "usb_pending", "usb_source":
+			case "usb_changed", "usb_quota", "usb_archive", "usb_conflict", "usb_pending", "usb_source", "usb_pair", "usb_vps", "usb_checkpoint", "usb_busy":
 				p.Status = err.Msg
 			case dropUSBSpace:
 				p.Status = "usb_full"
@@ -141,12 +142,24 @@ func (a *App) runUSBPlan(ctx context.Context, disks usbDiskReader, p *usbPlan, r
 		defer cancel()
 		return a.cleanUSBTrash(limited, v, p, now)
 	}
+	if p.Kind == "exchange" && restore == "" {
+		return a.runUSBExchange(ctx, v, p, vols)
+	}
 	if p.Kind != "sync" && p.Kind != "backup" {
 		return E("usb_invalid")
 	}
 	src := p.Source
 	name := usbSnapshotName(*p, now)
 	match := ""
+	if remote, ok := strings.CutPrefix(restore, "vps:"); ok {
+		for i := range p.Versions {
+			ver := &p.Versions[i]
+			if p.VPS && ver.Remote != "" && ver.Name == remote {
+				return a.usbVPSOperation(ctx, v, p, ver, path.Join(p.Path, "Restore-"+name))
+			}
+		}
+		return E("usb_invalid")
+	}
 	if restore != "" {
 		for _, version := range p.Versions {
 			if version.Name == restore {
@@ -176,6 +189,20 @@ func (a *App) runUSBPlan(ctx context.Context, disks usbDiskReader, p *usbPlan, r
 	}
 	rev := index.revision()
 	if restore == "" {
+		if p.ExpireDays != 0 {
+			if e = a.expireUSBVersions(ctx, v, p, now); e != nil {
+				return e
+			}
+		}
+		if p.VPS {
+			for i := range p.Versions {
+				if p.Versions[i].Remote == "" {
+					if e = a.usbVPSOperation(ctx, v, p, &p.Versions[i], ""); e != nil {
+						return e
+					}
+				}
+			}
+		}
 		var total int64
 		for _, version := range p.Versions {
 			total += version.Bytes
@@ -187,7 +214,7 @@ func (a *App) runUSBPlan(ctx context.Context, disks usbDiskReader, p *usbPlan, r
 				return nil
 			}
 		}
-		if len(p.Versions) >= usbVersionCount || total+index.Bytes > usbVersionBytes {
+		if len(p.Versions) >= p.versionLimit() || total+index.Bytes > p.byteLimit() {
 			p.Paused = p.Hours > 0
 			return E("usb_quota", 409)
 		}
@@ -195,7 +222,7 @@ func (a *App) runUSBPlan(ctx context.Context, disks usbDiskReader, p *usbPlan, r
 	if e = usbSnapshotSufficient(v, p.Path, index.Bytes); e != nil {
 		return e
 	}
-	digest, e := a.copySnapshot(ctx, reader, index, v, path.Join(p.Path, name), match, job)
+	digest, e := a.copySnapshot(ctx, reader, index, v, path.Join(p.Path, name), match, job, *p)
 	if e != nil {
 		return e
 	}
@@ -208,6 +235,48 @@ func (a *App) runUSBPlan(ctx context.Context, disks usbDiskReader, p *usbPlan, r
 	p.Versions = append(p.Versions, version)
 	if version.Output == "" {
 		return E("usb_pending", 503)
+	}
+	if p.VPS {
+		return a.usbVPSOperation(ctx, v, p, &p.Versions[len(p.Versions)-1], "")
+	}
+	return nil
+}
+
+// Expire only verified local copies. Never expire the most recent copy,
+// versions with WebDAV receipts, or anything edited outside the panel.
+func (a *App) expireUSBVersions(ctx context.Context, v usbVolume, p *usbPlan, now time.Time) error {
+	if p.VPS || p.ExpireDays <= 0 || len(p.Versions) < 2 {
+		return nil
+	}
+	newest := p.Versions[len(p.Versions)-1]
+	if newest.Output == "" || usbVersionOutput(ctx, v, p.Path, newest) != newest.Output {
+		return E("usb_changed", 409)
+	}
+	cutoff := now.UTC().AddDate(0, 0, -p.ExpireDays).Unix()
+	for len(p.Versions) > 1 {
+		old := p.Versions[0]
+		if old.At <= 0 || old.At > cutoff || old.Remote != "" {
+			break
+		}
+		file := path.Join(p.Path, old.Name)
+		f, e := v.open(file)
+		if e != nil {
+			return e
+		}
+		st, ok := v.safeFD(int(f.Fd()))
+		f.Close()
+		if !ok || old.Output == "" || usbVersionOutput(ctx, v, p.Path, old) != old.Output {
+			return E("usb_changed", 409)
+		}
+		if !a.svc.usbCommitGuard(ctx) {
+			return E("usb_busy", 409)
+		}
+		_, e = a.usbTrash(ctx, v, M{"action": "trash", "volume": v.ID, "path": file, "stamp": v.managerStamp(file, st), "confirm": true})
+		a.svc.profileGate.RUnlock()
+		if e != nil {
+			return e
+		}
+		p.Versions = p.Versions[1:]
 	}
 	return nil
 }

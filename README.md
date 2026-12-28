@@ -6,6 +6,14 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 8.0.0
+
+- **Route publishing**. Compare two permitted sources for one list. Optionally select by response time. Inspect live connection counters grouped by list.
+- **My routers**. Select routers on the map, compare settings, inspect clients and preview a rollback of confirmed changes. [Management and recovery](docs/fleet-center.md)
+- **Files**. Paired jobs synchronize nested folders. Local versions support resumed copies, quotas and retention. Optionally store encrypted copies on your WebDAV server. [Setup and limits](docs/usb-transfer.md)
+- **Diagnostics**. Inspect the expected path, WAN traffic history and warnings when traffic drops during high resource usage or heat. Filter sidebar sections and select compact desktop navigation.
+- Upgrading retains existing source preferences, access grants and schedules. [Upgrade checks](docs/network-8.md)
+
 ## TailscaleKeen 7.0.0
 
 - **Route publishing**. Merge up to four TXT, GeoSite or GeoIP feeds. Review exclusions, overlaps and entries before saving. Updating an active list requires explicit opt-in.

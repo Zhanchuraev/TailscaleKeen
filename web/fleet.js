@@ -15,7 +15,7 @@ const fleetPanel=(()=>{
   ${items.map(([id,text,hint])=>`<button type="button" data-fleet-${key}="${id}" aria-pressed="${active===id}"${hint?` title="${E(hint)}"`:''}>${E(text)}</button>`).join('')}</div>`;
  const title=t('Мои роутеры','My routers');
  const refreshText=t('Обновить','Refresh');
- const aggregateTitles={inventory:t('Клиенты','Clients'),publications:t('Публикации','Publications'),dns:'DNS'};
+ const aggregateTitles={map:t('Карта сети','Network map'),inventory:t('Клиенты','Clients'),publications:t('Публикации','Publications'),dns:'DNS'};
  function render(){
   return intro(title,'',
    `<button type="button" data-fleet-refresh>${icon('refresh')} ${refreshText}</button>`)+
@@ -255,6 +255,7 @@ const fleetPanel=(()=>{
   settings:t('Подсети и DNS','Subnets and DNS'),routes:t('Публикация подсетей','Advertise subnets'),
   list:t('Списки маршрутов','Route lists'),exit:'Exit Node',device:t('Доступ устройств','Device access'),
   devices:t('Групповой доступ LAN','Batch LAN access'),policy:t('Копирование политики доступа','Copy access policy'),
+  group:t('Политики доступа','Access policies'),history:t('История изменений','Change history'),
   dns:t('DNS роутера и клиентов','Router and client DNS'),sync:t('Обмен списками маршрутов','Route list exchange'),
   copy:t('Копирование настроек','Copy settings'),backups:t('Резервные копии','Backups'),
   health:t('Диагностика и журнал','Diagnostics and log'),restart:t('Перезапуск служб','Restart services')
@@ -280,14 +281,14 @@ const fleetPanel=(()=>{
     !prefs.every(k=>typeof view.network.settings[k]==='boolean'))throw Error(t('Неполные данные роутера. Обновите список.','Incomplete router information. Refresh the list.'));
   return view;
  }
- async function control(state,r,pane,topic='settings',notice='',listID=''){
+ async function control(state,r,pane,topic='settings',notice='',listID='',focus={}){
   leaveControl(state);
   const local=r.id===state.s.self.id;
   if(!alive(state)||state.selected!==r.id||!local&&r.role!=='admin'||!pane.isConnected)return;
   const c=state.control={abort:new AbortController(),topic};
   const active=()=>alive(state)&&state.control===c&&pane.isConnected&&state.selected===r.id;
   const target={realm:state.s.realm,source:r.id};
-  const refresh=(message='')=>{if(active())void control(state,r,pane,c.topic,message,listID)};
+  const refresh=(message='')=>{if(active())void control(state,r,pane,c.topic,message,listID,focus)};
   const readView=async (source,signal)=>{
    const signals=[c.abort.signal,AbortSignal.timeout(45000)];
    if(signal)signals.push(signal);
@@ -310,9 +311,14 @@ const fleetPanel=(()=>{
   if(view.pending){pendingTrial(c,content,info,target,view.pending,active,refresh);return}
   const topics=Object.entries(controlTopics).filter(([id])=>{
    if(id==='sync')return !local&&session.role==='owner';
+   if(id==='history')return !!view.history;
+   if(id==='group')return !!view.history&&!!view.network.access;
    if(local&&['backups','restart'].includes(id))return false;
    return !['devices','policy'].includes(id)||!!view.network.access;
   });
+  if(!topics.some(([id])=>id===c.topic)){
+   content.innerHTML=note(t('Раздел недоступен. Проверьте права, профиль и версию панели.','Section unavailable. Check permissions, profile and panel version.'),true);return;
+  }
   content.innerHTML=(local?note(t('Пробные изменения на этом роутере действуют две минуты. Проверьте связь и подтвердите их здесь. При потере связи настройки вернутся автоматически.','Trial changes on this router expire in two minutes. Check connectivity and confirm here. Connection loss triggers automatic rollback.')):'')+
    chooser('topic',t('Раздел','Section'),topics.map(([id,name])=>option(id,name,c.topic===id)))+
    '<div data-control-section></div>';
@@ -379,8 +385,12 @@ const fleetPanel=(()=>{
      selectRule(n.lists||[],section,form,false,listID,id=>{listID=id});
      break;
     case 'device':
-     selectRule(n.devices||[],section,form,true);
+     selectRule(n.devices||[],section,form,true,focus.device||'',id=>{focus.device=id});
      break;
+    case 'group':
+     editAccessGroup(section,n.access,form,focus);break;
+    case 'history':
+     changeHistory(section,view.history,run,focus.history);break;
     case 'devices':
      batchClients(section,n,form);break;
     case 'dns':
@@ -478,7 +488,7 @@ const fleetPanel=(()=>{
    decorateFields(el);
   }
   const first=selectedID?rows.findIndex(row=>row.id===selectedID):0;
-  if(first<0){section.innerHTML=note(t('Список изменился. Вернитесь к публикациям и обновите данные.','The list has changed. Return to Publications and refresh.'),true);return}
+  if(first<0){section.innerHTML=note(device?t('Адрес клиента изменился. Обновите карту сети.','The client address has changed. Refresh the network map.'):t('Список изменился. Вернитесь к публикациям и обновите данные.','The list has changed. Return to Publications and refresh.'),true);return}
   show(first);
  }
  // All clients are selected explicitly on the destination. Do not retain
@@ -562,6 +572,60 @@ const fleetPanel=(()=>{
    body.innerHTML=backLink(state)+'<div data-dns-control></div>';
    void control(state,r,$('[data-dns-control]',body),'dns');
   };
+ }
+ function editAccessGroup(section,access,form,focus){
+  const groups=access.policies.filter(g=>Object.hasOwn(access.members,g.name));
+  if(!groups.length){
+   section.innerHTML=note(t('Нет групп с полным составом выбранных местных устройств. Скопируйте политику или проверьте состав группы на роутере.','No complete groups of explicitly selected local devices. Copy a policy or check group membership on the router.'));return;
+  }
+  function show(index){
+   const g=groups[index];
+   if(!g){section.innerHTML=note(retryRead,true);return}
+   focus.group=g.name;
+   const markup=chooser('policyName',t('Группа','Group'),groups.map((item,i)=>option(i,item.name,i===index)))+
+    '<h3>'+t('Клиенты LAN','LAN clients')+'</h3>'+note(access.members[g.name].join(' · '))+
+    '<h3>'+t('Источники внешних маршрутов','External route sources')+'</h3>'+
+    note(t('Снимите отметку, чтобы отключить источник для всей группы. Фильтры оставшихся источников сохранятся. Если снять все отметки, внешние маршруты группы закроются.','Clear a source to disable it for this group. Remaining list filters are preserved. Clearing all sources blocks external routes for this group.'))+
+    (g.sources.length?g.sources.map((id,i)=>toggle('source'+i,id+' · '+(Object.hasOwn(g.lists,id)?t('Списки','Lists')+' '+g.lists[id].length:t('Все маршруты','All routes')),true)).join(''):note(t('Источники отключены','All sources disabled')))+
+    toggle('dns','DNS · 42588',g.dns);
+   const selected=fields=>g.sources.filter((id,i)=>fields['source'+i].checked);
+   const el=form(markup,'group',fields=>{
+    const sources=selected(fields),dns=fields.dns.checked;
+    if(dns&&!sources.some(id=>Object.hasOwn(g.lists,id)))return null;
+    return sources.length===g.sources.length&&dns===g.dns?null:{name:g.name,sources,dns};
+   });
+   const sync=()=>{
+    const input=el.elements.dns;
+    input.disabled=!selected(el.elements).some(id=>Object.hasOwn(g.lists,id));
+    if(input.disabled)input.checked=false;
+   };
+   for(const input of $$('input[type=checkbox]',el))input.oninput=sync;
+   el.elements.policyName.onchange=e=>{
+    if(!discard()){e.target.value=String(index);return}
+    show(Number(e.target.value));
+   };
+   sync();decorateFields(el);
+  }
+  show(focus.group?groups.findIndex(g=>g.name===focus.group):0);
+ }
+ function changeSummary(item){
+  const first=item.first;
+  return '<time>'+E(date(item.at))+'</time><span><strong>'+(item.reverted?t('Возврат · ','Reversal · '):'')+E(controlTopics[item.kind]||item.kind)+'</strong><br>'+
+   E(uiText(first.name))+' · '+E(uiText(first.before)||'—')+' → '+E(uiText(first.after)||'—')+
+   (item.count>1?' · +'+(item.count-1):'')+'</span>';
+ }
+ function changeHistory(section,history,run,selected){
+  const items=history.items||[];
+  if(history.unavailable||selected&&!items.some(item=>item.id===selected)){
+   section.innerHTML=note(t('История изменилась или недоступна. Обновите карту сети.','History changed or is unavailable. Refresh the network map.'),true);return;
+  }
+  section.innerHTML=note(t('Здесь показаны подтверждённые изменения с этой панели. Возврат создаст новый план только для затронутых настроек. При расхождении проверка остановится. После применения подтвердите связь в течение двух минут.','Confirmed changes from this panel. Reversing creates a new plan for the affected settings only. Conflicting edits stop the review. After applying, confirm connectivity within two minutes.'))+
+   (items.length?'<ul class="fleet-events">'+items.map((item,i)=>'<li>'+changeSummary(item)+'<button type="button" data-revert="'+i+'">'+t('Проверить возврат','Review reversal')+'</button></li>').join('')+'</ul>':note(t('Подтверждённых изменений пока нет.','No confirmed changes yet.')));
+  for(const button of $$('[data-revert]',section)){
+   const item=items[Number(button.dataset.revert)];
+   button.onclick=()=>{if(button.isConnected)run('revert',{id:item.id},()=>item.id)};
+   if(item.id===selected)button.focus();
+  }
  }
  function copyPolicy(state,r,section,n,form,readView,live,scope){
   const sources=peerList(state.s).filter(x=>x.id!==r.id&&(x===state.s.self||x.online&&canRead(x)&&x.role==='admin'));
@@ -912,6 +976,162 @@ const fleetPanel=(()=>{
    state.body.innerHTML=backLink(state)+'<div data-publication-control></div>';
    void control(state,r,$('[data-publication-control]',state.body),item?'list':'routes','',item?.id||'');
   };
+ }
+ // This is a containment map, not a guess about peer-to-peer paths.
+ // Keep every client under its reported router, even for overlapping LANs.
+ async function networkMap(state){
+  const {s,body}=state,scope=startExtra(state),routers=peerList(s);
+  const records=routers.map((node,i)=>({node,i,local:node===s.self,clients:[],ready:false}));
+  const queue=records.filter(x=>x.local||s.ready&&x.node.online&&canRead(x.node));
+  const selected=new Set();
+  const valid=()=>scope.alive()&&!state.busy&&!preparingPlan&&!pendingPlan;
+  const read=(path,node)=>api(path,{realm:s.realm,source:node.id},AbortSignal.any([scope.abort.signal,AbortSignal.timeout(30000)]));
+  body.innerHTML='<div class="section-heading"><h2>'+aggregateTitles.map+'</h2><span role="status" data-map-progress></span></div>'+
+   note(t('Выберите роутеры для сравнения и синхронизации. Клиенты сгруппированы по локальной сети каждого роутера. Линии показывают принадлежность, а путь трафика может отличаться.','Select routers to compare and synchronize. Clients are grouped under their own LAN. Lines indicate membership, not traffic paths.'))+
+   (s.truncated?note(t('Показана часть роутеров','Showing a subset of routers')+' · '+s.peers.length+' / '+s.choices.length,true):'')+
+   '<div class="fleet-map-tools"><label>'+t('Поиск по сети','Search network')+'<input type="search" data-map-query maxlength="160" placeholder="'+t('Роутер, имя, IP, MAC, сегмент','Router, name, IP, MAC, segment')+'"></label>'+
+   '<button type="button" disabled data-map-show="compare">'+t('Сравнить','Compare')+'</button>'+
+   '<button type="button" disabled data-map-sync>'+t('Синхронизировать','Synchronize')+'</button>'+
+   '<button type="button" disabled data-map-show="history">'+controlTopics.history+'</button></div>'+
+   '<p class="muted" data-map-choice role="status"></p><div data-map-result></div>'+
+   '<div class="fleet-map-network"><strong>Tailscale</strong></div><div class="fleet-map-grid">'+
+    records.map(x=>'<section class="fleet-map-node" data-map-router="'+x.i+'"></section>').join('')+'</div>';
+  const cards=$$('[data-map-router]',body),query=$('[data-map-query]',body),output=$('[data-map-result]',body);
+  const progress=$('[data-map-progress]',body),compare=$('[data-map-show=compare]',body),sync=$('[data-map-sync]',body);
+  const open=(x,topic,focus={})=>{
+   if(!valid()||!x.control)return;
+   leaveExtra(state);
+   state.selected=x.node.id;state.view='control';
+   body.innerHTML=backLink(state)+'<div data-map-control></div>';
+   void control(state,x.node,$('[data-map-control]',body),topic,'','',focus);
+  };
+  const chosen=()=>records.filter(x=>selected.has(x));
+  const update=()=>{
+   const list=chosen();
+   sync.disabled=list.length<2||!s.ready||list.some(x=>!x.control||x.control.pending||!x.node.online);
+   compare.disabled=list.length<2||typeof panelPerformance==='undefined';
+   $('[data-map-choice]',body).textContent=t('Выбрано','Selected')+' · '+list.length+
+    (list.length>=2&&sync.disabled?' · '+t('Для синхронизации нужны доступ администратора на всех выбранных роутерах и отсутствие пробных изменений.','Synchronization requires administrator access and no pending trials on all selected routers.'):'');
+  };
+  const action=(key,title)=>'<button type="button" class="text-link" data-map-action="'+key+'">'+E(title)+'</button>';
+  const includes=(q,...values)=>values.join(' ').toLowerCase().includes(q);
+  function drawClients(x){
+   const card=cards[x.i],root=$('[data-map-clients]',card),q=query.value.toLowerCase().trim();
+   const all=!q||includes(q,label(x.node),x.node.ip);
+   const rows=all?x.clients:x.clients.filter(c=>includes(q,c.name,c.ip,c.mac,c.segment));
+   card.hidden=!all&&!rows.length&&!selected.has(x);
+   if(!root)return;
+   const count=x.expanded||q?rows.length:8,shown=rows.slice(0,count);
+   const devices=x.control?.network?.devices||[];
+   root.innerHTML=shown.map((c,i)=>{
+    const id=c.ip+' '+String(c.mac||'').toLowerCase();
+    const device=devices.find(d=>d.id===id);
+    const title=c.online?t('В сети','Online'):t('Не в сети','Offline');
+    return '<details><summary>'+dot(c.online)+E(c.name||c.ip||c.mac)+'<small>'+E(c.ip||'—')+' · '+title+'</small></summary>'+
+     '<div>'+E(c.mac||'—')+'<br>'+E(c.segment||'—')+'</div>'+
+     (device?'<button type="button" class="text-link" data-map-client="'+i+'">'+controlTopics.device+'</button>':'')+
+     (wakeable(x.node,c)?'<button type="button" class="text-link" data-map-wake="'+i+'">'+t('Разбудить по сети','Wake on LAN')+'</button>':'')+'</details>';
+   }).join('')+(rows.length>8&&!q?'<button type="button" class="text-link" data-map-more>'+(x.expanded?t('Свернуть','Collapse'):t('Все клиенты','All clients')+' · '+rows.length)+'</button>':'');
+   for(const button of $$('[data-map-client]',root)){
+    const c=shown[Number(button.dataset.mapClient)];
+    button.onclick=()=>open(x,'device',{device:c.ip+' '+c.mac.toLowerCase()});
+   }
+   for(const button of $$('[data-map-wake]',root))bindWake(state,button,x.node,shown[Number(button.dataset.mapWake)]);
+   const more=$('[data-map-more]',root);
+   if(more)more.onclick=()=>{x.expanded=!x.expanded;drawClients(x);$('[data-map-more]',root)?.focus()};
+  }
+  function drawRouter(x){
+   const r=x.node,card=cards[x.i],view=x.control,auth=x.local||r.role==='admin';
+   const status=x.local?t('Этот роутер','This router'):statusText(r),up=x.ready&&r.online;
+   const title=x.ready?'<button class="text-link" type="button" data-fleet-open="'+E(r.id)+'">'+E(label(r))+'</button>':'<strong>'+E(label(r))+'</strong>';
+   card.innerHTML='<header>'+dot(up)+'<div>'+title+'<small>'+E(r.ip)+' · '+E(status)+'</small></div></header>'+
+    (x.loading?note(waiting):!x.ready?note(t('Клиенты недоступны','Clients unavailable')):
+     '<label class="fleet-map-select"><input type="checkbox" data-map-select="'+x.i+'" '+(r.online?'':'disabled')+'><span>'+t('Выбрать','Select')+' · '+E(label(r))+'</span></label>'+
+     (view?'<div class="fleet-map-links">'+(view.pending?action('settings',t('Проверить изменения','Check changes')):
+      action('settings',adminTitle)+action('copy',controlTopics.copy)+
+      (view.network.access?action('devices',controlTopics.devices)+action('policy',controlTopics.policy):'')+
+      (view.network.access&&view.history?action('group',controlTopics.group):''))+
+      (view.history?action('history',controlTopics.history):'')+'</div>':auth?note(t('Настройки недоступны','Settings unavailable')):'')+
+     (x.failed?note(t('Не удалось получить клиентов LAN','Could not read LAN clients'),true):
+     '<strong class="fleet-map-count">LAN · '+x.clients.filter(c=>c.online).length+' / '+x.clients.length+' '+t('в сети','online')+'</strong>'+
+     (x.total>x.clients.length?note(t('Всего клиентов','Total clients')+' · '+x.total):'')+'<div data-map-clients></div>'));
+   const box=$('[data-map-select]',card);
+   if(box)box.onchange=()=>{
+    if(box.checked)selected.add(x);else selected.delete(x);
+    output.replaceChildren();update();drawClients(x);
+   };
+   for(const b of $$('[data-map-action]',card))b.onclick=()=>open(x,b.dataset.mapAction);
+   drawClients(x);
+  }
+  for(const x of records){x.loading=queue.includes(x);drawRouter(x)}
+  query.oninput=()=>records.forEach(drawClients);
+  function results(mode){
+   if(!valid())return;
+   const chosenRows=chosen();
+   output.innerHTML='<button type="button" class="text-link" data-map-close>'+t('Закрыть','Close')+'</button><div data-map-panel></div>';
+   const panel=$('[data-map-panel]',output),close=$('[data-map-close]',output);
+   close.onclick=()=>{output.replaceChildren();$('[data-map-show='+mode+']',body)?.focus()};
+   if(mode==='compare'){
+    if(compare.disabled)return;
+    panelPerformance.fleet(panel,chosenRows.map(x=>({
+     name:label(x.node),status:statusText(x.node),ready:x.ready,performance:x.report?.performance
+    })));
+   }else{
+    const list=chosenRows.length?chosenRows:records;
+    const items=list.flatMap(x=>(x.control?.history?.items||[]).map(item=>({x,item}))).sort((a,b)=>b.item.at-a.item.at);
+    const skipped=list.filter(x=>!x.control?.history||x.control.history.unavailable);
+    panel.innerHTML='<h3>'+controlTopics.history+'</h3>'+note(t('Подтверждённые операции этой панели. Для возврата откройте нужную запись и проверьте новый план.','Confirmed operations from this panel. Open an entry to review a new reversal plan.'))+
+     (skipped.length?note(t('История недоступна','History unavailable')+' · '+skipped.map(x=>label(x.node)).join(', ')):'')+'<div data-map-events></div>';
+    pages($('[data-map-events]',panel),items,(root,rows)=>{
+     root.innerHTML='<ul class="fleet-events">'+rows.map(({x,item},i)=>'<li><b>'+E(label(x.node))+'</b>'+changeSummary(item)+'<button type="button" data-map-history="'+i+'">'+t('Открыть','Open')+'</button></li>').join('')+'</ul>';
+     for(const btn of $$('[data-map-history]',root))btn.onclick=()=>{
+      const {x,item}=rows[Number(btn.dataset.mapHistory)];open(x,'history',{history:item.id});
+     };
+    });
+   }
+   close.focus();
+  }
+  for(const btn of $$('[data-map-show]',body))btn.onclick=()=>results(btn.dataset.mapShow);
+  sync.onclick=()=>{
+   if(!valid()||sync.disabled)return;
+   state.batchSelection=chosen().map(x=>x.node.id);
+   state.tab='batch';draw(state);
+  };
+  decorateFields(body);update();
+  const total=queue.length;
+  let done=0;
+  const report=()=>{progress.textContent=t('Проверено','Checked')+' · '+done+' / '+total};
+  report();
+  async function collect(){
+   while(scope.alive()&&queue.length){
+    const x=queue.shift(),r=x.node;
+    try{
+     const v=await read('/api/fleet-read',r);
+     if(!scope.alive())return;
+     if(v?.id!==r.id||v.ip!==r.ip||!canRead(v)||v.role!==r.role||!v.report)continue;
+     x.ready=true;x.report=v.report;
+     const {clients=[],client_count:count,clients_error:failed}=v.report;
+     x.failed=failed||!Array.isArray(clients)||!Number.isInteger(count)||clients.length!==Math.min(count,256);
+     if(!x.failed){
+      x.total=count;
+      x.clients=clients.slice().sort((a,b)=>Number(b.online)-Number(a.online));
+     }
+     if(x.local||r.role==='admin'){
+      const control=checkView(await read('/api/fleet-control',r),r.id);
+      if(control.pending!==undefined)x.control=control;
+     }
+    }catch{/* Keep unavailable routers visible and isolate failures. */}
+    finally{
+     if(scope.alive()){x.loading=false;done++;report();drawRouter(x)}
+    }
+   }
+  }
+  await Promise.all(Array.from({length:Math.min(3,queue.length)},collect));
+  if(scope.alive()){
+   scope.done=Date.now();
+   $('[data-map-show=history]',body).disabled=false;
+   update();
+  }
  }
  async function aggregate(state,publish){
   const scope=startExtra(state),{body,s}=state;
@@ -1443,6 +1663,7 @@ const fleetPanel=(()=>{
   if(tab==='access')access(state);
   else if(tab==='updates')updates(state);
   else if(tab==='journal')void journal(state);
+  else if(tab==='map')void networkMap(state);
   else if(tab==='dns')void dnsOverview(state);
   else if(Object.hasOwn(aggregateTitles,tab))void aggregate(state,tab==='publications');
   else if(tab==='performance'){
@@ -1455,7 +1676,9 @@ const fleetPanel=(()=>{
   else if(tab==='batch'){
    const scope=startExtra(state);
    body.replaceChildren();
-   trackExtra(scope,fleetBatch.mount(body,{state:s,alive:scope.alive,refresh:()=>{if(scope.alive())void read(state)}}));
+   const selectedIDs=state.batchSelection;
+   state.batchSelection=null;
+   trackExtra(scope,fleetBatch.mount(body,{state:s,selectedIDs,alive:scope.alive,refresh:()=>{if(scope.alive())void read(state)}}));
   }
   else body.innerHTML=overview(s,state.expanded);
   if(expandedMenus.size)for(const menu of $$('.fleet-quick',body))menu.open=expandedMenus.has(menu.dataset.router);

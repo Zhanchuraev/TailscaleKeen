@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -29,15 +30,22 @@ type usbPlanRuntime struct {
 	cancel  context.CancelFunc
 }
 type usbPlanSpec struct {
-	Kind   string            `json:"kind"`
-	Label  string            `json:"label"`
-	Volume string            `json:"volume"`
-	Path   string            `json:"path"`
-	Source usbSnapshotSource `json:"source"`
-	Hours  int               `json:"hours"`
-	Days   int               `json:"days"`
+	Resume     bool              `json:"resume,omitempty"`
+	Conflict   string            `json:"conflict,omitempty"`
+	Keep       int               `json:"keep,omitempty"`
+	QuotaMiB   int               `json:"quota_mib,omitempty"`
+	ExpireDays int               `json:"expire_days,omitempty"`
+	VPS        bool              `json:"vps,omitempty"`
+	Kind       string            `json:"kind"`
+	Label      string            `json:"label"`
+	Volume     string            `json:"volume"`
+	Path       string            `json:"path"`
+	Source     usbSnapshotSource `json:"source"`
+	Hours      int               `json:"hours"`
+	Days       int               `json:"days"`
 }
 type usbVersion struct {
+	Remote   string `json:"remote,omitempty"`
 	Name     string `json:"name"`
 	At       int64  `json:"at"`
 	Bytes    int64  `json:"bytes"`
@@ -48,14 +56,17 @@ type usbVersion struct {
 }
 type usbPlan struct {
 	usbPlanSpec
-	ID       string           `json:"id"`
-	Paused   bool             `json:"paused"`
-	Next     int64            `json:"next"`
-	Last     int64            `json:"last"`
-	Status   string           `json:"status"`
-	Versions []usbVersion     `json:"versions,omitempty"`
-	Cleaned  int              `json:"cleaned,omitempty"`
-	Seen     map[string]int64 `json:"seen,omitempty"`
+	Binding   string           `json:"binding,omitempty"`
+	Copied    int              `json:"copied,omitempty"`
+	Conflicts int              `json:"conflicts,omitempty"`
+	ID        string           `json:"id"`
+	Paused    bool             `json:"paused"`
+	Next      int64            `json:"next"`
+	Last      int64            `json:"last"`
+	Status    string           `json:"status"`
+	Versions  []usbVersion     `json:"versions,omitempty"`
+	Cleaned   int              `json:"cleaned,omitempty"`
+	Seen      map[string]int64 `json:"seen,omitempty"`
 }
 type usbPlanStore struct {
 	Format int       `json:"format"`
@@ -68,6 +79,16 @@ func (spec usbPlanSpec) valid() bool {
 		return false
 	}
 	src := spec.Source
+	if spec.Kind != "backup" && spec.Kind != "sync" {
+		if spec.Keep != 0 || spec.QuotaMiB != 0 || spec.ExpireDays != 0 || spec.VPS || spec.Resume {
+			return false
+		}
+	} else if spec.Keep < 0 || spec.Keep > usbVersionCount || spec.QuotaMiB < 0 || spec.QuotaMiB > 8192 || !slices.Contains([]int{0, 7, 30, 90}, spec.ExpireDays) || spec.VPS && spec.ExpireDays != 0 {
+		return false
+	}
+	if spec.Kind != "exchange" && spec.Conflict != "" {
+		return false
+	}
 	if spec.Kind == "cleanup" {
 		return spec.Hours == 24 && (spec.Days == 7 || spec.Days == 30 || spec.Days == 90) && src == (usbSnapshotSource{})
 	}
@@ -75,6 +96,8 @@ func (spec usbPlanSpec) valid() bool {
 		return false
 	}
 	switch spec.Kind {
+	case "exchange":
+		return spec.Path != "" && spec.Path != usbEntware && src.Path != usbEntware && src.Directory && lanPeerID.MatchString(src.Peer) && serviceScopeRE.MatchString(src.Realm) && (spec.Conflict == "skip" || spec.Conflict == "both")
 	case "shared", "sync":
 		return src.Directory && lanPeerID.MatchString(src.Peer) && serviceScopeRE.MatchString(src.Realm) && (spec.Kind != "shared" || spec.Hours == 0)
 	case "backup":
@@ -85,11 +108,17 @@ func (spec usbPlanSpec) valid() bool {
 	return false
 }
 func (p usbPlan) valid() bool {
+	if p.VPS != usbIdentity.MatchString(p.Binding) || !p.VPS && p.Binding != "" {
+		return false
+	}
 	if !p.usbPlanSpec.valid() || !usbTrashKey.MatchString(p.ID) || len(p.Seen) > usbPageSize || len(p.Versions) > usbVersionCount || p.Next < 0 || p.Last < 0 {
 		return false
 	}
 	var n int64
 	for _, v := range p.Versions {
+		if v.Remote != "" && (!p.VPS || !usbDAVName.MatchString(v.Remote)) {
+			return false
+		}
 		if v.Output != "" && !usbIdentity.MatchString(v.Output) {
 			return false
 		}
@@ -103,7 +132,19 @@ func (p usbPlan) valid() bool {
 			return false
 		}
 	}
-	return n <= usbVersionBytes
+	return n <= p.byteLimit() && len(p.Versions) <= p.versionLimit()
+}
+func (p usbPlanSpec) byteLimit() int64 {
+	if p.QuotaMiB == 0 {
+		return usbVersionBytes
+	}
+	return int64(p.QuotaMiB) << 20
+}
+func (p usbPlanSpec) versionLimit() int {
+	if p.Keep == 0 {
+		return usbVersionCount
+	}
+	return p.Keep
 }
 func (s usbPlanStore) revision() string { return policyRevision(M{"plans": s}) }
 func (s usbPlanStore) find(id string) *usbPlan {
@@ -154,6 +195,7 @@ func (a *App) usbPlanView(s usbPlanStore) M {
 	plans := slices.Clone(s.Plans)
 	for i := range plans {
 		plans[i].Seen = nil
+		plans[i].Binding = ""
 	}
 	return M{"plans": plans, "running": a.usbFetch.plans.running, "revision": s.revision()}
 }
@@ -196,6 +238,18 @@ func (a *App) usbPlanPreview(ctx context.Context, s usbPlanStore, p M, disks usb
 		return spec, nil, E("usb_changed", 409)
 	}
 	proof := M{"rev": s.revision(), "spec": spec, "directory": v.managerStamp(spec.Path, st)}
+	if spec.VPS {
+		cfg, binding, e := a.usbVPSConfig("")
+		if e != nil {
+			return spec, nil, e
+		}
+		proof["binding"] = binding
+		endpoint, err := url.Parse(cfg.URL)
+		if err != nil || endpoint.Scheme != "https" || endpoint.User != nil || endpoint.Host == "" {
+			return spec, nil, E("usb_vps", 409)
+		}
+		proof["storage"] = endpoint.Host
+	}
 	var size int64
 	count := 0
 	if spec.Kind == "cleanup" {
@@ -224,6 +278,19 @@ func (a *App) usbPlanPreview(ctx context.Context, s usbPlanStore, p M, disks usb
 			size, count = index.Bytes, len(index.Entries)
 			proof["source"] = index.revision()
 			dest := path.Join(spec.Path, spec.Label+"-20060101-000000-00000000")
+			if spec.Kind == "exchange" {
+				dest = spec.Path
+				local := usbSnapshotReader{disk: v, usbSnapshotSource: usbSnapshotSource{Volume: v.ID, Path: dest, Directory: true}}
+				localIndex, e := local.index(ctx)
+				if e != nil {
+					return spec, nil, e
+				}
+				proof["local"] = localIndex.revision()
+				proof["outgoing"] = len(localIndex.Entries)
+			}
+			if size > spec.byteLimit() {
+				return spec, nil, E("usb_quota", 409)
+			}
 			if !v.allows(dest) || a.svc.dropUSBConflict(v.ID, dest) || !a.files.drivePrivate(v, dest) {
 				return spec, nil, E("usb_conflict", 403)
 			}
@@ -232,12 +299,16 @@ func (a *App) usbPlanPreview(ctx context.Context, s usbPlanStore, p M, disks usb
 					return spec, nil, invalid
 				}
 			}
-			if e = dropUSBCheckSpace(parent, size, v.Base != ""); e != nil {
+			required := size
+			if spec.Resume {
+				required *= 2
+			}
+			if e = dropUSBCheckSpace(parent, required, v.Base != ""); e != nil {
 				return spec, nil, e
 			}
 		}
 	}
-	return spec, M{"proof": policyRevision(proof), "bytes": size, "count": count}, nil
+	return spec, M{"proof": policyRevision(proof), "bytes": size, "count": count, "outgoing": proof["outgoing"], "storage": proof["storage"], "binding": proof["binding"]}, nil
 }
 
 func (a *App) usbPlanAction(ctx context.Context, session *Session, q M, disks usbDiskReader) (M, error) {
@@ -282,7 +353,7 @@ func (a *App) usbPlanAction(ctx context.Context, session *Session, q M, disks us
 		if e != nil || latest.revision() != s.revision() || a.stopping.Load() || a.svc.updateActive() {
 			return nil, changed
 		}
-		plan := usbPlan{usbPlanSpec: spec, ID: randHex(16), Status: "idle"}
+		plan := usbPlan{usbPlanSpec: spec, ID: randHex(16), Status: "idle", Binding: gs(preview, "binding")}
 		if spec.Hours > 0 {
 			plan.Next = time.Now().Unix()
 		}
@@ -294,7 +365,7 @@ func (a *App) usbPlanAction(ctx context.Context, session *Session, q M, disks us
 	}
 	defer rt.mu.Unlock()
 	plan := s.find(gs(q, "id"))
-	if plan == nil || q["confirm"] != true || len(q) != 4 && action != "plan-restore" {
+	if plan == nil || q["confirm"] != true || len(q) != 4 && action != "plan-restore" && action != "plan-vps-restore" {
 		return nil, E("usb_invalid")
 	}
 	if action == "plan-stop" && rt.running == plan.ID && rt.cancel != nil {
@@ -309,22 +380,25 @@ func (a *App) usbPlanAction(ctx context.Context, session *Session, q M, disks us
 		id := plan.ID
 		s.Plans = slices.DeleteFunc(s.Plans, func(p usbPlan) bool { return p.ID == id })
 	case "plan-pause":
-		if plan.Hours == 0 {
+		if plan.Hours == 0 && plan.Kind != "exchange" {
 			return nil, E("usb_invalid")
 		}
 		plan.Paused = !plan.Paused
 		if !plan.Paused {
 			plan.Next = time.Now().Unix()
 		}
-	case "plan-run", "plan-restore":
+	case "plan-run", "plan-restore", "plan-vps-restore":
 		restore := ""
-		if plan.Kind == "shared" {
+		if plan.Kind == "shared" || plan.Kind == "exchange" && plan.Paused {
 			return nil, E("usb_invalid")
 		}
-		if action == "plan-restore" {
+		if action == "plan-restore" || action == "plan-vps-restore" {
 			restore = gs(q, "version")
-			if len(q) != 5 || !slices.ContainsFunc(plan.Versions, func(v usbVersion) bool { return v.Name == restore }) {
+			if len(q) != 5 || !slices.ContainsFunc(plan.Versions, func(v usbVersion) bool { return v.Name == restore && (action == "plan-restore" || v.Remote != "") }) {
 				return nil, E("usb_invalid")
+			}
+			if action == "plan-vps-restore" {
+				restore = "vps:" + restore
 			}
 		}
 		return a.enqueueUSB(session, "snapshot", func(ctx context.Context, j *usbFetchJob) error {

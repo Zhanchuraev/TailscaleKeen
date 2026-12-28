@@ -287,6 +287,7 @@ const panelMonitor=(()=>{
   ha_backup_down:t('Второй узел недоступен','Other router unavailable'),
   ha_probe:t('Адрес проверки не ответил','Probe address did not respond'),
   dns:t('Разрешение имён DNS','DNS resolution'),
+  wan_pressure:t('Снижение трафика при высокой нагрузке или температуре','Traffic fell with high load or temperature'),
   magic:'MagicDNS',mtu:t('MTU туннеля','Tunnel MTU'),derp:'DERP',
   key_soon:t('Скоро истекает ключ','Key expires within 14 days'),
   key_expired:t('Срок действия ключа','Key expiration')

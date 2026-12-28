@@ -140,6 +140,10 @@ func (s *Service) fleetNetDevicePlan(snap, values, record, undo M) ([]M, error) 
 	if e != nil {
 		return nil, e
 	}
+	return s.fleetValidateLAN(snap, prior, patch, record, undo, changes)
+}
+
+func (s *Service) fleetValidateLAN(snap, prior, patch, record, undo M, changes []M) ([]M, error) {
 	// Match the native LAN planner, including neighbour checks, group limits,
 	// selector validation, DNS dependencies and currently available bridges.
 	n := networkRuntime{Service: s, exec: run, hookRoot: "/"}

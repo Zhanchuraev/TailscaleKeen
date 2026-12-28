@@ -131,6 +131,42 @@ func fleetClientIDs(raw any) ([]string, bool) {
 	return ids, ok && len(ids) > 0 && len(ids) <= 16 && len(netUnique(ids)) == len(ids)
 }
 
+// Only an existing selected group can be narrowed here. A missing filter
+// means all lists, so never synthesize or omit a retained source's filter.
+func fleetGroupSelection(lan, values M) (M, error) {
+	name := gs(values, "name")
+	keep, ok := lanGroupStrings(values["sources"])
+	bad := E(fleetNetInvalid)
+	if len(values) != 3 || !ok || !fleetNetBooleans(values, "dns") || !slices.Equal(keep, netUnique(keep)) {
+		return nil, bad
+	}
+	access := fleetLANAccess(lan)
+	ids, ok := fleetClientIDs(gm(access, "members")[name])
+	if !ok {
+		return nil, bad
+	}
+	for _, g := range nativeMaps(access["policies"]) {
+		if gs(g, "name") != name {
+			continue
+		}
+		lists := M{}
+		for _, id := range keep {
+			if !slices.Contains(strList(g["sources"]), id) {
+				return nil, bad
+			}
+			if keys, exists := gm(g, "lists")[id]; exists {
+				lists[id] = keys
+			}
+		}
+		next := M{"name": name, "sources": keep, "lists": lists, "dns": values["dns"]}
+		if !fleetPolicyValid(next) {
+			return nil, bad
+		}
+		return M{"policy": next, "ids": ids}, nil
+	}
+	return nil, bad
+}
+
 // All rows pass the same checks as individual edits. Nothing is written
 // until the entire combined policy passes the native LAN planner.
 func fleetBatchPatch(lan, values M) (M, []M, error) {

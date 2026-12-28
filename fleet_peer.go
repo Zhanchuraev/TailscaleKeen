@@ -27,6 +27,7 @@ type fleetThermalKey struct{}
 type fleetRecoveryKey struct{}
 type fleetPerformanceKey struct{}
 type fleetLANKey struct{}
+type fleetHistoryKey struct{}
 
 func (v *fleetReport) limitFeatures(ctx context.Context) {
 	if ctx.Value(fleetPerformanceKey{}) != true {
@@ -183,6 +184,9 @@ func (a *App) serveFleetPeer(r *http.Request) reply {
 		return no
 	}
 	ctx := r.Context()
+	if r.Header.Get("X-Fleet-History") == "1" {
+		ctx = context.WithValue(ctx, fleetHistoryKey{}, true)
+	}
 	if r.Header.Get("X-Fleet-LAN") == "1" {
 		ctx = context.WithValue(ctx, fleetLANKey{}, true)
 	}
@@ -373,6 +377,7 @@ func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port in
 	req.Header.Set("X-Fleet-Performance", "1")
 	req.Header.Set("X-Fleet-Extras", "1")
 	req.Header.Set("X-Fleet-LAN", "1")
+	req.Header.Set("X-Fleet-History", "1")
 	req.Header.Set("Content-Type", "application/json")
 	// RoundTrip never follows redirects and never retries this POST.
 	resp, e := transport.RoundTrip(req)

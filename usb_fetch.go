@@ -197,6 +197,7 @@ func usbFetchHTTPS(client *http.Client, raw string) usbFetchOpen {
 }
 
 type usbFetchBody struct {
+	failFast bool // scheduled pulls resume on next run, without waiting for a browser
 	ctx      context.Context
 	job      *usbFetchJob
 	open     usbFetchOpen
@@ -283,7 +284,7 @@ func (b *usbFetchBody) Read(buf []byte) (int, error) {
 			if j.phase != "stopping" {
 				j.phase = "checking"
 			}
-		case e != nil && j.received < j.total && j.canResume && b.ctx.Err() == nil && !errors.Is(e, errUSBSource):
+		case e != nil && j.received < j.total && j.canResume && !b.failFast && b.ctx.Err() == nil && !errors.Is(e, errUSBSource):
 			if j.phase == "running" {
 				j.phase = "interrupted"
 			}
@@ -463,7 +464,7 @@ func (f *usbFetchState) drain(job *usbFetchJob) {
 			job.failure = "usb_source"
 			if e, ok := asError(err); ok {
 				switch e.Msg {
-				case "usb_archive", "usb_conflict", "usb_changed", "usb_pending", "usb_exists", "usb_checkpoint", "usb_quota", "usb_busy":
+				case "usb_archive", "usb_conflict", "usb_changed", "usb_pending", "usb_exists", "usb_checkpoint", "usb_quota", "usb_busy", "usb_vps", "usb_pair":
 					job.failure = e.Msg
 				case dropUSBExists:
 					job.failure = "usb_exists"

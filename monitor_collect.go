@@ -386,9 +386,11 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 	var lan []routerClient
 	var lanOK bool
 	var uplinks M
+	var wan map[string]providerSample
 	if s.state == liveState {
 		lan, lanOK = monitorHotspot(ctx)
 		uplinks = readUplinkStatus(ctx)
+		wan = sampleWAN(ctx, uplinks)
 	}
 	m.historyMu.Lock()
 	defer m.historyMu.Unlock()
@@ -404,6 +406,7 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 	p.resources = &resources
 	h.add(at, p, monitorCounts(iface, metrics))
 	h.links.record(at.Unix(), snap, uplinks)
+	h.links.recordRates(at.Unix(), wan, resources, &h.events)
 	h.devices.sample(at.Unix(), realm, snap, lan, lanOK)
 	s.persistMonitor(h, false)
 	h.events.observe(at, snap, routing)

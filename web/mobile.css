@@ -118,3 +118,40 @@
  .route-sync :is(summary,button){min-height:44px;align-content:center}
  .route-sync .route-sync-grid{display:grid;grid-template-columns:minmax(0,1fr)}
 }
+
+/* Navigation stays usable with a reduced viewport and large text. */
+.nav-find{padding:12px 16px 4px;flex:none}
+.nav-find input[type=search]{height:36px;font-size:14px;width:100%;margin:0;background:var(--sidebar);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:0 12px}
+.nav-find input[type=search]:focus-visible{outline:2px solid var(--blue);outline-offset:-1px}
+.nav-find small{color:var(--muted);line-height:30px}
+#nav .nav-miss{display:none!important}
+#nav.nav-filtered .nav-group:not(.nav-hidden,.nav-miss) a:not(.nav-miss,.nav-hidden){display:flex}
+@media(min-width:761px){
+ .menu-collapsed .nav-find{display:none}
+ :root:not(.menu-collapsed) #nav.nav-compact a{min-height:30px;padding-block:4px}
+ :root:not(.menu-collapsed) #nav.nav-compact .nav-group-title{height:36px;padding-block:6px}
+}
+.tr-hops{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+.tr-hops span{display:inline-flex;align-items:center;gap:8px;max-width:100%;overflow-wrap:anywhere;line-height:22px;font-weight:500}
+.tr-hops span+span::before{content:'→';color:var(--link)}
+.wan-history{max-width:100%;overflow-wrap:anywhere}
+.wan-history[open]{max-height:min(50dvh,460px);overflow:auto;overscroll-behavior:contain}
+.wan-history>div{display:grid;grid-template-columns: minmax(0,1fr) minmax(0,1fr);align-items:center;gap:4px;padding:8px 0;border-top:1px solid var(--line)}
+.wan-history meter{width:100%;accent-color:var(--blue)}
+.wan-history :is(span,small){grid-column:1/-1}
+[data-rt-meter],[data-rt-times-0],#route-tools p{overflow-wrap:anywhere}
+@media(max-width:760px){
+ .nav-find input[type=search]{height:44px;font-size:16px}
+ #menu-layout[open]{max-height:calc(100dvh - 16px);padding:16px}
+ #menu-layout .dialog-actions{margin-top:8px}
+ #menu-layout .menu-choices{min-height:44px;overscroll-behavior:contain}
+ #menu-layout .dialog-actions>button{flex:1 1 auto}
+ dialog[open]{scroll-padding-block:12px;overscroll-behavior:contain}
+ dialog[open] :is(button,input,textarea,select){scroll-margin-block:12px}
+ dialog[open] .dialog-actions{padding-bottom:env(safe-area-inset-bottom,0px)}
+}
+@media(max-height:460px){
+ #menu-layout[open]{display:block;overflow:auto}
+ #menu-layout .menu-choices{overflow:visible}
+ .nav-find{padding-block:4px}
+}

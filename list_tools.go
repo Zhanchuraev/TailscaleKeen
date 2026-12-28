@@ -22,6 +22,7 @@ type probeRule struct {
 	Host    string `json:"host"`
 	Primary string `json:"primary"`
 	Backup  string `json:"backup"`
+	Smart   bool   `json:"smart,omitempty"`
 }
 type resolverSettings struct {
 	Enabled bool        `json:"enabled"`
@@ -44,12 +45,15 @@ type toolRuntime struct {
 	wake            chan struct{}
 }
 type sourceHealth struct {
-	Main     string `json:"main"`
-	Next     string `json:"backup"`
-	Errors   int    `json:"errors"`
-	Success  int    `json:"success"`
-	Switched bool   `json:"switched"`
-	Last     int64  `json:"last"`
+	Main      string `json:"main"`
+	Next      string `json:"backup"`
+	Errors    int    `json:"errors"`
+	Success   int    `json:"success"`
+	Switched  bool   `json:"switched"`
+	Last      int64  `json:"last"`
+	PrimaryMS int64  `json:"primary_ms"`
+	BackupMS  int64  `json:"backup_ms"`
+	Lead      int    `json:"lead"`
 }
 
 func (c resolverSettings) valid() bool {
@@ -232,6 +236,19 @@ func (s *Service) listTools(ctx context.Context, p M) (M, error) {
 		s.tools.mu.Lock()
 		defer s.tools.mu.Unlock()
 		return M{"revision": rev, "settings": c, "clients": clients, "primary": lan["public_primary"], "peers": labels, "pairs": pairs, "ports": slices.Clone(s.tools.ports), "health": maps.Clone(s.tools.health), "recent": slices.Clone(s.tools.journal), "totals": maps.Clone(s.tools.totals), "usage": s.tools.listUsage(time.Now().Unix())}, nil
+	case "traffic":
+		if len(p) != 3 {
+			return nil, E(dnsSettingsBad)
+		}
+		return s.listTraffic(ctx, snap, lan), nil
+	case "compare":
+		k, host, id := gs(p, "key"), gs(p, "host"), gs(p, "backup")
+		primary := gs(gm(lan, "public_primary"), k)
+		if len(p) != 6 || primary == "" || !validWebName(host) || !slices.Contains(pairs[k], id) {
+			return nil, E(dnsSettingsBad)
+		}
+		a, b := compareRoutes(ctx, primary, id, host, func(ctx context.Context, id, host string) routeTiming { return s.timedSource(ctx, realm, id, host) })
+		return M{"primary": a, "backup": b}, nil
 	case "clear":
 		if len(p) != 4 || !gb(p, "confirm") {
 			return nil, E(dnsSettingsBad)
@@ -382,12 +399,12 @@ func (s *Service) probeLists(ctx context.Context) {
 	rev := c.stamp()
 	// Reuse the result of a site check for all matching lists in this round.
 	var results sync.Map
-	probe := func(ctx context.Context, id, host string) string {
+	probe := func(ctx context.Context, id, host string) routeTiming {
 		key := [2]string{id, host}
 		if result, ok := results.Load(key); ok {
-			return result.(string)
+			return result.(routeTiming)
 		}
-		value := s.probeSource(ctx, realm, id, host)
+		value := s.timedSource(ctx, realm, id, host)
 		results.Store(key, value)
 		return value
 	}
@@ -402,16 +419,11 @@ func (s *Service) probeLists(ctx context.Context) {
 		if !valid || ctx.Err() != nil {
 			return
 		}
-		bounded, cancel := context.WithTimeout(ctx, 13*time.Second)
-		result := make(chan string, 1)
-		go func() { result <- probe(bounded, r.Primary, r.Host) }()
-		alt := probe(bounded, r.Backup, r.Host)
-		main := <-result
-		cancel()
+		main, alt := compareRoutes(ctx, r.Primary, r.Backup, r.Host, probe)
 		s.tools.mu.Lock()
 		if s.tools.revision == rev && s.tools.realm == realm {
 			old := s.tools.health[r.Key]
-			h := healthStep(old, main, alt, time.Now().Unix())
+			h := timedHealth(old, main, alt, r.Smart, time.Now().Unix())
 			s.tools.health[r.Key] = h
 		}
 		s.tools.mu.Unlock()

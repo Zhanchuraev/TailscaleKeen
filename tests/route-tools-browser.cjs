@@ -19,6 +19,8 @@ async function open(t,width,lang,role='owner'){
   assert.equal(q.realm,revision);calls.push(q);
   if(q.op==='view')return r.fulfill({json:view});
   assert.equal(q.revision,view.revision);
+  if(q.op==='compare')return r.fulfill({json:{primary:{state:'ok',ms:222},backup:{state:'ok',ms:111}}});
+  if(q.op==='traffic')return r.fulfill({json:{available:true,ambiguous:2,rows:[{name:key,via:'office <img>',down:123,up:60,flows:3,metered:2}]}});
   if(q.op==='test')return r.fulfill({json:{stage:'HTTPS',status:200,ip:'8.8.8.8',route:'wan',provider:'ISP',lists:['Video <x>'],resolver:'tls://dns.google'}});
   if(q.op==='save'&&q.confirm===true){
    view.settings=q.settings;view.revision='2'.repeat(64);view.ports=['127.0.0.1:42587'];
@@ -64,6 +66,15 @@ for(const [width,lang] of [[320,'ru'],[1024,'en']])test('list tools are lazy, ch
  assert.deepEqual(calls,[{op:'view',realm:revision},{op:'test',realm:revision,revision,host:'video.example.org'}]);
  assert.equal(state.plans.length,0);
  if(lang==='en')assert.doesNotMatch(await page.innerText('#route-tools'),/[а-яё]/i);
+ await page.selectOption('[data-rt-alt-0]','office');
+ await page.fill('[data-rt-site-0]',' Example.Org ');
+ await page.click('[data-rt-compare-0]');
+ await page.waitForFunction(()=>document.querySelector('[data-rt-times-0]').textContent.includes('222'));
+ assert.deepEqual(calls.at(-1),{op:'compare',realm:revision,revision,key,backup:'office',host:'example.org'});
+ await page.click('[data-rt-traffic]');
+ await page.waitForFunction(()=>document.querySelector('[data-rt-meter]').textContent.includes('123'));
+ assert.equal(await page.locator('[data-rt-meter] img').count(),0);
+ assert.match(await page.innerText('[data-rt-meter]'),/Video <home>/);
  await page.click('[data-rt-add]');
  for(const theme of ['light','dark']){
   await page.evaluate(theme=>applyTheme(theme),theme);
@@ -80,6 +91,7 @@ test('DNS and standby settings require confirmation, retain only selected client
  await page.fill('[data-server]',' tls://dns.google ');await page.fill('[data-ip]',' 8.8.8.8 ');
  await page.click('[data-rt-add]');await page.locator('[data-rt-rules] button').last().click();
  await page.selectOption('[data-rt-alt-0]','office');await page.fill('[data-rt-site-0]',' Example.Org ');
+ await page.check('[data-rt-smart-0]');
  page.once('dialog',d=>d.dismiss());await page.click('[data-rt-save]');
  assert.deepEqual(calls.map(q=>q.op),['view']);
  page.once('dialog',d=>d.accept());await page.click('[data-rt-save]');
@@ -87,7 +99,7 @@ test('DNS and standby settings require confirmation, retain only selected client
  assert.deepEqual(calls.map(q=>q.op),['view','save','view']);
  assert.deepEqual(calls[1].settings,{enabled:true,journal:true,clients:[lan],
   rules:[{domain:'video.example.org',server:'tls://dns.google',ip:'8.8.8.8'}],
-  checks:[{key,primary:'home',backup:'office',host:'example.org'}]});
+  checks:[{key,primary:'home',backup:'office',host:'example.org',smart:true}]});
  assert.equal(await page.inputValue('[data-rt-alt-0]'),'office');
  assert.match(await page.innerText('#route-tools'),/127\.0\.0\.1:42587/);
  page.once('dialog',d=>d.accept());await page.click('[data-rt-clear]');

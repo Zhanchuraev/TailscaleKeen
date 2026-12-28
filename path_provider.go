@@ -14,6 +14,9 @@ import (
 // Join on the local IPv4 assigned on both sides, never the default gateway,
 // a PPP peer or the highest-priority WAN. Keep only the display name.
 func trafficProviders(raw string, interfaces M) map[string]string {
+	return matchProviders(raw, interfaces, false)
+}
+func matchProviders(raw string, interfaces M, ids bool) map[string]string {
 	devices := map[netip.Addr]string{}
 	for line := range strings.Lines(raw) {
 		f := strings.Fields(line)
@@ -47,6 +50,9 @@ func trafficProviders(raw string, interfaces M) map[string]string {
 		name := routerClientLabel(gs(row, "description"))
 		if name == "" {
 			name = routerClientLabel(gs(row, "interface-name"))
+		}
+		if ids {
+			name = id
 		}
 		names[dev] = name
 	}

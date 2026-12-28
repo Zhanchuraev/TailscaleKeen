@@ -210,7 +210,7 @@ type usbSnapshotStream struct {
 	io.Closer
 }
 
-func (a *App) copySnapshot(ctx context.Context, r usbSnapshotReader, index usbSnapshotIndex, v usbVolume, dest string, match string, job *usbFetchJob) (string, error) {
+func (a *App) copySnapshot(ctx context.Context, r usbSnapshotReader, index usbSnapshotIndex, v usbVolume, dest string, match string, job *usbFetchJob, resume ...usbPlan) (string, error) {
 	// Record the digest while streaming. During recovery the same ordering and
 	// length-framed names make truncated, edited or swapped versions fail closed.
 	hash := sha256.New()
@@ -220,7 +220,15 @@ func (a *App) copySnapshot(ctx context.Context, r usbSnapshotReader, index usbSn
 		job.total = index.Bytes
 		job.mu.Unlock()
 	}
+	var cache usbSnapshotCache
+	defer cache.close()
+	cacheSum := sha256.New()
 	err := a.usbNewTree(ctx, v, dest, func(w *usbTreeWriter) error {
+		if len(resume) == 1 && resume[0].Resume && match == "" && index.Bytes > 0 {
+			if e := a.fillSnapshotCache(ctx, &cache, resume[0], r, index, v, job); e != nil {
+				return e
+			}
+		}
 		for _, row := range index.Entries {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -228,6 +236,9 @@ func (a *App) copySnapshot(ctx context.Context, r usbSnapshotReader, index usbSn
 			hash.Write(jsonBytes([]any{row.Name, row.Directory, row.Size}))
 			hash.Write([]byte{0})
 			e := w.add(row.Name, row.Directory, row.Size, func() (io.ReadCloser, error) {
+				if cache.file != nil {
+					return io.NopCloser(io.TeeReader(io.LimitReader(cache.file, row.Size), io.MultiWriter(hash, cacheSum))), nil
+				}
 				f, e := r.open(ctx, row)
 				if e != nil {
 					return nil, e
@@ -237,13 +248,16 @@ func (a *App) copySnapshot(ctx context.Context, r usbSnapshotReader, index usbSn
 			if e != nil {
 				return e
 			}
-			if job != nil {
+			if job != nil && cache.file == nil {
 				job.mu.Lock()
 				job.received += row.Size
 				job.mu.Unlock()
 			}
 		}
 		digest = hex.EncodeToString(hash.Sum(nil))
+		if cache.file != nil && hex.EncodeToString(cacheSum.Sum(nil)) != cache.digest {
+			return E("usb_checkpoint", 409)
+		}
 		if match != "" && match != digest {
 			return E("usb_changed", 409)
 		}
@@ -253,6 +267,9 @@ func (a *App) copySnapshot(ctx context.Context, r usbSnapshotReader, index usbSn
 		}
 		return nil
 	})
+	if err == nil {
+		cache.keep = false
+	}
 	return digest, err
 }
 

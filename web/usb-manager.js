@@ -7,7 +7,9 @@ const usbManager=(()=>{
  const t=serveText, endpoint='/api/usb-manager', limit=2**31;
  const messages={
   usb_plan_state:t('Не удалось прочитать или сохранить задания. Проверьте настройки и свободное место.','Cannot read or save plans. Check settings and free space.'),
-  usb_quota:t('Достигнут предел в 12 заданий, 12 версий или 8 ГиБ на задание. Файлы сохранены.','Limit reached. Up to 12 plans and 12 versions or 8 GiB per plan. Files were kept.'),
+  usb_quota:t('Проверьте квоту, число версий и размер папки. Существующие файлы сохранены.','Check the quota, version count and folder size. Existing files were kept.'),
+  usb_pair:t('Проверьте обе папки, разрешения USB, одинаковое правило конфликтов и паузу на обоих роутерах. После обрыва проверьте результат с обеих сторон.','Check both folders, USB grants, matching conflict policies and pause state on both routers. After an interruption check both sides.'),
+  usb_vps:t('Проверьте расписание WebDAV для резервных копий панели, профиль сети и доступ к VPS. Локальные версии сохраняются.','Check the panel backup WebDAV schedule, network profile and VPS access. Local versions stay on disk.'),
   usb_archive:t('Проверьте ZIP и имена файлов. До 512 объектов и 2 ГиБ. Ссылки, скрытые и системные файлы запрещены.','Check ZIP and file names. Up to 512 items and 2 GiB. No links, hidden or system files.'),
   usb_trash_full:t('Освободите место в корзине этой папки.','Free space in this folder’s trash.'),
   usb_checkpoint:t('Продолжение недоступно. Проверьте исходный файл и поддержку ETag и Range. Можно скачать заново без возобновления.','Cannot resume. Check the original file and ETag and Range support. You can download again without resuming.'),
@@ -260,7 +262,7 @@ const usbManager=(()=>{
     const list=await api(endpoint,{action:'trash-list',volume,path},AbortSignal.any([controller.signal,AbortSignal.timeout(30000)]));
     if(!live())return;
     rows.replaceChildren();
-    const items=[...(list.entries||[]),...(list.partials||[]).map(entry=>({...entry,name:entry.name||(entry.browser?t('Прерванная отправка из браузера','Interrupted browser upload'):t('Незавершённая загрузка','Incomplete download'))}))];
+    const items=[...(list.entries||[]),...(list.partials||[]).map(entry=>({...entry,name:entry.name||(entry.plan?t('Копия по заданию','Backup plan')+' · '+entry.plan:entry.browser?t('Прерванная отправка из браузера','Interrupted browser upload'):t('Незавершённая загрузка','Incomplete download'))}))];
     if(!items.length)rows.textContent=t('Корзина и список загрузок этой папки пусты.','Trash and downloads are empty in this folder.');
     else{
      const sum=items.reduce((n,x)=>n+(x.dir?0:x.size),0);
@@ -404,7 +406,8 @@ const usbManager=(()=>{
    const live=()=>alive()&&modal===controller&&dialog.open&&!controller.signal.aborted;
    const close=()=>{if(!transfer){controller.abort();dialog.close();dialog.replaceChildren()}};
    const title=t('Копии и общие папки','Backups and shared folders');
-   const kinds={backup:t('Резервная копия','Backup'),sync:t('Синхронизация','Folder sync'),shared:t('Общая папка','Shared folder'),cleanup:t('Автоочистка корзины','Automatic trash cleanup')};
+   const kinds={backup:t('Резервная копия','Backup'),sync:t('Копирование в одну сторону','One-way sync'),exchange:t('Двусторонняя синхронизация','Two-way sync'),shared:t('Общая папка','Shared folder'),cleanup:t('Автоочистка корзины','Automatic trash cleanup')};
+   const conflicts={skip:t('Пропустить разные файлы','Skip differing files'),both:t('Сохранить обе версии','Keep both versions')};
    const cadence=h=>h?t('Каждые ','Every ')+h+t(' ч',' h'):t('Вручную','Manual');
    const when=at=>new Date(at*1000).toLocaleString(panelLocale,{dateStyle:'short',timeStyle:'short'});
    const driveName=id=>drives.find(d=>d.id===id)?.name||('USB · '+id.slice(-6));
@@ -463,16 +466,20 @@ const usbManager=(()=>{
      get(body,'plan-clean').onclick=()=>edit({kind:'cleanup',source:{}});
     }
     for(const p of state.plans){
-     const card=document.createElement('section'),running=p.id===state.running,shared=p.kind==='shared',cleanup=p.kind==='cleanup';
+     const card=document.createElement('section'),running=p.id===state.running,shared=p.kind==='shared',cleanup=p.kind==='cleanup',exchange=p.kind==='exchange';
      card.className='fm-plan-card';
      const versions=(p.versions||[]).slice().reverse();
      const actions=(running?button('plan-stop',t('Остановить','Stop')):
-      (shared?'':button('plan-run',cleanup?t('Проверить срок','Check retention'):t('Запустить','Run now')))+
-      (p.hours?button('plan-pause',p.paused?t('Возобновить','Resume'):t('Пауза','Pause')):'')+button('plan-remove',t('Убрать задание','Remove plan'),'text-link'));
+      (shared||exchange&&p.paused?'':button('plan-run',cleanup?t('Проверить срок','Check retention'):(exchange||p.resume)&&p.last?t('Сверить и продолжить','Compare and resume'):t('Запустить','Run now')))+
+      (p.hours||exchange?button('plan-pause',p.paused?t('Возобновить','Resume'):t('Пауза','Pause')):'')+button('plan-remove',t('Убрать задание','Remove plan'),'text-link'));
      const status=running?t('Выполняется','Running'):statuses[p.status]||messages[p.status]||messages.usb_pending;
      card.innerHTML='<h3><bdi>'+E(p.label)+'</bdi></h3><div class="small muted">'+kinds[p.kind]+
       (cleanup?' · '+p.days+t(' дн.',' days'):shared?'':' · '+cadence(p.hours))+(p.paused?' · '+t('Пауза','Paused'):'')+'</div>'+
-      '<p class="small">'+(cleanup?'':sourceText(p.source)+(shared?'':' → '))+(shared?'':format(p))+'</p>'+
+      '<p class="small">'+(cleanup?'':sourceText(p.source)+(shared?'':exchange?' ↔ ':' → '))+(shared?'':format(p))+'</p>'+
+      (exchange?'<p class="small">'+conflicts[p.conflict]+' · '+t('Получено','Received')+' '+(p.copied||0)+' · '+t('Конфликтов','Conflicts')+' '+(p.conflicts||0)+'</p>':'')+
+      (p.expire_days?'<p class="small">'+t('В корзину через','Move to trash after')+' '+p.expire_days+t(' дн.',' days')+'</p>':'')+
+      (p.vps?'<p class="small">VPS · '+t('Подтверждено','Verified')+' '+versions.filter(v=>v.remote).length+' / '+versions.length+'</p>':'')+
+      (p.resume?'<p class="small">'+t('Продолжение после обрыва','Resume after interruption')+' · '+E(p.id.slice(0,8))+'</p>':'')+
       (shared?'':'<div role="status" class="small">'+E(status)+(p.last?' · '+when(p.last):'')+
        (cleanup&&p.last?' · '+t('Очищено','Purged')+' '+(p.cleaned||0):'')+(p.next&&!p.paused&&!running?'<br>'+t('Следующий запуск','Next run')+' · '+when(p.next):'')+'</div>')+
       '<div class="actions">'+(p.source.peer&&disk?button('plan-open',t('Открыть на роутере','Browse on router')):'')+actions+'</div>';
@@ -481,7 +488,7 @@ const usbManager=(()=>{
      const command=(action,question,version)=>{
       if(!live()||loading||!window.confirm(question+'\n'+p.label+(version?'\n'+version:'')))return;
       void request({action,revision:state.revision,id:p.id,confirm:true,...(version?{version}:{})},data=>{
-       if(action==='plan-run'||action==='plan-restore'){
+       if(action==='plan-run'||action==='plan-restore'||action==='plan-vps-restore'){
         if(!data?.id)throw Error(messages.usb_pending);
         close();track(data);
        }else receive(data);
@@ -489,9 +496,9 @@ const usbManager=(()=>{
      };
      const prompts={
       'plan-stop':t('Остановить задание? Уже выполненные действия сохранятся.','Stop this plan? Completed actions will remain.'),
-      'plan-run':cleanup?t('Удалить безвозвратно объекты этой корзины с истёкшим сроком?','Permanently delete expired items from this trash?'):t('Проверить источник и сохранить новую версию при изменениях?','Check the source and save a new version if changed?'),
-      'plan-pause':p.paused?t('Возобновить расписание со следующей минуты?','Resume on the next scheduled check?'):t('Приостановить расписание?','Pause this schedule?'),
-      'plan-remove':t('Убрать задание и его историю? Файлы останутся на диске.','Remove this plan and its history? Files will stay on disk.')
+      'plan-run':cleanup?t('Удалить безвозвратно объекты этой корзины с истёкшим сроком?','Permanently delete expired items from this trash?'):exchange?t('Сверить обе папки и продолжить обмен без замены и удаления файлов?','Compare both folders and resume without replacing or deleting files?'):t('Проверить источник и запустить задание с сохранёнными параметрами хранения?','Check the source and run with the saved retention settings?'),
+      'plan-pause':exchange?(p.paused?t('Разрешить обмен в обе стороны?','Allow two-way sync?'):t('Приостановить обмен в обе стороны?','Pause two-way sync?')):p.paused?t('Возобновить расписание со следующей минуты?','Resume on the next scheduled check?'):t('Приостановить расписание?','Pause this schedule?'),
+      'plan-remove':p.vps?t('Убрать задание и доступ к восстановлению через эту историю? Архивы останутся на VPS.','Remove this plan and its recovery history? Archives stay on the VPS.'):t('Убрать задание и его историю? Файлы останутся на диске.','Remove this plan and its history? Files will stay on disk.')
      };
      for(const [key,prompt] of Object.entries(prompts))if(get(card,key))get(card,key).onclick=()=>command(key,prompt);
      if(!versions.length)continue;
@@ -499,17 +506,19 @@ const usbManager=(()=>{
      card.insertAdjacentHTML('beforeend',latest);
      get(card,'version-current').onclick=()=>{close();void load(p.volume,join(p.path,versions[0].name))};
      const list=document.createElement('details');
-     list.innerHTML='<summary>'+t('История версий','Version history')+' · '+versions.length+' / 12 · '+bytes(versions.reduce((n,v)=>n+v.bytes,0))+' / 8 '+t('ГиБ','GiB')+'</summary>';
+     list.innerHTML='<summary>'+t('История версий','Version history')+' · '+versions.length+' / '+(p.keep||12)+' · '+bytes(versions.reduce((n,v)=>n+v.bytes,0))+' / '+bytes((p.quota_mib||8192)*2**20)+'</summary>';
      card.append(list);
      for(const v of versions){
       const row=document.createElement('div');
       row.className='fm-version';
       row.innerHTML='<bdi>'+E(v.name)+'</bdi><small class="muted">'+when(v.at)+' · '+bytes(v.bytes)+'</small><div class="actions">'+button('version-open',t('Открыть','Open'),'text-link')+
        button('version-dav',t('Права WebDAV','WebDAV permissions'),'text-link')+
+       (v.remote&&!running?button('vps-restore',t('Восстановить с VPS','Restore from VPS'),'text-link'):'')+
        (!running?button('version-restore',t('Восстановить в новую папку','Restore to new folder'),'text-link'):'')+'</div>';
       list.append(row);
       get(row,'version-open').onclick=()=>{close();void load(p.volume,join(p.path,v.name))};
       get(row,'version-dav').onclick=()=>{close();publish({volume:p.volume,path:join(p.path,v.name),webdav:true})};
+      if(get(row,'vps-restore'))get(row,'vps-restore').onclick=()=>command('plan-vps-restore',t('Загрузить зашифрованную копию с VPS и восстановить в новую папку?','Download the encrypted VPS backup and restore to a new folder?'),v.name);
       if(!running)get(row,'version-restore').onclick=()=>command('plan-restore',t('Проверить содержимое и восстановить рядом в новую папку Restore-…?','Verify contents and restore next to this version in a new Restore-… folder?'),v.name);
      }
     }
@@ -519,13 +528,23 @@ const usbManager=(()=>{
     const remote=item.kind==='sync',clean=item.kind==='cleanup',src=item.source;
     const suggested=clean?'Trash-'+(path.split('/').at(-1)||disk.id.slice(-6)):src.path.split('/').at(-1);
     body.innerHTML='<form autocomplete="off"><div data-fm="details">'+
-     (remote?'<label>'+t('Действие','Action')+'<select data-fm="plan-kind"><option value="sync">'+kinds.sync+'</option><option value="shared">'+kinds.shared+'</option></select></label>':'<h3>'+kinds[item.kind]+'</h3>')+
+     (remote?'<label>'+t('Действие','Action')+'<select data-fm="plan-kind"><option value="sync">'+kinds.sync+'</option><option value="exchange">'+kinds.exchange+'</option><option value="shared">'+kinds.shared+'</option></select></label>':'<h3>'+kinds[item.kind]+'</h3>')+
      '<p class="small">'+(clean?format({volume:disk.id,path}):sourceText(src))+'</p>'+
      '<label>'+t('Название','Name')+'<input data-fm="plan-label" required maxlength="80" value="'+E(suggested)+'"></label>'+
      (clean?'<label>'+t('Хранить с первой проверки','Keep from first check')+'<select data-fm="plan-days">'+[7,30,90].map(d=>'<option value="'+d+'" '+(d===30?'selected':'')+'>'+d+t(' дн.',' days')+'</option>').join('')+'</select></label>':
      '<div data-fm="destination"><label>'+t('Накопитель для копий','Destination drive')+'<select data-fm="plan-disk">'+drives.map(v=>'<option value="'+E(v.id)+'" '+(v.id===disk.id?'selected':'')+'>'+E(v.name)+'</option>').join('')+'</select></label>'+
      '<label>'+t('Существующая папка от корня диска','Existing folder from drive root')+'<input data-fm="plan-dir" value="'+E(path)+'" placeholder="/" maxlength="2048"></label>'+
      '<label>'+t('Расписание','Schedule')+'<select data-fm="plan-hours">'+[0,1,6,24,168].map(h=>'<option value="'+h+'">'+cadence(h)+'</option>').join('')+'</select></label></div>')+
+     (remote?'<label data-fm="exchange-options" hidden>'+t('Если имена совпадают','If names match')+'<select data-fm="plan-conflict"><option value="skip">'+conflicts.skip+'</option><option value="both">'+conflicts.both+'</option></select></label>':'')+
+     (!clean?'<details data-fm="retention"><summary>'+t('Продолжение, квота, хранение и VPS','Resume, quota, retention and VPS')+'</summary>'+
+      '<label class="fm-resume"><input type="checkbox" data-fm="plan-resume">'+t('Продолжать с места обрыва','Resume interrupted copies')+'</label>'+
+      '<p class="muted small">'+t('Нужно место ещё для одной копии. При изменении источника удалите незавершённую копию по номеру задания в «Корзина и загрузки».','Requires space for one extra copy. If the source changes, remove the partial by plan ID in Trash and downloads.')+'</p>'+
+      '<label>'+t('Максимум версий','Maximum versions')+'<input data-fm="keep" type="number" min="1" max="12" value="12" required></label>'+
+      '<label>'+t('Квота на задание, МиБ','Plan quota, MiB')+'<input data-fm="quota" type="number" min="1" max="8192" value="8192" required></label>'+
+      '<label>'+t('Перемещать старые версии в корзину','Move old versions to trash')+'<select data-fm="expire"><option value="0">'+t('Выключено','Off')+'</option>'+[7,30,90].map(d=>'<option value="'+d+'">'+d+t(' дн.',' days')+'</option>').join('')+'</select></label>'+
+      '<p class="muted small">'+t('Последняя версия останется. При заполнении квоты задание остановится. Корзина занимает место.','The latest version stays. Reaching the quota pauses new copies. Trash still takes disk space.')+'</p>'+
+      '<label class="fm-resume"><input type="checkbox" data-fm="vps">'+t('Зашифрованная копия на VPS','Encrypted VPS backup')+'</label>'+
+      '<p class="small muted">'+t('Используются HTTPS WebDAV и пароль архива из расписания копий панели. Автоудаление версий отключается. Сохраните пароль и историю задания для восстановления.','Uses HTTPS WebDAV and the passphrase from the panel backup schedule. Version expiry is disabled. Keep the passphrase and plan history for recovery.')+'</p></details>':'')+
      '<p class="muted small" data-fm="plan-hint"></p></div><div role="status" data-fm="plan-review"></div>'+
      '<div class="dialog-actions">'+button('preview-plan',t('Проверить','Preview'))+button('save-plan',t('Подтвердить','Confirm'),'primary')+button('cancel',t('Отмена','Cancel'))+'</div></form>';
     const form=$('form',body),save=get(body,'save-plan'),preview=get(body,'preview-plan'),review=get(body,'plan-review');
@@ -535,9 +554,18 @@ const usbManager=(()=>{
     const resetReview=()=>{
      payload=null;save.hidden=true;preview.hidden=false;review.textContent='';err.textContent='';
      const shared=kind()==='shared';
+     const exchange=kind()==='exchange';
+     if(remote)get(body,'exchange-options').hidden=!exchange;
+     if(!clean){
+      get(body,'retention').hidden=shared||exchange;
+      get(body,'keep').disabled=get(body,'quota').disabled=shared||exchange;
+      get(body,'expire').disabled=get(body,'vps').checked;
+      if(get(body,'vps').checked)get(body,'expire').value='0';
+     }
      if(!clean)get(body,'destination').hidden=shared;
      get(body,'plan-hint').textContent=clean?t('Раз в сутки навсегда удаляет только записи корзины этой папки с истёкшим сроком. Отсчёт начинается с первой проверки, после изменений начинается заново.','Once a day permanently deletes expired trash items in this folder only. Retention starts at first check and restarts after changes.'):
       shared?t('Ярлык общей папки в этой панели. Действующие права не меняются.','A shortcut to a shared folder in this panel. Existing permissions stay unchanged.'):
+      exchange?t('Выберите отдельную вложенную папку. На втором роутере подтвердите встречное задание с тем же правилом конфликтов. Каждый из двух роутеров сможет запускать обмен. Расписание достаточно задать на одном. Подпапки включены, удаление и замена запрещены. Прерванные файлы продолжаются при следующем запуске.','Choose a dedicated subfolder. Approve a reverse plan with the same conflict policy on the second router. Either router can start the exchange. Schedule just one. Subfolders are included. No deletions or replacements. Interrupted files resume on the next run.'):
       t('При изменениях создаётся новая папка со всеми видимыми файлами. Без замены и удаления. До 512 объектов, 2 ГиБ и 30 минут за раз. На задание до 12 версий или 8 ГиБ.','Changes create a new folder with all visible files. No overwrites or deletions. Up to 512 items, 2 GiB and 30 minutes per run. Up to 12 versions or 8 GiB per plan.');
     };
     form.oninput=resetReview;
@@ -550,6 +578,16 @@ const usbManager=(()=>{
      const label=get(body,'plan-label').value,shared=kind()==='shared';
      if(!valid(label)){err.textContent=messages.usb_invalid;return}
      const spec={kind:kind(),label,source:src,volume:clean||shared?disk.id:get(body,'plan-disk').value,path:clean||shared?path:get(body,'plan-dir').value.replace(/^\/+|\/+$/g,''),hours:clean?24:shared?0:+get(body,'plan-hours').value,days:clean?+get(body,'plan-days').value:0};
+     if(kind()==='exchange'){
+      if(!spec.path||spec.path===drives.find(d=>d.id===spec.volume)?.base){err.textContent=messages.usb_invalid;return}
+      spec.conflict=get(body,'plan-conflict').value;
+     }else if(!clean&&!shared){
+      if(+get(body,'keep').value!==12)spec.keep=+get(body,'keep').value;
+      if(+get(body,'quota').value!==8192)spec.quota_mib=+get(body,'quota').value;
+      if(+get(body,'expire').value)spec.expire_days=+get(body,'expire').value;
+      if(get(body,'vps').checked)spec.vps=true;
+      if(get(body,'plan-resume').checked)spec.resume=true;
+     }
      const data={revision:state.revision,spec};
      void request({action:'plan-preview',...data},s=>{
       if(!s?.proof)throw Error(messages.usb_pending);
@@ -557,6 +595,9 @@ const usbManager=(()=>{
       review.className='note';
       review.innerHTML=shared?sourceText(src):format(spec)+'<br>'+t('Объектов','Items')+' · '+s.count+(clean?' · '+spec.days+t(' дн.',' days'):' · '+bytes(s.bytes)+' · '+cadence(spec.hours))+
        (spec.hours?'<br>'+t('Первый запуск после подтверждения в течение минуты. Расписание работает и после выхода из панели.','First run within a minute of confirmation. Scheduling continues after sign-out.'):'');
+      if(spec.conflict)review.innerHTML+='<br>'+t('Объектов на этом роутере','Local items')+' · '+Number(s.outgoing)+' · '+conflicts[spec.conflict];
+      if(spec.expire_days)review.innerHTML+='<br>'+t('В корзину через','Move to trash after')+' '+spec.expire_days+t(' дн.',' days');
+      if(spec.vps)review.innerHTML+='<br>VPS · HTTPS WebDAV · '+E(s.storage);
       save.hidden=false;preview.hidden=true;
      });
     };

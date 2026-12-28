@@ -2,6 +2,21 @@
 
 Open **My routers** on the managing panel. The tabs use existing permissions on the receiving routers. Updating the panel grants no additional access. If a router is unavailable or denies access, the panel identifies the gap and shows results from the remaining routers.
 
+## Network map
+
+Open **My routers → Network map**. Each branch groups a router with its LAN clients. The lines show membership. Actual traffic paths can differ. Search by name, address, MAC or segment. Expand the first eight clients to see more. Each router reports up to 256 clients and the total count if truncated. Unavailable routers stay visible. Identical addresses on separate LANs remain separate devices.
+
+- Select at least two routers and click **Compare**. Select all four to compare four routers. Charts use recorded samples. Gaps indicate missing data. No speed test runs automatically.
+- To transfer individual settings, choose **Copy settings** on the destination. For a one-time sync, select the source and destinations on the map, click **Synchronize**, choose the source and review differences. Only DNS acceptance, route acceptance, SNAT and stateful filtering are portable. You can exclude settings per destination. Manage addresses, keys, profiles, grants, exit nodes and local subnets separately.
+- Managing a remote router requires its existing administrator grant. Synchronization excludes the source and rechecks its settings. Review and confirm targets one at a time. If the managing router is a destination, it runs last. On failure the queue stops and previous confirmations remain in effect.
+- Expand a client to check its MAC and segment. Only previously enrolled IP and MAC pairs link to device controls. **Access policies** lets you disable external route sources for a group of explicitly selected clients with complete membership. Remaining filters stay in place. Group DNS requires a named list filter. To transfer a different policy use **Copy access policy** and select local clients explicitly.
+
+## Change history
+
+Open **Change history** on the map for selected routers or leave the selection empty to see all available entries. History covers network changes confirmed through My routers from this managing panel after the upgrade. Each target retains up to 12 entries per profile within 1 MiB. The private configuration for reversal stays on the target. Access grants, restarts and backup restores are outside this history.
+
+Open an entry and choose **Review reversal**. The target checks current permissions, profile and affected values. If they changed, refresh the map and review the differences. A reversal requires a new plan. Check connectivity and confirm within two minutes after applying. Without confirmation, the router attempts to undo the trial. Check the target directly if rollback fails. Reversal is unavailable on older panels or when the history is corrupt.
+
 ## Clients and Wake-on-LAN
 
 In **Clients**, select one router or keep **All routers**. Search by name, IP, MAC, segment or router name. Identical addresses on different networks appear as separate rows. Click a router name for details. Each router reports up to 256 clients, displayed 50 per page. A notice shows the actual count when the report is truncated.

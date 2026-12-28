@@ -40,7 +40,14 @@ func (s *Service) fleetNetworkPlan(snap, p M) (M, M, []M, error) {
 		changes, err = s.fleetNetSettingsPlan(snap, view, kind, values, record, undo)
 	case "list":
 		changes, err = s.fleetNetListPlan(snap, view, values, record, undo)
-	case "device", "devices", "policy":
+	case "device", "devices", "policy", "group":
+		if kind == "group" {
+			values, err = fleetGroupSelection(s.lanCurrent(), values)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			undo["kind"] = "policy"
+		}
 		changes, err = s.fleetNetDevicePlan(snap, values, record, undo)
 	default:
 		return nil, nil, nil, E(fleetNetInvalid)

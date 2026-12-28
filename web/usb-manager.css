@@ -79,6 +79,9 @@
 #usb-manager .fm-plan-card h3 {margin:0 0 6px}
 #usb-manager .fm-plan-card summary {cursor:pointer;color:var(--blue)}
 #usb-manager .fm-plan-card details {margin-top:8px}
+#usb-manager .fm-plans [data-fm=retention] summary {color:var(--blue);cursor:pointer;padding:8px 0}
+#usb-manager .fm-plans [data-fm=details] label.fm-resume {display:flex;align-items:center}
+#usb-manager .fm-plans .fm-resume input[type=checkbox] {width:18px;height:18px;flex-shrink:0}
 #usb-manager .fm-version {border-top:1px solid var(--line);padding-block:10px}
 #usb-manager .fm-version small {display:block}
 #usb-manager .fm-version .actions {margin:2px 0}

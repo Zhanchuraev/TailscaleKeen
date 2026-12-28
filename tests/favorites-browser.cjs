@@ -169,11 +169,19 @@ for (const width of [320,1280]) test('custom menu, recovery, shortcuts and profi
  const open=async()=>{await page.click('#theme');await page.click('#menu-customize')};
  assert.equal(await page.locator('.dash-shortcuts a').count(),4);
  await open();
+ await page.check('[data-compact]');
  await page.uncheck('[data-show-page=routes]');
  await page.click('#menu-layout [data-save]');
  const hidden=page.locator('#nav a.nav-hidden[data-page=routes]');
  assert.equal(await hidden.count(),1);
  await page.reload();await hidden.waitFor({state:'attached'});
+ assert.equal(await page.locator('#nav.nav-compact').count(),1);
+ if(width>760){
+  await page.fill('.nav-find input','xyz999___');
+  assert.equal(await page.locator('.nav-find small:visible').count(),1);
+  await page.press('.nav-find input','Escape');
+  assert.equal(await page.locator('.nav-find small:visible').count(),0);
+ }
  await page.evaluate(()=>location.hash='routes');
  await page.waitForSelector('#nav a[data-page=routes]:not(.nav-hidden)[aria-current=page]',{state:'attached'});
  await page.evaluate(()=>location.hash='overview');

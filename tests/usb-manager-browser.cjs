@@ -632,3 +632,72 @@ test('USB plans · saved peer folders stay bound to the exact router and realm',
  assert.equal(s.writes.length,1);
  assert.deepEqual(requests.at(-1),{source,realm,kind:'files',params:{action:'list',volume,path:folder.name}});
 });
+
+test('USB plans · configurable version quota and encrypted VPS archive confirmation',async t=>{
+ const {page,s}=await open(t);
+ let saved;
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(!q.action.startsWith('plan-'))return r.fallback();
+  if(q.action==='plan-preview')return r.fulfill({json:{proof:'review',count:1,bytes:1024,storage:'dav.example.org'}});
+  if(q.action==='plan-save'){saved={...q.spec,id:'job1',versions:[{name:'first',remote:'archive',at:1788000000,bytes:1024}]};s.writes.push(q)}
+  if(q.action==='plan-vps-restore'){s.writes.push(q);return r.fulfill({json:{id:'r',kind:'snapshot',phase:'done'}})}
+  return r.fulfill({json:{revision:'v1',plans:saved?[saved]:[]}});
+ });
+ await page.setViewportSize({width:320,height:820});
+ await page.locator(fm('more')).first().click();await page.click(fm('plan-new'));
+ await page.click(fm('retention')+' summary');
+ await page.fill(fm('quota'),'128');await page.fill(fm('keep'),'3');
+ await page.check(fm('plan-resume'));
+ await page.selectOption(fm('expire'),'7');
+ await page.click(fm('preview-plan'));await page.waitForSelector(fm('save-plan'));
+ assert.match(await page.textContent(fm('plan-review')),/7 days/);
+ await page.check(fm('vps'));
+ assert.equal(await page.isVisible(fm('save-plan')),false);
+ assert.equal(await page.isDisabled(fm('expire')),true);
+ assert.equal(await page.inputValue(fm('expire')),'0');
+ await page.click(fm('preview-plan'));await page.waitForSelector(fm('save-plan'));
+ assert.match(await page.textContent(fm('plan-review')),/dav.example.org/);
+ assert.equal(await page.evaluate(()=>document.querySelector('#usb-manager dialog').scrollWidth<=document.querySelector('#usb-manager dialog').clientWidth),true);
+ assert.deepEqual(s.writes,[]);
+ await page.click(fm('save-plan'));await page.click('.fm-plan-card summary');
+ assert.equal(saved.keep,3);assert.equal(saved.quota_mib,128);assert.equal(saved.vps,true);
+ assert.equal(saved.resume,true);
+ assert.equal('expire_days' in saved,false);
+ page.once('dialog',d=>d.accept());
+ await page.click(fm('vps-restore'));await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
+ assert.deepEqual(s.writes[1],{action:'plan-vps-restore',id:'job1',revision:'v1',version:'first',confirm:true});
+});
+
+test('USB plans · two-way nested folders require a subfolder and explicit conflict review',async t=>{
+ const {page,s}=await open(t,'ru');
+ const source='router1',realm='b'.repeat(64);
+ await page.route('**/api/fleet',r=>r.fulfill({json:{ready:true,realm,self:{id:'self'},peers:[{id:source,name:'Remote',status:'ready',online:true,extras:{files:true}}]}}));
+ await page.route('**/api/fleet-extra',r=>{
+  const q=r.request().postDataJSON();
+  return r.fulfill({json:{volumes:[drive],path:q.params.path,directory_stamp:folder.stamp,entries:q.params.path?[]:[folder]}});
+ });
+ let plans=[];
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(!q.action.startsWith('plan-'))return r.fallback();
+  if(q.action==='plan-preview')return r.fulfill({json:{proof:'review',count:1,bytes:50,outgoing:3}});
+  if(q.action==='plan-save'){plans=[{...q.spec,id:'sync-job',copied:1,conflicts:1,last:1788000000}];s.writes.push(q)}
+  return r.fulfill({json:{revision:'v1',plans}});
+ });
+ await page.click(fm('fetch-peer'));await page.selectOption(fm('router'),source);
+ await page.click(fm('peer-drive'));await page.click(fm('peer-file'));
+ await page.click(fm('plan-source'));await page.selectOption(fm('plan-kind'),'exchange');
+ await page.click(fm('preview-plan'));await page.waitForSelector('#usb-manager [role=alert]:not(:empty)');
+ assert.equal(await page.isVisible(fm('save-plan')),false);
+ await page.fill(fm('plan-dir'),'local/team');
+ await page.selectOption(fm('plan-conflict'),'both');await page.click(fm('preview-plan'));
+ await page.waitForSelector(fm('save-plan'));
+ assert.match(await page.textContent(fm('plan-review')),/Сохранить обе версии/);
+ assert.equal(await page.isVisible(fm('retention')),false);
+ assert.deepEqual(s.writes,[]);
+ await page.click(fm('save-plan'));await page.waitForSelector(fm('plan-pause'));
+ assert.equal(s.writes.length,1);
+ assert.equal(plans[0].kind,'exchange');assert.equal(plans[0].conflict,'both');assert.equal(plans[0].path,'local/team');
+ assert.match(await page.textContent('.fm-plan-card'),/Конфликтов 1/);
+});

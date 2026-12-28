@@ -9,6 +9,7 @@ type linkMinute struct {
 	known, up uint32
 }
 type linkJournal struct {
+	rates   map[string]*providerMeter
 	labels  []string
 	ids     map[string]int
 	ring    []linkMinute
@@ -139,7 +140,14 @@ func (j *linkJournal) view(start, now int64) M {
 	links, events := []M{}, []M{}
 	for k, name := range j.labels {
 		if known[k] > 0 {
-			links = append(links, M{"name": name, "samples": known[k], "connected": up[k], "drops": breaks[k], "changed": changed[k]})
+			row := M{"name": name, "samples": known[k], "connected": up[k], "drops": breaks[k], "changed": changed[k]}
+			for id, meter := range j.rates {
+				if j.ids[id] == k {
+					row["rate"] = meter.view(start, now)
+					break
+				}
+			}
+			links = append(links, row)
 		}
 	}
 	for i := len(j.changes) - 1; i >= 0; i-- {
