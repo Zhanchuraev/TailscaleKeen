@@ -6,6 +6,13 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 11.0.0
+
+Use **My routers → Files** to search available drives, send a file to another router and review shared links. Enable extended uploads on a new request to receive folders. Serving a folder while the router is offline requires the optional tsk-replica 11 service on a VPS.
+
+- [Link appearance, exclusions and folder sync](docs/release-11.md)
+- [Resumable uploads](docs/inbox-11.md) · [Files across routers](docs/fleet-files-11.md) · [IPv6 and path comparison](docs/network-11.md)
+
 ## TailscaleKeen 10.5.0
 
 Search public folders, sort and download selected files in one ZIP. Test connectivity from both routers on the map. Use the backup wizard to transfer settings or verify and restore an Entware archive on a separate disk.
