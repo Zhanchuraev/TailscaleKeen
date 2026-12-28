@@ -1,5 +1,21 @@
 # Изменения
 
+## 8.8.0
+
+**Русский**
+
+- **Файлы → Публичные ссылки**. Один основной и до восьми дополнительных логинов с личными лимитами. Пауза, продление, общая скорость и журнал передач. Генератор пароля и копирование только что введённых данных по кнопке. [Инструкция](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.8.0/docs/public-links.ru.md#delivery)
+- **Резервные копии**. Больше параметров удалённого клиента. Сравнение архивов с разными паролями и перенос выбранных параметров на новый роутер с копией для ручного возврата. [Инструкция](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.8.0/docs/backup-transfer.ru.md)
+- **Состояние сети**. По выбору владельца панель сохраняет до 30 дней истории видимости устройств и обрывов. Диагностика сопоставляет предыдущие замеры и повторяющиеся события. [Инструкция](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.8.0/docs/monitor-83.ru.md)
+- **Headscale**. Матрица доступа групп, временное разрешение на один порт и разовые приглашения временных устройств. Отзыв разрешения выполняет роутер. Если связь с сервером пропала, проверьте результат отзыва. Обновление не применяет новые правила. [Инструкция](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.8.0/docs/rooms.ru.md)
+
+**English**
+
+- [Public links](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.8.0/docs/public-links.md#delivery) support up to eight additional users, personal quotas, pause, renewal, bandwidth limits, transfer history, password generation and explicit copying of newly entered details.
+- [Backup transfer](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.8.0/docs/backup-transfer.md) adds remote client settings, comparison with separate passwords and selective migration with manual recovery.
+- [Monitoring](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.8.0/docs/monitor-83.md) adds optional 30-day event history and more evidence for outage diagnosis.
+- [Headscale](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.8.0/docs/rooms.md) adds a group matrix, temporary port access and ephemeral invitations. The router revokes timed access. Verify revocation if connectivity fails. Upgrades leave policies intact.
+
 ## 8.4.1
 
 **Русский**

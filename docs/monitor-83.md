@@ -2,7 +2,17 @@
 
 [Русский](monitor-83.ru.md)
 
-The panel samples the local client once a minute even when the browser is closed. Times use the browser’s time zone. These observations stay in RAM for the current network profile. Collection starts over after a panel restart or profile switch. The numeric history archive does not restore these logs.
+The panel samples the local client once a minute even when the browser is closed. Times use the browser’s time zone. By default, visibility and disconnect records stay in RAM for the current network profile until the panel restarts or changes networks.
+
+## Keep events across restarts
+
+1. In **Network health → History**, enable **Save history to storage**.
+2. Enable **Keep disconnects and device visibility for 30 days** and confirm storage on the Entware drive. Each network requires separate consent.
+3. In **Events**, filter visibility changes by day, week or all available history. In **Diagnostics**, expand earlier records below disconnects in the selected period.
+
+The archive holds up to 2,048 visibility changes and 128 disconnects over 30 days. It stores times, short device codes and failure signals without names, IP addresses or raw client warnings. Restored records use names from the current peer list. Search by code for missing devices. The panel does not infer a recovery time during a restart.
+
+Checkpoints run with numeric history about every 15 minutes and at clean shutdown. Sudden power loss can discard the latest changes. **History** displays the restored event count and archive errors. Turning off event storage deletes this log from the drive. Turning off general storage also removes numeric history. Disable event storage before downgrading to a panel without this feature.
 
 ## MON-05. Process memory growth
 
@@ -19,13 +29,15 @@ Open **Network health → Events**. Search by name or short node code and filter
 
 The first complete list sets the baseline. Two consecutive samples confirm an appearance, disappearance, change to online or offline, or key expiry. Entries show the first observation time and how long the previous state was observed. Visibility rules can hide devices. These events cannot establish user sign-in, sign-out or removal from the controller.
 
-The panel retains up to 512 changes over seven days. It shows observation gaps and an eviction count. Failed reads, incomplete or duplicate lists, over 1,024 peers, an offline router and gaps over 100 seconds interrupt comparison. The next complete list sets a new baseline. Changes between samples or during gaps may be missed.
+Without event storage, the panel retains up to 512 changes over seven days. It shows observation gaps and an eviction count. Failed reads, incomplete or duplicate lists, over 1,024 peers, an offline router and gaps over 100 seconds interrupt comparison. The next complete list sets a new baseline. Changes between samples or during gaps may be missed.
 
 ## DIAG-10. Possible causes of disconnection
 
 In **Diagnostics → Load and network rules**, choose an hour, day or week and select **Show history**. Expand a record under **Possible causes of disconnection**.
 
-The panel retains up to 32 recent offline transitions for this router between samples no more than 100 seconds apart. Evidence at the transition can include client stop or startup, required sign-in, expired keys, a daemon restart, loss of a monitored uplink, DNS or DERP warnings, CPU or memory use of at least 90%, or temperature of at least 85 °C. With no evidence the cause remains unknown. A sampling gap interrupts recovery tracking.
+Without event storage, the panel retains up to 32 recent offline transitions for this router between samples no more than 100 seconds apart. Evidence at the transition can include client stop or startup, required sign-in, expired keys, a daemon restart, loss of a monitored uplink, DNS or DERP warnings, CPU or memory use of at least 90%, or temperature of at least 85 °C. With no evidence the cause remains unknown. A sampling gap interrupts recovery tracking.
+
+For each disconnect the panel checks up to five preceding minute samples, counts unanswered probes to monitored peers and reports prior resource threshold crossings. If an uplink went down, check whether other uplinks stayed connected. A recurring signal in the selected period shows its frequency. Time until the next online sample can differ from the actual outage duration.
 
 Compare client and router logs at the indicated time. Coincidence cannot establish causation, an ISP failure or phone VPN termination. Archived totals may include older transitions without this evidence.
 

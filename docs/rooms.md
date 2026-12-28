@@ -11,7 +11,7 @@ Verify independent access to both server and router. Download the current policy
 ## Configure access
 
 1. Name at least two groups and check at least one device in each. Verify device names and IP addresses. Checking a member of another group moves it here. Unchecking leaves it without access under these rules.
-2. Choose a source group, then check destinations under Allow connections to. For example, select Staff and check Printers so staff can connect to printers. Replies on existing connections work. For printers to initiate connections back to staff, enable the reverse direction too. All ports and protocols are open within each group.
+2. In Group permissions, find the source row and check the destination column. For example, in the Staff row check Printers so staff can connect to printers. Replies on existing connections work. For printers to initiate connections back to staff, enable the reverse direction too. All ports and protocols are open within each group.
 3. Choose Create draft. Review directions, unassigned devices and the addresses in grants. You can discard the draft at any time before applying. File mode supports validation and downloads only.
 4. Choose Check policy. Compare both versions and verify your management path. Check both acknowledgements, then choose Apply. Verify permitted and blocked traffic from actual devices.
 5. To revert, use Restore backup, check the draft and confirm restoration. This is a manual operation. If panel access is lost, use your independent server access and the downloaded policy.
@@ -69,6 +69,16 @@ Refresh **Access rules** and choose **Temporary access** for a saved, database-b
 
 If closure is overdue, fails or cannot be verified, the system dashboard and network administration show a persistent owner-only warning. The notice contains no group names, server addresses or credentials.
 
+### Temporary access to one device port
+
+The panel owner can open **Access rules → Temporary device access**. Select two approved devices, TCP or UDP and one destination port. For example, a laptop can access a web server over TCP on port 443. Set a local start time 1 minute to 30 days ahead and a duration of 5 minutes to 24 hours.
+
+Choose **Check access**, verify the IDs, addresses, port and times, then confirm the task separately. This requires a saved restrictive policy with ACLs or grants in the Headscale database. Device groups are optional. If using isolation, pick members of two different groups without permanent access in that direction. The panel checks the browser, router and server clocks, scheduler, node IDs, addresses and Headscale dry run. The controller must return an HTTP Date header. Clocks must agree within one minute.
+
+The router handles the schedule after the browser closes. It adds a single grant with /32 and /128 host selectors. Keep addresses, policies and device ownership stable during the task. **Revocation removes only that grant.** Other ACLs and grants remain in effect. If a failure occurs, verify the policy independently and remove the grant manually if required. The panel will not overwrite intervening policy edits. Clearing the conflict record for this task requires an exact match to the original policy.
+
 ### Single-device invitation
+
+Choose **Ephemeral device** when creating the key to have [Headscale](https://headscale.net/development/ref/configuration-options/#nodeephemeralinactivity_timeout) remove the new node after the offline period configured on the server. Connected nodes stay enrolled. After removal, the device must register again. Regular invitations remain the default.
 
 Under **Users**, open a local user and choose **Invite device**. Pick 5, 15 or 60 minutes. The key can only be viewed, copied or revoked in the creation dialog. It is single-use, untagged and does not request automatic approval. Expiry applies only to enrollment. Revoking the key does not disconnect an enrolled device. Assign the device to a group if needed.

@@ -78,6 +78,22 @@ Use `nginx -t` before applying. Keep URLs out of error logs and intermediaries, 
 
 **Folder access includes future files.** Recipients can browse subfolders and download individual files. New files and subfolders become available through the same link. Keep only material intended for these recipients in the selected tree. Hidden files, symbolic links and restricted names are filtered. A public folder cannot overlap another public link. Folder access is read-only.
 
+<a id="delivery"></a>
+
+## Recipients, pause and history
+
+Open **Files → Public links** on the router with the USB drive. Changes keep the existing URL, landing page and QR code. Active transfers may stop.
+
+1. Set a primary login when creating a link or in **Settings**. **Generate password** makes a 20-character password in the browser. After saving, the button to copy the link, username and newly entered password together is available for two minutes or until dismissal or refresh. Copying places the password on the clipboard. Old passwords cannot be retrieved.
+2. Open **Users** on a password-protected link. Add up to eight extra logins, replace their passwords, set personal quotas or remove a login. Edit the primary login in **Settings**. Remove additional users before removing protection.
+3. Individual and global quotas both apply. Zero disables the corresponding limit. With either limit active, starting a transfer consumes a download and disables resume. Password changes retain personal charges. A disabled personal limit accrues no new charges. Deleting and recreating a user resets their personal count. The global count stays intact.
+4. Under **Expiry, speed and pause**, set an expiry in local time or clear it for unlimited duration. Pause and resume without changing the address. Renew an expired link by selecting a future date or clearing the field. Concurrent transfers share the rate in KiB/s. Zero disables throttling.
+5. **Download history** shows time, login, proxy IP, transfer size and result. The panel retains the last 128 transfers across all links in memory until restart. Range requests appear separately. Failed sign-ins and probes are excluded.
+
+For the connecting IP behind a private VPS, set `proxy_set_header X-TSK-Viewer $remote_addr;` in the dedicated nginx download location. Validate the proxy configuration before enabling **Show the client IP reported by the VPS** under **Expiry, speed and pause**. Only enable this if the proxy overwrites the header. Another upstream proxy may be the connecting client. The reported IP is informational and never grants access. KeenDNS and CrazeDNS show the immediate peer only.
+
+For a downgrade to 8.4.1 use a compatible snapshot. Earlier panels cannot read new delivery settings. Verify previously revoked links remain revoked after restoring.
+
 <a id="access"></a>
 ## Manage access
 
