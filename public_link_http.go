@@ -109,7 +109,7 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 	if l.Password != "" {
 		user, pwd, ok := r.BasicAuth()
 		valid := false
-		if ok && user == "file" && len(pwd) >= 8 && len(pwd) <= 128 {
+		if ok && len(r.Header.Values("Authorization")) == 1 && user == l.loginName() && len(pwd) >= 8 && len(pwd) <= 128 {
 			select {
 			case a.auth <- struct{}{}:
 				valid = passwordCheck(l.Password, pwd)
@@ -120,11 +120,7 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 			}
 		}
 		if !valid {
-			if upload {
-				header.Set("WWW-Authenticate", `Basic realm="Upload", charset="UTF-8"`)
-			} else {
-				header.Set("WWW-Authenticate", `Basic realm="File download", charset="UTF-8"`)
-			}
+			header.Set("WWW-Authenticate", l.challenge())
 			http.Error(w, "Password required", 401)
 			return
 		}

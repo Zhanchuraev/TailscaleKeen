@@ -6,6 +6,12 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 8.4.1
+
+- **Files → Public links**. Set a custom username when publishing. The default username for password-protected links remains `file`.
+- **Settings → Link access**. Add, change or remove a password for an existing file or folder. Leave the new password blank when changing only the username. Removing protection requires explicit confirmation. The URL, QR code, expiry and counters remain unchanged.
+- Remote administration is available in **My routers** when both panels are updated and the target has granted publication rights. [Instructions](docs/public-links.md#access)
+
 ## TailscaleKeen 8.4.0
 
 - **Routing**. Review and trial a Site-to-Site setup on both routers for up to two minutes. Apply Tailscale or ZeroTier preferences to groups of authorized clients. Compare up to eight sources per list. [Setup and rollback](docs/routing-82.md)

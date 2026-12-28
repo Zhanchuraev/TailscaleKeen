@@ -113,7 +113,7 @@ func (s *Service) fleetFileRequest(ctx context.Context, owner [2]string, params 
 	app := &App{svc: s, files: s.fleet.files}
 	bad := E(fleetStale, 409)
 	switch op {
-	case "links", "copy", "create", "revoke":
+	case "links", "copy", "create", "access", "revoke":
 		if !publish {
 			return nil, E(fleetDenied, 403)
 		}
@@ -201,7 +201,7 @@ func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error),
 		// Inbound file requests are issued and managed only in the local
 		// panel. A remote publishing grant covers download links only.
 		if _, upload := nativeInteger(r["uploadMiB"], 1, 2048); upload {
-			if (op == "copy" || op == "revoke") && gs(p, "id") == gs(r, "id") {
+			if (op == "copy" || op == "access" || op == "revoke") && gs(p, "id") == gs(r, "id") {
 				return nil, E(fleetStale, 409)
 			}
 			continue
@@ -209,6 +209,9 @@ func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error),
 		l := M{}
 		for _, k := range []string{"id", "name", "domain", "folder", "active", "available", "protected", "expires", "downloads", "limit", "exhausted", "setup"} {
 			l[k] = r[k]
+		}
+		if gb(r, "protected") {
+			l["username"] = gs(r, "username")
 		}
 		public = append(public, l)
 		if !gb(r, "active") || byKey[gs(r, "domain")] != nil {
@@ -228,7 +231,7 @@ func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error),
 		}
 	}
 	if op == "links" && len(p) == 1 {
-		return M{"revision": rev, "links": public, "origins": origins}, nil
+		return M{"revision": rev, "links": public, "origins": origins, "linkAccess": true}, nil
 	}
 	bad := E(fleetStale, 409)
 	if rev == "" || rev != gs(p, "revision") || ctx.Err() != nil {
@@ -245,13 +248,26 @@ func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error),
 	if p["confirm"] != true {
 		return nil, bad
 	}
+	if op == "access" && len(p) == 5 && gm(p, "access") != nil && linkIDPattern.MatchString(gs(p, "id")) {
+		// The local change handler validates the full access schema, revision
+		// and expiry. Never forward its private response to the caller.
+		if _, e = links(p); e != nil {
+			return nil, e
+		}
+		return M{"ok": true}, nil
+	}
 	if op == "revoke" && len(p) == 4 {
 		if _, e = links(p); e != nil {
 			return nil, e
 		}
 		return M{"ok": true}, nil
 	}
-	if op != "create" || len(p) != 12 {
+	_, named := p["username"]
+	fields := 12
+	if named {
+		fields++
+	}
+	if op != "create" || len(p) != fields {
 		return nil, bad
 	}
 	req := maps.Clone(byKey[gs(p, "domain")])
@@ -276,6 +292,9 @@ func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error),
 	}
 	for _, k := range []string{"action", "confirm", "volume", "path", "revision", "folder", "limit", "password", "expires"} {
 		req[k] = p[k]
+	}
+	if named {
+		req["username"] = p["username"]
 	}
 	req["autoCheck"] = false
 	after, e := links(req)

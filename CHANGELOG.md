@@ -1,5 +1,19 @@
 # Изменения
 
+## 8.4.1
+
+**Русский**
+
+- **Файлы → Публичные ссылки**. При публикации можно задать свой логин. Если указать только пароль, логин останется `file`.
+- **Параметры → Доступ по ссылке**. Добавьте, смените или снимите пароль у файла или папки. Для смены только логина оставьте новый пароль пустым. Для снятия защиты нужно отдельное подтверждение. Адрес, QR-код, срок и статистика сохраняются.
+- Управлять доступом можно и из раздела **Мои роутеры**, если обе панели обновлены и целевой роутер уже разрешил управление публикациями. [Инструкция](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.4.1/docs/public-links.ru.md#access)
+
+**English**
+
+- **Files → Public links**. Set a custom username when publishing. The default username for password-protected links remains `file`.
+- **Settings → Link access**. Add, change or remove a password for an existing file or folder. Leave the new password blank when changing only the username. Removing protection requires explicit confirmation. The URL, QR code, expiry and counters remain unchanged.
+- Remote administration is available in **My routers** when both panels are updated and the target has granted publication rights. [Instructions](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.4.1/docs/public-links.md#access)
+
 ## 8.4.0
 
 **Русский**

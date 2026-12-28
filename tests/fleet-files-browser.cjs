@@ -23,8 +23,8 @@ async function browser(t,publish=false){
    case 'targets':return {targets:[{id:'home1',name:'Home',ip:'100.64.0.2'}],revision:'rev'};
    case 'send':return {id:'job',status:'sending'};
    case 'status':return {id:'job',status:'sent'};
-   case 'links':return {origins:[{domain:'files.example.test',port:18100,mode:'keendns'}],links:[{
-    domain:'files.example.test',name:'Photos',id:'file1',active:true,available:true,downloads:1
+   case 'links':return {linkAccess:ff.linkAccess,origins:[{domain:'files.example.test',port:18100,mode:'keendns'}],links:[{
+    domain:'files.example.test',name:'Photos',id:'file1',active:true,available:true,downloads:1,...ff.link
    }],revision:'linkrev'};
    case 'copy':return {url:'https://files.example.test/d/'+'x'.repeat(43)};
    default:return {ok:true};
@@ -81,12 +81,14 @@ test('Public links are explicit, domain bound and independently revocable on mob
  await p.setViewportSize({width:390,height:840});
  await p.click('[data-ff-row="1"] [data-ff=create]');
  await p.waitForSelector('[data-ff=password]');
+ assert.equal(await p.locator('[data-ff=username]').count(),0);
  assert.match(await p.textContent('#usb-manager dialog'),/включая новые файлы/);
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  await p.fill('[data-ff=password]','example1');
  await p.fill('[data-ff=limit]','5');
  await p.click(submit);
  await p.waitForSelector('[data-ff=copy]');
+ assert.equal(await p.locator('[data-ff=access]').count(),0);
  assert.equal(await p.locator('[data-ff=password]').count(),0);
  assert.equal(await p.evaluate(()=>ff.log.some(x=>x.action==='copy')),false);
  await p.click('[data-ff=copy]');
@@ -101,4 +103,68 @@ test('Public links are explicit, domain bound and independently revocable on mob
    port:18100,password:'example1',limit:5,expires:0,revision:'linkrev',confirm:true},
   {action:'revoke',id:'file1',revision:'linkrev',confirm:true}
  ]);
+});
+
+test('Named download access works remotely without putting the password in the link list',async t=>{
+ const p=await browser(t,true);
+ await p.setViewportSize({width:320,height:780});
+ await p.evaluate(()=>{ff.linkAccess=true;ff.link={protected:true,username:'Мария.2'}});
+ await p.click('[data-ff-row="0"] [data-ff=create]');
+ await p.fill('[data-ff=username]','Мария.2');
+ await p.click(submit);
+ await p.waitForSelector('dialog [role=alert]:not(:empty)');
+ assert.equal(await p.evaluate(()=>ff.log.some(x=>x.confirm)),false);
+ await p.fill('[data-ff=password]','файл-1234');
+ assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ await p.click(submit);
+ await p.waitForSelector('[data-ff=access]');
+ assert.match(await p.textContent('[data-ff-link]'),/Мария\.2/);
+ assert.doesNotMatch(await p.textContent('body'),/файл-1234/);
+ await p.click('[data-ff=access]');
+ assert.equal(await p.inputValue('[data-ff=username]'),'Мария.2');
+ assert.equal(await p.inputValue('[data-ff=password]'),'');
+ assert.ok(await p.isDisabled(submit));
+ await p.fill('[data-ff=username]','bad:name');
+ await p.click(submit);
+ await p.waitForSelector('dialog [role=alert]:not(:empty)');
+ assert.equal(await p.evaluate(()=>ff.log.filter(x=>x.confirm).length),1);
+ await p.fill('[data-ff=username]','new.user');
+ await p.click(submit);
+ await p.click('[data-ff=access]');
+ await p.fill('[data-ff=password]','changed1234');
+ await p.click(submit);
+ await p.click('[data-ff=access]');
+ await p.click('[data-ff=remove-password]');
+ await p.waitForSelector('dialog .note.warn');
+ await p.click('[data-ff=cancel]');
+ assert.equal(await p.evaluate(()=>ff.log.some(x=>x.access?.mode==='remove')),false);
+ await p.click('[data-ff=access]');
+ await p.click('[data-ff=remove-password]');
+ await p.click(submit);
+ await p.waitForSelector('[data-ff=access]');
+ const actions=await p.evaluate(()=>ff.log.filter(x=>x.confirm));
+ assert.equal(actions[0].username,'Мария.2');
+ assert.equal(actions[0].password,'файл-1234');
+ const update=access=>({action:'access',id:'file1',revision:'linkrev',confirm:true,access});
+ assert.deepEqual(actions.slice(1),[
+  update({mode:'rename',username:'new.user'}),
+  update({mode:'set',username:'Мария.2',password:'changed1234'}),
+  update({mode:'remove'})
+ ]);
+});
+
+test('Unprotected remote download requires explicit password to set access',async t=>{
+ const p=await browser(t,true);
+ await p.evaluate(()=>{ff.linkAccess=true});
+ await p.click('[data-ff=tab]');
+ await p.click('[data-ff=access]');
+ assert.equal(await p.locator('[data-ff=remove-password]').count(),0);
+ await p.fill('[data-ff=password]','1');
+ await p.click(submit);
+ await p.waitForSelector('dialog [role=alert]:not(:empty)');
+ assert.equal(await p.evaluate(()=>ff.log.some(x=>x.confirm)),false);
+ await p.fill('[data-ff=password]','example1');
+ await p.click(submit);
+ await p.waitForSelector('[data-ff=access]');
+ assert.deepEqual(await p.evaluate(()=>ff.log.find(x=>x.confirm).access),{mode:'set',username:'file',password:'example1'});
 });

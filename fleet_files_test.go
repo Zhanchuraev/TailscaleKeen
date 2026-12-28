@@ -20,7 +20,7 @@ func TestFleetFilesUSB(t *testing.T) {
 	if _, err := a.svc.fleetFilesAction(context.Background(), M{"action": "list", "volume": "", "path": ""}, true); err == nil {
 		t.Fatal("no caller")
 	}
-	for _, op := range []string{"create", "links", "revoke", "copy", "delete", "upload", "download", "setup"} {
+	for _, op := range []string{"create", "links", "access", "revoke", "copy", "delete", "upload", "download", "setup"} {
 		if _, err := do(M{"action": op, "confirm": true}); err == nil {
 			t.Fatal(op)
 		}
@@ -113,6 +113,79 @@ func TestFleetFilesPublication(t *testing.T) {
 	revoke["revision"] = c.revision()
 	if _, err := do(revoke); err != nil || len(c.Links) != 1 || c.Links[0].ID != l.ID {
 		t.Fatal("revoke", err)
+	}
+}
+
+func TestEightFleetLinkAccess(t *testing.T) {
+	v, c, initial := linkFixture(t)
+	disks := func() ([]usbVolume, error) { return []usbVolume{v}, nil }
+	uploadID := randHex(16)
+	writes := 0
+	links := func(p M) (M, error) {
+		if p != nil {
+			writes++
+			next, _, err := c.change(p, nil, nil, []usbVolume{v})
+			if err != nil {
+				return nil, err
+			}
+			c = next
+		}
+		rows := []M{{"id": uploadID, "username": "private-sender", "uploadMiB": 256, "protected": true}}
+		for _, x := range c.Links {
+			rows = append(rows, M{"id": x.ID, "name": "item", "url": x.url(), "domain": x.Domain, "active": true,
+				"mode": x.Mode, "bind": x.Bind, "peer": x.Peer, "port": x.Port, "protected": x.Password != "", "username": x.loginName(),
+				"password": x.Password, "path": x.Path})
+		}
+		return M{"revision": c.revision(), "links": rows}, nil
+	}
+	do := func(p M) (M, error) { return fleetFileLinks(t.Context(), p, disks, links) }
+	usbTestWrite(t, v.root, "out/named.txt", "second")
+	data, err := do(M{"action": "create", "revision": c.revision(), "volume": v.ID, "path": "out/named.txt", "stamp": usbManagerStamp(t, v, "out/named.txt"), "confirm": true,
+		"username": "Мария.2", "password": "example123", "limit": 4, "expires": 0, "folder": false, "domain": initial.Domain, "port": initial.Port})
+	if err != nil || len(c.Links) != 2 || c.Links[1].loginName() != "Мария.2" || c.Links[1].Password == "" || gs(data, "id") != c.Links[1].ID {
+		t.Fatal("named publication", err)
+	}
+	l := c.Links[1]
+	view, err := do(M{"action": "links"})
+	if err != nil || !gb(view, "linkAccess") {
+		t.Fatal("missing capability", err)
+	}
+	rows := view["links"].([]M)
+	if len(rows) != 2 || rows[0]["username"] != nil || gs(rows[1], "username") != "Мария.2" {
+		t.Fatal("download logins")
+	}
+	for _, secret := range []string{"private-sender", uploadID, l.Token, l.Password, "example123"} {
+		if strings.Contains(string(jsonBytes(view)), secret) || strings.Contains(string(jsonBytes(data)), secret) {
+			t.Fatal("link details leaked")
+		}
+	}
+	p := M{"action": "access", "id": l.ID, "revision": c.revision(), "confirm": true, "access": M{"mode": "rename", "username": "new-user"}}
+	for k, value := range (M{"revision": "stale", "id": uploadID, "confirm": false, "limit": 1, "access": nil}) {
+		q := maps.Clone(p)
+		q[k] = value
+		if _, err := do(q); err == nil || writes != 1 {
+			t.Fatal("unsafe access patch", k)
+		}
+	}
+	result, err := do(p)
+	if err != nil || !netEqual(result, M{"ok": true}) || c.Links[1].loginName() != "new-user" || c.Links[1].Password != l.Password {
+		t.Fatal("rename only", err)
+	}
+	p["access"] = M{"mode": "remove"}
+	if _, err := do(p); err == nil || writes != 2 {
+		t.Fatal("stale removal")
+	}
+	p["revision"] = c.revision()
+	if _, err := do(p); err != nil || c.Links[1].Password != "" || c.Links[1].Username != "" {
+		t.Fatal("remove", err)
+	}
+	p["access"] = M{"mode": "set", "username": "file", "password": "different456"}
+	p["revision"] = c.revision()
+	if _, err := do(p); err != nil || c.Links[1].Password == "" || c.Links[1].Password == l.Password || c.Links[1].loginName() != "file" {
+		t.Fatal("set", err)
+	}
+	if c.Links[1].url() != l.url() || c.Links[1].Limit != 4 || c.Links[0] != initial {
+		t.Fatal("unrelated changes")
 	}
 }
 

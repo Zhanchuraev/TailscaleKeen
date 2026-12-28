@@ -73,10 +73,25 @@ Use `nginx -t` before applying. Keep URLs out of error logs and intermediaries, 
 
 1. Open **Files → Public links → Create link**. Choose **File** or **Folder and contents**. From the USB file manager, **Create link** opens the same form with the item selected. Nothing is published until you review and confirm.
 2. Select a saved address or set up a dedicated domain as described above. Keep public data separate from private shares. On the Entware drive put files in `/opt/share/tsk-public`. To publish a folder there, choose a subfolder. You cannot publish a drive root or the entire Entware public directory.
-3. Choose an optional password, expiry in the browser's local time and a download limit. Select the item, click **Review**, verify the address and access, then confirm **Publish**. A configured proxy can make the link public immediately.
-4. Choose **Copy link** or **QR code**. The router generates the QR code locally from the URL. Anyone with the link or a picture of the code can open it. For password-protected links, use the username `file` and send the password separately. The password is never part of the code. Verify a download over a cellular connection with Wi-Fi and VPN off.
+3. Choose an optional username and password, expiry in the browser's local time and a download limit. Select the item, click **Review**, verify the address and access, then confirm **Publish**. A configured proxy can make the link public immediately.
+4. Choose **Copy link** or **QR code**. The router generates the QR code locally from the URL. Anyone with the link or a picture of the code can open it. Send the username and password separately. Neither is included in the QR code. Verify a download over a cellular connection with Wi-Fi and VPN off.
 
 **Folder access includes future files.** Recipients can browse subfolders and download individual files. New files and subfolders become available through the same link. Keep only material intended for these recipients in the selected tree. Hidden files, symbolic links and restricted names are filtered. A public folder cannot overlap another public link. Folder access is read-only.
+
+<a id="access"></a>
+## Manage access
+
+Go to **Files → Public links**, click **Settings** beside a file or folder, then open **Link access**.
+
+- **Add password**. Enter 8–128 bytes. Leave the username blank to use `file`, the default for protected links created before 8.4.1.
+- **Change username or password**. Leave the new password blank to keep the current one. Keep the existing username to change just the password. Usernames are case-sensitive and can contain letters, decimal digits and `. _ @ + -` without spaces, up to 64 UTF-8 bytes.
+- **Remove password**. Confirm that anyone with the existing URL or QR code may access the publication without signing in. Save the settings. For folders this includes future files.
+
+The same credentials apply to both the direct URL and the download page. The URL, QR code, expiry and counters stay the same. Active transfers may stop. If your browser supplies stored credentials, test in a private window. Leave access unchanged when editing just the quota or automatic checks.
+
+In **My routers** both panels need the update and the target must grant file and publication access. Incoming file requests require a password and accept a custom username at creation. Revoke and reissue a request to change its credentials.
+
+Before downgrading to 8.4.0 or earlier, switch protected links back to `file` and revoke upload requests with custom usernames. Older versions cannot read the new `Username` field. Normal upgrades require no link edits.
 
 ## File exchange page
 
@@ -95,7 +110,7 @@ Choose **Settings** on a link to change its limit or hourly check. Changes keep 
 
 ## Replace, revoke or downgrade
 
-- **Replace file** preserves the URL, password, expiry, limit and counters. Reselect a file if its size or modification time changes. To change the published folder, password or expiry, revoke the old link and create another.
+- **Replace file** preserves the URL, password, expiry, limit and counters. Reselect a file if its size or modification time changes. To change the published folder or expiry, revoke the old link and create another.
 - **Revoke** closes the link. USB data and previously downloaded copies remain. Remove unused upstream mappings before reusing a backend port.
 - The router supports 64 links on up to 8 endpoints and 8 concurrent transfers. VPS links pause outside their original profile or when the peer is unavailable.
 - **Before downgrading**, keep a private backup of the current data. Restore a backup of the panel and its link configuration made before the upgrade. Version 1.44.0 and older cannot read new fields in `public-links.private.json`, including traffic counters. Restoring an older backup can bring back revoked links and earlier counters. Review all links before restoring public access.
@@ -104,7 +119,7 @@ Choose **Settings** on a link to change its limit or hourly check. Changes keep 
 
 1. Open **Files → Public links → Request file**. Choose a dedicated private subfolder, never a shared folder or the root of a drive. Check SMB, FTP and third-party services independently. This is separate from **Download from URL**, where the router fetches an existing HTTPS file.
 2. Select an HTTPS endpoint. Enter a separate 8–128 byte password, an expiry within seven days and a maximum file size of 1–2048 MiB. Review and explicitly confirm. Updating the panel does not enable uploads or convert download links.
-3. Share the link or local QR code and send the username `file` and password separately. The sender opens the HTTPS URL in a browser, signs in, chooses one non-empty file and selects **Send**. The sender cannot read the directory, select a destination name, replace files or download the result. The request accepts up to eight attempts per minute, including opening the form and authenticating. Transfers stop at expiry or after 30 minutes.
+3. Share the link or local QR code and send the chosen username and password separately. The sender opens the HTTPS URL in a browser, signs in, chooses one non-empty file and selects **Send**. The sender cannot read the directory, select a destination name, replace files or download the result. The request accepts up to eight attempts per minute, including opening the form and authenticating. Transfers stop at expiry or after 30 minutes.
 4. Refresh the list and check the generated `incoming-….bin` file on USB. Check the contents before opening. Revoke the request to release the folder for management. A full transfer consumes the allowance before the final no-replace rename. After a storage error or lost acknowledgement, check USB before creating another request. Revocation does not delete the file. Revoke requests before downgrading to a version without upload support.
 
 **KeenDNS / CrazeDNS** proxies the dedicated application. Direct and cloud modes need HTTPS, HTTP Basic authorization, the original `Origin` header, `X-TSK-Upload` and a known Content-Length. Cloud and firmware limits may reduce the maximum upload size. Use a small test file first. Download checks do not test uploading. Use the VPS option if the relay does not preserve these headers or blocks POST.

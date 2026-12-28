@@ -35,10 +35,12 @@ async function panel(t,lang,links=[],dnsAccess,externalCheck){
    }
    if(b.action==='request')s.links.push({...sample,id:'i'+writes.length,name:b.path,path:b.path,mode:b.mode,domain:b.domain,port:b.port,peer:b.peer,bind:b.bind||s.ip,protected:!!b.password,expires:b.expires,downloads:0,folder:true,limit:1,uploadMiB:b.uploadMiB,uploadName:'incoming-example.bin',url:sample.url.replace('/d/','/u/')});
    if(b.action==='create')s.links.push({...sample,id:'i'+writes.length,name:b.path,path:b.path,mode:b.mode,domain:b.domain,port:b.port,peer:b.peer,bind:b.bind||s.ip,protected:!!b.password,expires:b.expires,downloads:0,folder:b.folder,autoCheck:b.autoCheck,limit:b.limit,bytes:0});
+   if(b.action==='request'||b.action==='create')s.links.at(-1).username=b.username;
    if(b.action==='options')s.links=s.links.map(v=>{
     if(v.id!==b.id)return v;
     const exhausted=b.limit>0&&b.limit<=v.downloads;
-    return {...v,limit:b.limit,autoCheck:b.autoCheck,exhausted,active:!exhausted};
+    const credentials=b.access?{protected:b.access.mode!=='remove',username:b.access.username}:{};
+    return {...v,...credentials,limit:b.limit,autoCheck:b.autoCheck,exhausted,active:!exhausted};
    });
    if(b.action==='replace')s.links=s.links.map(v=>v.id===b.id?{...v,path:b.path,name:b.path}:v);
    if(b.action==='revoke')s.links=s.links.filter(v=>v.id!==b.id);
@@ -477,6 +479,95 @@ test('Link options report downloaded bytes, warn before closure, and allow acces
  await page.click(cmd('options'));
  assert.equal(await page.locator(field('autoCheck')).count(),0);
 });
+test('New links validate username and password together and show only the login in review',async t=>{
+ const {page,writes}=await panel(t,'ru');
+ await page.click(cmd('new'));
+ await page.click('[data-usb-item="1"]');
+ await page.fill(field('username'),'Почта+1');
+ await page.click(submit);
+ assert.equal(await page.locator('#public-links dialog').count(),0);
+ await page.fill(field('password'),'test-only-example');
+ for(const name of ['bad:name','bad name','ю'.repeat(33),'<b>']){
+  await page.fill(field('username'),name);
+  assert.match(await page.textContent('#pl-credentials-error'),/логине/);
+  await page.click(submit);
+  assert.equal(await page.locator('#public-links dialog').count(),0);
+ }
+ await page.fill(field('username'),'Почта+1');
+ await page.click(submit);
+ assert.match(await page.innerText('#public-links dialog'),/логин Почта\+1/);
+ assert.ok(!(await page.innerHTML('#public-links dialog')).includes('test-only-example'));
+ assert.deepEqual(writes,[]);
+ await page.click(cmd('apply'));
+ await page.waitForSelector(cmd('copy'));
+ assert.equal(writes[0].username,'Почта+1');
+ assert.equal(writes[0].password,'test-only-example');
+ assert.match(await page.innerText('#public-links'),/логин Почта\+1/);
+ assert.ok(!(await page.innerHTML('#public-links')).includes('test-only-example'));
+});
+test('File settings add protection, rename only, rotate the password or explicitly remove protection',async t=>{
+ const {page,writes,s}=await panel(t,'en',[{...sample,limit:10}]);
+ const mode=field('accessMode'),name=field('username'),secret=field('password');
+ const open=async value=>{await page.click(cmd('options'));await page.selectOption(mode,value)};
+ const save=async()=>{await page.click(cmd('apply'));await page.waitForSelector('#public-links:not([inert]) [data-pl=options]')};
+ await open('edit');
+ assert.ok(await page.isDisabled(cmd('apply')));
+ await page.fill(secret,'a');
+ assert.ok(await page.isDisabled(cmd('apply')));
+ await page.fill(secret,'fixture-password');
+ assert.ok(await page.isEnabled(cmd('apply')));
+ await save();
+ assert.deepEqual(writes[0],{action:'options',revision:'first',confirm:true,id:'a',autoCheck:false,limit:10,access:{mode:'set',username:'file',password:'fixture-password'}});
+ await open('edit');
+ assert.equal(await page.inputValue(name),'file');
+ assert.equal(await page.inputValue(secret),'');
+ assert.ok(await page.isDisabled(cmd('apply')));
+ await page.fill(name,'invalid:name');
+ assert.ok(await page.isDisabled(cmd('apply')));
+ await page.fill(name,'new.name');
+ await save();
+ assert.deepEqual(writes[1].access,{mode:'rename',username:'new.name'});
+ await open('edit');
+ assert.equal(await page.inputValue(name),'new.name');
+ await page.fill(secret,'new-fixture');
+ await page.fill(field('limit'),'15');
+ await responsive(page);
+ assert.ok(await page.locator('#public-links dialog').evaluate(el=>el.scrollWidth<=el.clientWidth));
+ await save();
+ assert.equal(writes[2].limit,15);
+ assert.deepEqual(writes[2].access,{mode:'set',username:'new.name',password:'new-fixture'});
+ await open('remove');
+ assert.match(await page.innerText(cmd('remove-warning')),/without a username or password/);
+ assert.ok(await page.isDisabled(cmd('apply')));
+ await page.check(field('confirmRemoval'));
+ await page.click(cmd('back'));
+ assert.equal(writes.length,3);
+ await open('remove');
+ assert.ok(await page.isDisabled(cmd('apply')));
+ await page.check(field('confirmRemoval'));
+ await save();
+ assert.deepEqual(writes[3].access,{mode:'remove'});
+ assert.equal(s.links[0].url,sample.url);
+ assert.equal(s.links[0].downloads,sample.downloads);
+ assert.match(await page.innerText('#public-links'),/Anyone with the link/);
+});
+test('Legacy folder protection keeps file by default and discards abandoned credential edits',async t=>{
+ const {page,writes}=await panel(t,'ru',[{...sample,folder:true,protected:true}]);
+ assert.match(await page.innerText('#public-links'),/логин file/);
+ await page.click(cmd('options'));
+ await page.selectOption(field('accessMode'),'edit');
+ await page.fill(field('password'),'discard-fixture');
+ await page.selectOption(field('accessMode'),'remove');
+ assert.equal(await page.inputValue(field('password')),'');
+ assert.match(await page.innerText(cmd('remove-warning')),/папку и новые файлы/);
+ await page.check(field('confirmRemoval'));
+ await page.selectOption(field('accessMode'),'keep');
+ await page.fill(field('limit'),'9');
+ await page.click(cmd('apply'));
+ await page.waitForSelector('#public-links:not([inert]) [data-pl=options]');
+ assert.deepEqual(writes,[{action:'options',limit:9,autoCheck:false,confirm:true,id:'a',revision:'first'}]);
+ assert.match(await page.innerText('#public-links'),/логин file/);
+});
 test('QR uses a local authenticated request and an isolated SVG image, never an external URL',async t=>{
  const {page,writes}=await panel(t,'ru',[{...sample,protected:true}]);
  const calls=[],urls=[];
@@ -569,6 +660,24 @@ test('File requests require a password, a limited lifetime and separate review',
  assert.match(await page.textContent('#public-links'),/Upload only/);
 });
 
+test('A file request can use a separate login without exposing the password',async t=>{
+ const {page,writes}=await panel(t,'en');
+ await page.click(cmd('request'));
+ await page.getByRole('button',{name:'Docs<em>/'}).click();
+ await page.click('[data-usb=choose]');
+ await page.fill(field('username'),'partner@example.com');
+ assert.ok(await page.isDisabled(submit));
+ await page.fill(field('password'),'fixture-test-only');
+ await page.click(submit);
+ const review=await page.innerText('#public-links dialog');
+ assert.match(review,/username partner@example\.com/);
+ assert.doesNotMatch(review,/fixture-test-only/);
+ await page.click(cmd('apply'));
+ await page.waitForSelector(cmd('copy'));
+ assert.equal(writes[0].username,'partner@example.com');
+ assert.equal(writes[0].action,'request');
+ assert.equal(await page.locator(cmd('options')).count(),0);
+});
 test('Standalone recipient page sends one raw file only on explicit click',async t=>{
  const {page}=await fixture(t,'en');
  const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'../public_link_upload.go'),'utf8');

@@ -26,7 +26,7 @@ func fleetExtraLogName(name string) bool {
 	}
 	switch name {
 	case "fleet_wake", "fleet_install", "fleet_usb_mkdir", "fleet_usb_move", "fleet_usb_prepare", "fleet_usb_send",
-		"fleet_link_create", "fleet_link_revoke", "fleet_service_apply", "fleet_change_failed":
+		"fleet_link_create", "fleet_link_access", "fleet_link_revoke", "fleet_service_apply", "fleet_change_failed":
 		return true
 	}
 	return false
@@ -178,6 +178,7 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 		event := map[string]string{
 			"files/mkdir": "fleet_usb_mkdir", "files/move": "fleet_usb_move", "files/prepare": "fleet_usb_prepare",
 			"files/send": "fleet_usb_send", "files/create": "fleet_link_create", "files/revoke": "fleet_link_revoke",
+			"files/access":   "fleet_link_access",
 			"services/apply": "fleet_service_apply",
 		}[c.Kind+"/"+gs(c.Params, "action")]
 		if event != "" {

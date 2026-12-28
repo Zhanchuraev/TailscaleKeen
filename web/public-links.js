@@ -7,7 +7,7 @@ const publicLinks=(()=>{
  const t=serveText, endpoint='/api/public-links';
  const errorText={
   link_request:t('Выберите отдельную папку без общего доступа. Нужны пароль, срок до 7 дней и размер от 1 до 2048 МиБ.','Choose a separate private folder. Enter a password, expiry within seven days and size from 1 to 2048 MiB.'),
-  link_invalid:t('Проверьте адрес, пароль, срок действия и лимит скачиваний.','Check the address, password, expiry and download limit.'),
+  link_invalid:t('Проверьте адрес, логин, пароль, срок действия и лимит скачиваний.','Check the address, username, password, expiry and download limit.'),
   link_changed:t('Список изменился. Обновите его перед повтором.','Links changed. Refresh before trying again.'),
   link_overlap:t('Путь пересекается с публичной папкой. Выберите отдельную папку или отзовите прежнюю ссылку.','This path overlaps a public folder. Choose a separate folder or revoke the existing link.'),
   link_probe:t('Для автопроверки нужен отдельный доступный VPS в Tailscale. Проверьте подключение или отключите автопроверку.','Automatic checks require a separate VPS reachable via Tailscale. Check the connection or turn off automatic checks.'),
@@ -38,6 +38,21 @@ const publicLinks=(()=>{
  }
  const backend=(s,r)=>`${r.bind||s.ip}:${r.port}`;
  const access=enabled=>enabled?t('По ссылке и паролю','Link and password'):t('Всем по ссылке','Anyone with the link');
+ const loginName=r=>r.username||'file';
+ const accessSummary=r=>access(r.protected)+(r.protected?` (${t('логин','username')} <bdi>${E(loginName(r))}</bdi>)`:'');
+ const loginField=`<label>${t('Логин','Username')}<input name="username" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" placeholder="file" aria-describedby="pl-login-hint pl-credentials-error"></label>`;
+ const loginHint=`<p id="pl-login-hint" class="muted small">${t('Логин по умолчанию — file. Для нового пароля используйте от 8 до 128 байт.','The default username is file. Use 8–128 bytes for a new password.')}</p>
+   <div id="pl-credentials-error" class="dialog-error" role="status"></div>`;
+ function validateCredentials(root,user,password,editing=false){
+  const size=value=>new TextEncoder().encode(value).length;
+  const name=user.value,bytes=size(password.value);
+  const badName=name&&(size(name)>64||/[^\p{L}\p{Nd}._@+\-]/u.test(name));
+  user.setCustomValidity(badName?t('В логине допустимы буквы, цифры и . _ @ + - без пробелов, до 64 байт.','Use letters, digits or . _ @ + - without spaces, up to 64 bytes.'):editing&&!name?t('Укажите логин.','Enter a username.'):'');
+  password.setCustomValidity(bytes&&(bytes<8||bytes>128||password.value.includes('\0'))?t('Пароль должен занимать от 8 до 128 байт.','Password must be 8–128 bytes.'):
+   !editing&&name&&!bytes?t('Для этого логина задайте пароль.','Enter a password for this username.'):'');
+  $('#pl-credentials-error',root).textContent=user.validationMessage||(bytes||name?password.validationMessage:'');
+  return user.validity.valid&&password.validity.valid;
+ }
  const normalDomain=value=>value.trim().toLowerCase().replace(/^([^:]+):443$/,'$1');
  const nativeLink=()=>`<a href="${E(routerWebURL('/remoteAccess/NDNS'))}" target="_blank" rel="noopener noreferrer">${t('Доменное имя','Domain name')}</a>`;
  function domainError(s,r){
@@ -117,7 +132,7 @@ const publicLinks=(()=>{
      ${r.mode==='keendns'&&!warning&&ready&&r.setup==='ready'?button('setup',t('Настроить на роутере','Set up on router'),'text-link'):''}</div>`}</div>
    <div><span class="status-badge ${ready?'good':'warn'}">${state}</span>
     ${!expired&&r.mode==='keendns'&&r.setup==='configured'?`<div class="small muted">${t('Веб-приложение настроено','Web application configured')}</div>`:''}
-    <div>${access(r.protected)}${r.protected?t(' (логин file)',' (username file)'):''} · ${date(r.expires)}</div>
+    <div>${accessSummary(r)} · ${date(r.expires)}</div>
     <div class="muted small" data-pl="stats">${receive?t('Использовано','Used'):t('Скачиваний','Downloads')} · ${E(r.downloads)}${r.limit?' / '+E(r.limit):''}
      ${r.bytes!=null?` · ${receive?t('Принято','Received'):t('Передано','Sent')} ${E(bytes(r.bytes))}`:''}</div>
     ${receive?`<div class="muted small">${t('До','Up to')} ${E(r.uploadMiB)} ${t('МиБ','MiB')} · <bdi>${E(r.uploadName)}</bdi></div>
@@ -166,22 +181,60 @@ const publicLinks=(()=>{
   let options;
   confirm(root,t('Сохранить параметры','Save settings'),
    `<p><bdi>${E(r.path)}</bdi> · ${E(r.domain)}</p>
+    <label>${t('Доступ по ссылке','Link access')}<select name="accessMode">
+     <option value="keep">${r.protected?E(t('С паролем · ','Password protected · ')+loginName(r)):access(false)}</option>
+     <option value="edit">${r.protected?t('Изменить логин или пароль','Change username or password'):t('Добавить пароль','Add password')}</option>
+     ${r.protected?`<option value="remove">${t('Удалить пароль','Remove password')}</option>`:''}
+    </select></label>
+    <fieldset data-pl="credentials" hidden disabled>
+     ${loginField}
+     <label>${t('Новый пароль','New password')}<input name="password" type="password" autocomplete="new-password" maxlength="128" aria-describedby="pl-login-hint pl-credentials-error${r.protected?' pl-edit-hint':''}" ${r.protected?'':'required'}></label>
+     ${r.protected?`<p class="muted small" id="pl-edit-hint">${t('Чтобы изменить только логин, оставьте новый пароль пустым.','To change only the username, leave the new password blank.')}</p>`:''}
+     ${loginHint}
+    </fieldset>
+    ${r.protected?`<div data-pl="remove-warning" hidden>
+     <p class="note warn">${r.folder?t('Все, у кого есть прежняя ссылка, смогут открывать папку и новые файлы без логина и пароля.','Anyone with the existing link will be able to access the folder and new files without a username or password.'):
+      t('Все, у кого есть прежняя ссылка, смогут скачивать файл без логина и пароля.','Anyone with the existing link will be able to download the file without a username or password.')}</p>
+     ${check('confirmRemoval',t('Разрешить доступ без пароля','Allow access without a password'),'',false)}
+    </div>`:''}
     ${accessFields(s,r)}
     <p>${t('Скачиваний','Downloads')} · ${E(r.downloads)}. ${t('Счётчик сохранится.','The counter will be preserved.')}</p>
     <p role="status" hidden class="note warn" data-pl="impact"></p>`,
    ()=>submit({action:'options',id:r.id,...options}),box=>{
     decorateFields(box);
     const field=$('[name=limit]',box),auto=$('[name=autoCheck]',box),note=control(box,'impact');
+    const mode=$('[name=accessMode]',box),editor=control(box,'credentials'),warning=control(box,'remove-warning');
+    const user=$('[name=username]',box),password=$('[name=password]',box),remove=$('[name=confirmRemoval]',box);
     function update(){
      const limit=Number(field.value),autoCheck=!!auto?.checked;
      options={limit,autoCheck};
+     const edit=mode.value==='edit',dropping=mode.value==='remove';
+     let valid=true;
+     if(edit){
+      valid=validateCredentials(box,user,password,r.protected);
+      if(valid&&password.value)options.access={mode:'set',username:user.value||'file',password:password.value};
+      else if(valid&&r.protected&&user.value!==loginName(r))options.access={mode:'rename',username:user.value};
+     }else if(dropping){
+      valid=!!remove?.checked;
+      if(valid)options.access={mode:'remove'};
+     }
      const reached=limit>0&&limit<=r.downloads;
-     const changed=limit!==(r.limit||0)||autoCheck!==!!r.autoCheck;
-     control(box,'apply').disabled=!changed||!field.validity.valid;
+     const changed=limit!==(r.limit||0)||autoCheck!==!!r.autoCheck||!!options.access;
+     control(box,'apply').disabled=!changed||!field.validity.valid||!valid;
      note.hidden=!changed||!field.validity.valid||reached===!!limitReached(r);
      note.textContent=reached?t('Доступ закроется сразу, так как лимит уже исчерпан.','The limit has already been reached. Saving will close access immediately.'):
       t('По этой ссылке снова можно будет скачивать файлы.','This link will allow downloads again.');
     }
+    mode.onchange=()=>{
+     editor.disabled=editor.hidden=mode.value!=='edit';
+     user.value=r.protected?loginName(r):'';
+     password.value='';
+     if(warning){warning.hidden=mode.value!=='remove';remove.checked=false}
+     update();
+    };
+    editor.oninput=editor.onchange=update;
+    if(remove)remove.onchange=update;
+    box.addEventListener('close',()=>{password.value='';options=null});
     field.oninput=update;
     if(auto)auto.onchange=update;
     update();
@@ -368,7 +421,7 @@ const publicLinks=(()=>{
   const hosts=[...new Map(s.links.map(r=>[r.domain,r])).values()];
   root.innerHTML=`<h2 id="public-title" tabindex="-1">${request?t('Запросить файл','Request file'):current?t('Заменить файл','Replace file'):t('Новая публичная ссылка','New public link')}</h2>
    <form autocomplete="off">
-   ${current?`<p><bdi>${E(current.name)}</bdi> · ${E(current.domain)} · ${access(current.protected)}</p>
+   ${current?`<p><bdi>${E(current.name)}</bdi> · ${E(current.domain)} · ${accessSummary(current)}</p>
     <p>${t('Выберите новый файл или повторно выберите обновлённый файл. Ссылка, пароль и срок действия сохранятся.','Select a new file or reselect the updated file. The link, password and expiry will stay the same.')}</p>`:`
    ${request?`<p>${receiveWarning}</p><p class="muted small">${t('Используйте отдельную вложенную папку. Роутер сохранит файл со случайным именем и расширением .bin. Проверьте отправителя и содержимое перед открытием.','Select a dedicated subfolder. The router will save the file with a random name and .bin extension. Verify sender and contents before opening.')}</p>`:''}
    <div class="serve-fields" ${request?'hidden':''}>
@@ -404,10 +457,14 @@ const publicLinks=(()=>{
    <div id="pl-validation" class="dialog-error" role="status"></div>
    <p role="status" data-pl="service" class="muted small"></p>${help(s)}
    <div class="serve-fields">
-    <label>${request?t('Пароль','Password'):t('Пароль (необязательно)','Password (optional)')}<input type="password" autocomplete="new-password" name="password" maxlength="128" aria-describedby="pl-help"></label>
+    ${loginField}
+    <label>${request?t('Пароль','Password'):t('Пароль (необязательно)','Password (optional)')}<input type="password" autocomplete="new-password" name="password" maxlength="128" aria-describedby="pl-login-hint pl-credentials-error"></label>
+   </div>
+   ${loginHint}
+   <div class="serve-fields">
     <label>${request?t('Дата окончания','Expires'):t('Дата окончания (необязательно)','Expires (optional)')}<input type="datetime-local" name="expires" aria-describedby="pl-help"></label>
    </div>
-   <p class="muted small" id="pl-help">${request?t('Передайте отправителю логин file и отдельный пароль от 8 до 128 байт. Ссылка действует не более 7 дней. Через VPS нужен HTTPS-прокси с POST на /u/.','Give the sender username file and a separate 8–128 byte password. The link can last up to 7 days. VPS requires HTTPS proxy support for POST to /u/.'):t('Если задаёте пароль, используйте от 8 до 128 байт. Имя пользователя для скачивания — file. Время местное. Пустая дата означает бессрочный доступ.','If you set a password, use 8 to 128 bytes. The download username is file. Time is local. Leave the date empty for no expiry.')}</p>
+   <p class="muted small" id="pl-help">${request?t('Передайте логин и пароль отдельно от ссылки. Ссылка действует не более 7 дней. Через VPS нужен HTTPS-прокси с POST на /u/.','Send the username and password separately from the link. The link can last up to 7 days. VPS requires HTTPS proxy support for POST to /u/.'):t('Время местное. Пустая дата означает бессрочный доступ.','Time is local. Leave the date empty for no expiry.')}</p>
    ${request?`<div class="serve-fields"><label>${t('Максимальный размер, МиБ','Maximum size, MiB')}<input type="number" min="1" max="2048" step="1" name="uploadMiB" value="128" required></label></div>`:accessFields(s)}`}
    <p class="muted small" data-pl="file-hint">${t('Если файл находится в папке с общим доступом, сначала сохраните его копию в отдельной папке на USB.','If the file is in a shared folder, first copy it to a separate folder on USB.')}</p>
    <div data-pl="picker"></div>
@@ -466,8 +523,7 @@ const publicLinks=(()=>{
     control(root,'service').textContent=missing?t('Для VPS требуется подключение к Tailscale.','Connect to Tailscale to use a VPS.'):
      used?t('Порт панели занят. Укажите отдельный порт.','Management port in use. Choose a separate port.'):
      `${modeName(r.mode)} → http://${backend(s,r)}${vps&&r.peer?' · VPS '+r.peer:''}`;
-    const size=new TextEncoder().encode(f.password.value).length;
-    f.password.setCustomValidity(size&&(size<8||size>128)?t('Пароль должен занимать от 8 до 128 байт.','Password must be 8–128 bytes.'):'');
+    validateCredentials(form,f.username,f.password);
     const invalid=domainError(s,r);
     f.domain.setCustomValidity(saved?'':invalid);
     $('#pl-validation',form).textContent=r.domain&&invalid?saved?invalid+' '+t('Измените домен в списке ссылок или выберите новый адрес.','Change the domain in the links list or choose a new address.'):invalid:'';
@@ -487,7 +543,7 @@ const publicLinks=(()=>{
    if($('[type=submit]',form).disabled||!form.reportValidity())return;
    const file={volume:draft.volume,path:draft.path};
    if(current){
-    confirm(root,t('Заменить файл','Replace file'),`<p>${E(current.domain)} · ${access(current.protected)}</p><p><bdi>${E(current.path)}</bdi> → <bdi>${E(file.path)}</bdi></p>
+    confirm(root,t('Заменить файл','Replace file'),`<p>${E(current.domain)} · ${accessSummary(current)}</p><p><bdi>${E(current.path)}</bdi> → <bdi>${E(file.path)}</bdi></p>
      <p class="note warn">${t('Все, у кого есть действующая ссылка, получат доступ к новому файлу.','Everyone with access to the existing link will be able to download the new file.')}</p>`,
      ()=>submit({action:'replace',id:current.id,...file}));
     return;
@@ -498,19 +554,22 @@ const publicLinks=(()=>{
     f.expires.setCustomValidity(t('Укажите время в будущем.','Choose a future time.'));
     f.expires.reportValidity();f.expires.setCustomValidity('');return;
    }
+   const credentials={password:f.password.value};
+   if(credentials.password&&f.username.value)credentials.username=f.username.value;
+   const summary=accessSummary({protected:!!credentials.password,username:credentials.username});
    if(request){
     const uploadMiB=Number(f.uploadMiB.value);
-    const payload={action:'request',...file,mode,domain,port,bind:mode==='vps'?'':bind,peer:mode==='vps'?peer:'',password:f.password.value,expires,uploadMiB};
+    const payload={action:'request',...file,mode,domain,port,bind:mode==='vps'?'':bind,peer:mode==='vps'?peer:'',...credentials,expires,uploadMiB};
     confirm(root,t('Разрешить приём','Allow upload'),`<p><bdi>${E(file.path)}</bdi> · ${E(domain)} · ${modeName(mode)}</p>
-     <p>${t('Один файл до','One file up to')} ${E(uploadMiB)} ${t('МиБ','MiB')} · ${date(expires)}</p>
+     <p>${t('Один файл до','One file up to')} ${E(uploadMiB)} ${t('МиБ','MiB')} · ${date(expires)}</p><p>${summary}</p>
      <p class="note warn">${receiveWarning} ${t('Доступ откроется через интернет по ссылке и паролю.','Anyone on the internet with the link and password can upload.')}</p>`,()=>submit(payload));
     return;
    }
    const folder=draft.kind==='folder',limit=Number(f.limit.value),autoCheck=!!f.autoCheck?.checked;
-   const payload={action:'create',...file,mode,domain,port,bind:mode==='vps'?'':bind,peer:mode==='vps'?peer:'',password:f.password.value,expires,folder,limit,autoCheck};
+   const payload={action:'create',...file,mode,domain,port,bind:mode==='vps'?'':bind,peer:mode==='vps'?peer:'',...credentials,expires,folder,limit,autoCheck};
    confirm(root,t('Опубликовать','Publish'),`<p><bdi>${E(file.path)}</bdi></p>
     <p>${modeName(mode)} · ${E(domain)} → http://${E(backend(s,payload))}${mode==='vps'?` · VPS ${E(peer)}`:''}</p>
-    <p>${access(payload.password)} · ${date(expires)}</p>
+    <p>${summary} · ${date(expires)}</p>
     <p>${limit?t('Лимит скачиваний','Download limit')+' · '+limit:t('Без лимита скачиваний','Unlimited downloads')}${autoCheck?' · '+t('Автопроверка каждый час','Hourly checks'):''}</p>
     <p class="note warn">${folder?`<strong>${folderWarning}</strong><br>`:''}${t('При настроенном прокси доступ по ссылке откроется сразу, без VPN. Проверьте адрес и условия доступа.','If the proxy is configured, the link will work immediately without a VPN. Check the address and access settings.')}</p>`,
     ()=>submit(payload));

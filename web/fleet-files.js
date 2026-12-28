@@ -12,8 +12,21 @@ const fleetFiles=(()=>{
  const titles={
   mkdir:t('Создать папку','New folder'),prepare:t('Создать папку Entware','Set up Entware folder'),
   rename:t('Переименовать','Rename'),move:t('Переместить','Move'),send:t('Отправить через Taildrop','Send via Taildrop'),
-  create:t('Создать ссылку','Create link'),revoke:t('Отозвать ссылку','Revoke link')
+  create:t('Создать ссылку','Create link'),revoke:t('Отозвать ссылку','Revoke link'),
+  access:t('Доступ по ссылке','Link access')
  };
+ const loginName=r=>r.username||'file';
+ const credentials=(custom,protectedLink=false)=>`
+  ${custom?`<label>${t('Логин для скачивания','Download username')}<input data-ff="username" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="file"></label>`:''}
+  <label>${protectedLink?t('Новый пароль','New password'):t('Пароль','Password')}<input type="password" data-ff="password" autocomplete="new-password" maxlength="128"></label>`;
+ const credentialHint=t('Пароль от 8 до 128 байт. Если оставить логин пустым, будет использован file.','Password length is 8 to 128 bytes. Leave the username blank to use file.');
+ function readCredentials(area,required){
+  const username=b(area,'username')?.value||'',password=b(area,'password').value;
+  const size=s=>new TextEncoder().encode(s).length;
+  if(username&&(!/^[\p{L}\p{Nd}_.@+-]+$/u.test(username)||size(username)>64))return {error:t('Логин до 64 байт. Допустимы буквы, цифры и . _ @ + -','Use up to 64 bytes for the username. Letters, digits and . _ @ + - are allowed.')};
+  if((required||password)&&(size(password)<8||size(password)>128))return {error:t('Пароль должен занимать от 8 до 128 байт.','Password must be 8–128 bytes.')};
+  return {username,password};
+ }
  const failed=t('Запрос отклонён. Проверьте права и обновите список.','Request denied. Check permissions and refresh the list.');
  const unknown=t('Результат не подтверждён. Перед повтором обновите список.','Result not confirmed. Refresh the list before trying again.');
  const uncertain=t('Доставка не подтверждена. Перед повтором проверьте входящие получателя.','Delivery unconfirmed. Check the recipient’s inbox before trying again.');
@@ -140,15 +153,18 @@ const fleetFiles=(()=>{
    const rows=s.links||[];
    content.innerHTML=`<h3>${t('Публичные ссылки','Public links')} · ${rows.length}</h3>
     <div class="fm-list">${rows.map((r,i)=>`<div class="fm-row" data-ff-link="${i}"><div class="fm-item"><div>
-     <bdi>${E(r.name)}</bdi><small class="muted">${E(r.domain)} · ${r.protected?t('С паролем','Password protected'):t('Без пароля','No password')} · ${t('Скачиваний','Downloads')} ${E(r.downloads)}${r.limit?' / '+E(r.limit):''}</small>
+     <bdi>${E(r.name)}</bdi><small class="muted">${E(r.domain)} · ${r.protected?t('С паролем, логин','Password protected, username')+' <bdi>'+E(loginName(r))+'</bdi>':t('Без пароля','No password')} · ${t('Скачиваний','Downloads')} ${E(r.downloads)}${r.limit?' / '+E(r.limit):''}</small>
      ${r.expires?`<small>${t('Срок действия','Expires')} · ${E(new Date(r.expires*1000).toLocaleString(panelLocale))}</small>`:''}
      ${r.setup==='ready'?`<small>${t('Настройте веб-приложение на этом роутере.','Set up the web application on this router.')}</small>`:''}
      ${r.setup==='conflict'?`<small>${t('Имя или порт заняты. Проверьте веб-приложение.','Domain or port in use. Check the web application.')}</small>`:''}
     </div></div><div class="actions">
     ${r.active&&r.available?button('copy',t('Скопировать','Copy'),'text-link'):`<span class="muted">${r.exhausted?t('Лимит исчерпан','Limit reached'):t('Недоступно','Unavailable')}</span>`}
+    ${s.linkAccess===true&&(!r.expires||r.expires>Date.now()/1000)?button('access',t('Доступ','Access'),'text-link'):''}
     ${button('revoke',t('Отозвать','Revoke'))}</div></div>`).join('')||`<p class="muted">${t('Нет ссылок. Выберите файл или папку на USB.','No links. Select a USB file or folder first.')}</p>`}</div>`;
    for(const el of content.querySelectorAll('[data-ff-link]')){
     const r=rows[Number(el.dataset.ffLink)],copy=b(el,'copy');
+    const edit=b(el,'access');
+    if(edit)edit.onclick=()=>prompt('access',r,null,s.revision);
     b(el,'revoke').onclick=()=>prompt('revoke',r,null,s.revision);
     if(copy)copy.onclick=async()=>{
      const seq=turn;
@@ -171,9 +187,10 @@ const fleetFiles=(()=>{
   async function prompt(action,row,disk,revision){
    if(!current()||busy||dialog.open)return;
    const title=titles[action]||t('Действия','Actions');
-   const path=row.name&&action!=='revoke'?join(dir,row.name):dir;
+   const linkAction=action==='revoke'||action==='access';
+   const path=row.name&&!linkAction?join(dir,row.name):dir;
    dialog.innerHTML=`<div class="dialog-head"><h2 id="ff-title">${title}</h2></div>
-    <p><bdi>${E(format(node))}</bdi> · <bdi dir="ltr">${E(action==='revoke'?row.domain+' / '+row.name:'/'+path)}</bdi></p>
+    <p><bdi>${E(format(node))}</bdi> · <bdi dir="ltr">${E(linkAction?row.domain+' / '+row.name:'/'+path)}</bdi></p>
     <form><div data-fm="details">${waiting}</div><div role="alert"></div><div class="dialog-actions">
      <button class="primary" type="submit" disabled>${title}</button>${button('cancel',t('Отмена','Cancel'))}
     </div></form>`;
@@ -183,7 +200,7 @@ const fleetFiles=(()=>{
    dialog.showModal();
    const req={action,volume,path,confirm:true};
    if(row.stamp)req.stamp=row.stamp;
-   let selected,targets,origins;
+   let selected,targets,origins,removeProtection=false;
    const none=text=>{area.textContent=text;submit.hidden=true};
    try{
     if(action==='edit'){
@@ -237,12 +254,34 @@ const fleetFiles=(()=>{
      if(!origins?.length)return none(t('Настройте домен в разделе «Публичные ссылки» на этом роутере.','Set up a domain in Public links on this router first.'));
      area.innerHTML=`<div class="serve-fields">
       <label>${t('Домен','Domain')}<select data-ff="origin" required>${origins.map((o,i)=>`<option value="${i}">${E(o.domain)} · ${o.mode==='vps'?'VPS':'KeenDNS'}</option>`).join('')}</select></label>
-      <label>${t('Пароль от 8 символов (необязательно)','Optional password, 8+ characters')}<input type="password" data-ff="password" autocomplete="new-password" minlength="8" maxlength="128"></label>
+      ${credentials(info.linkAccess===true)}
       <label>${t('Действует до (необязательно)','Expires (optional)')}<input type="datetime-local" data-ff="expires"></label>
       <label>${t('Скачивания (0 — без лимита)','Downloads (0 = unlimited)')}<input type="number" min="0" max="1000000" required data-ff="limit" value="0"></label>
-     </div><div class="note warn">${row.dir?t('Папка станет доступна из интернета по ссылке, включая новые файлы.','This folder, including future files, will be public on the internet via the link.'):t('Файл станет доступен из интернета по ссылке.','This file will be public on the internet via the link.')}
+     </div><p class="muted small">${t('Пароль необязателен.','Password is optional.')} ${info.linkAccess===true?credentialHint:t('На этой панели логин для скачивания — file. Для выбора логина обновите панель роутера.','This router uses the username file. Update its panel to choose another username.')}</p>
+     <div class="note warn">${row.dir?t('Папка станет доступна из интернета по ссылке, включая новые файлы.','This folder, including future files, will be public on the internet via the link.'):t('Файл станет доступен из интернета по ссылке.','This file will be public on the internet via the link.')}
      ${t('Проверьте настройку веб-приложения или прокси на выбранном роутере.','Check that the web app or proxy is configured on the chosen router.')}</div>`;
      submit.disabled=false;
+    }else if(action==='access'){
+     area.innerHTML=`<div class="serve-fields">${credentials(true,row.protected)}</div>
+      <p class="muted small">${credentialHint} ${row.protected?t('Чтобы изменить только логин, оставьте новый пароль пустым.','Leave the new password blank to change only the username.'):''}</p>
+      <p>${t('Адрес ссылки сохранится.','The link URL will stay the same.')}</p>
+      ${row.protected?button('remove-password',t('Убрать пароль','Remove password'),'text-link'):''}`;
+     const username=b(area,'username'),password=b(area,'password');
+     username.value=row.protected?loginName(row):'';
+     password.required=!row.protected;
+     submit.textContent=row.protected?t('Сохранить','Save'):t('Задать пароль','Set password');
+     username.oninput=password.oninput=()=>{
+      submit.disabled=!password.value&&(!row.protected||(username.value||'file')===loginName(row));
+     };
+     if(row.protected)b(area,'remove-password').onclick=()=>{
+      if(!active()||busy)return;
+      removeProtection=true;
+      password.value='';
+      area.innerHTML=`<p class="note warn">${t('Любой, у кого есть эта ссылка, сможет скачивать данные без логина и пароля. Адрес ссылки сохранится.','Anyone with this link will be able to download without a username or password. The URL will stay the same.')}</p>`;
+      submit.textContent=t('Убрать пароль','Remove password');
+      submit.disabled=false;
+      cancel.focus();
+     };
     }else if(action==='revoke'){
      area.textContent=t('Ссылка перестанет работать. Данные на USB сохранятся.','The link will stop working. Files on the drive will be kept.');
      submit.disabled=false;
@@ -274,10 +313,24 @@ const fleetFiles=(()=>{
      const o=origins[b(area,'origin').value];
      const expires=b(area,'expires').value;
      if(expires&&!(Date.parse(expires)>Date.now()))return alert(t('Укажите будущее время.','Choose a future expiry time.'));
-     const password=b(area,'password');
-     if(new TextEncoder().encode(password.value).length>128)return alert(t('Пароль длиннее 128 байт.','Password exceeds 128 bytes.'));
-     Object.assign(data,{domain:o.domain,port:o.port,folder:!!row.dir,limit:Number(b(area,'limit').value),password:password.value,expires:expires?Math.floor(Date.parse(expires)/1000):0});
-     password.value='';break;
+     const {error,username,password}=readCredentials(area,false);
+     if(error)return alert(error);
+     if(username&&!password)return alert(t('Задайте пароль или очистите логин.','Set a password or clear the username.'));
+     if(username)data.username=username;
+     Object.assign(data,{domain:o.domain,port:o.port,folder:!!row.dir,limit:Number(b(area,'limit').value),password,expires:expires?Math.floor(Date.parse(expires)/1000):0});
+     b(area,'password').value='';break;
+    }
+    case 'access':{
+     data={action,id:row.id,revision,confirm:true};
+     if(removeProtection)data.access={mode:'remove'};
+     else{
+      const {error,username,password}=readCredentials(area,!row.protected);
+      if(error)return alert(error);
+      if(!password&&(username||'file')===loginName(row))return;
+      data.access=password?{mode:'set',username:username||'file',password}:{mode:'rename',username:username||'file'};
+      b(area,'password').value='';
+     }
+     break;
     }
     case 'revoke':data={action,id:row.id,revision,confirm:true};break;
     case 'prepare':delete data.path;break;

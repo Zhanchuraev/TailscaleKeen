@@ -14,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 )
 
 // An origin is one dedicated, non-management HTTP backend. TLS terminates
@@ -31,6 +30,7 @@ type linkOrigin struct {
 type publicLink struct {
 	linkOrigin
 	ID, Token, Password                string
+	Username                           string `json:",omitempty"`
 	Volume, Path                       string
 	Size, Modified, Expires, Downloads int64
 	UploadMiB                          int    `json:",omitempty"`
@@ -158,6 +158,9 @@ func (c linkConfig) validate() error {
 			!validUSBShare(l.file()) || l.Expires < 0 || l.Downloads < 0 || l.Size < 0 || l.Bytes < 0 || l.Limit < 0 || l.Limit > 1000000 || l.Folder != (l.DirectoryID != 0) || l.Password != "" && !linkHashPattern.MatchString(l.Password) {
 			return E("link_invalid")
 		}
+		if l.Username != "" && (l.Password == "" || !validLinkUsername(l.Username)) {
+			return E("link_invalid")
+		}
 		if l.UploadMiB != 0 && (!l.Folder || l.Password == "" || l.Expires <= 0 || l.Limit != 1 || l.Downloads > 1 || l.AutoCheck || l.UploadMiB < 1 || l.UploadMiB > 2048) {
 			return E("link_invalid")
 		}
@@ -275,7 +278,14 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 	index := slices.IndexFunc(next.Links, func(x publicLink) bool { return x.ID == gs(data, "id") })
 	if action == "create" || action == "request" {
 		upload := action == "request"
-		if upload && len(data) != 13 || !upload && len(data) != 12 && len(data) != 15 {
+		size := len(data)
+		username, named := data["username"].(string)
+		if named {
+			size--
+		} else if _, exists := data["username"]; exists {
+			return c, nil, E("link_invalid")
+		}
+		if upload && size != 13 || !upload && size != 12 && size != 15 {
 			return c, nil, E("link_invalid")
 		}
 		for _, k := range []string{"mode", "domain", "peer", "bind", "password", "volume", "path"} {
@@ -289,7 +299,7 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 		}
 		exp, ok := nativeInteger(data["expires"], 0, 253402300799)
 		pwd := gs(data, "password")
-		if !ok || exp != 0 && int64(exp) <= time.Now().Unix() || pwd != "" && (len(pwd) < 8 || len(pwd) > 128 || !utf8.ValidString(pwd) || strings.ContainsAny(pwd, "\r\n\x00")) {
+		if !ok || exp != 0 && int64(exp) <= time.Now().Unix() || pwd == "" && username != "" {
 			return c, nil, E("link_invalid")
 		}
 		l := publicLink{linkOrigin: origin, ID: randHex(16), Token: b64Token(), Expires: int64(exp)}
@@ -300,15 +310,15 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 			}
 			l.Folder, l.UploadMiB, l.Limit = true, cap, 1
 		}
-		if len(data) == 15 {
+		if size == 15 {
 			folder, ok := data["folder"].(bool)
 			if !ok || !l.options(data) {
 				return c, nil, E("link_invalid")
 			}
 			l.Folder = folder
 		}
-		if pwd != "" {
-			l.Password = passwordHash(pwd)
+		if pwd != "" && !l.setCredentials(username, pwd) {
+			return c, nil, E("link_invalid")
 		}
 		index = len(next.Links)
 		next.Links = append(next.Links, l)
@@ -331,9 +341,21 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 			return c, nil, e
 		}
 		return next, &next.Links[index], nil
-	} else if action == "options" && len(data) == 6 {
+	} else if action == "options" || action == "access" {
 		l := &next.Links[index]
-		if l.UploadMiB > 0 || l.expired() || !l.options(data) {
+		_, edit := data["access"]
+		fields := len(data)
+		if edit {
+			fields--
+		}
+		if action == "options" {
+			if fields != 6 || !l.options(data) {
+				return c, nil, E("link_invalid")
+			}
+		} else if !edit || fields != 4 {
+			return c, nil, E("link_invalid")
+		}
+		if l.UploadMiB > 0 || l.expired() || edit && !l.changeCredentials(gm(data, "access")) {
 			return c, nil, E("link_invalid")
 		}
 		return next, l, next.validate()
@@ -434,8 +456,9 @@ func (s *Service) publicLinks(data M) (M, error) {
 		if e != nil {
 			return nil, e
 		}
-		if link != nil && gs(data, "action") == "options" && !link.AutoCheck {
-			// Disabling checks must be possible even with the proxy offline.
+		if link != nil && cfg.offlineEdit(gs(data, "action"), *link) {
+			// Updating credentials alone and disabling checks must also work
+			// while the proxy is offline. No new listener is requested.
 			link = nil
 		}
 		if link != nil {
@@ -498,6 +521,9 @@ func (s *Service) publicLinks(data M) (M, error) {
 			"folder": l.Folder, "uploadMiB": l.UploadMiB, "uploadName": l.uploadName(), "limit": l.Limit, "bytes": l.Bytes, "autoCheck": l.AutoCheck, "exhausted": exhausted, "lastCheck": status.when, "lastResult": status.code,
 			"name": path.Base(l.Path), "expires": l.Expires, "protected": l.Password != "", "downloads": l.Downloads, "url": l.url(),
 			"active": !l.expired() && !exhausted && a.public.active(l) && l.ready(snap, lan), "available": e == nil, "setup": native.status(l)})
+		if l.Password != "" {
+			rows[len(rows)-1]["username"] = l.loginName()
+		}
 	}
 	_, enabled := s.probePeer(snap)
 	return M{"links": rows, "ip": ip, "lan": lan, "peers": peers, "suggest": p, "keendns": hint, "externalCheck": enabled,
