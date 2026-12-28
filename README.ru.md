@@ -1,6 +1,6 @@
 # TailscaleKeen: установка, возможности и настройка
 
-**Русский · [English guide](README.md)**
+**Русский · [English guide](README.md)** · [Реестр функций TailscaleKeen и ZHeadscale](docs/features.ru.md)
 
 TailscaleKeen позволяет с роутера управлять Tailscale или своим Headscale. С версии 1.3.0 один исполняемый файл Go обслуживает веб-интерфейс, команды SSH, учётные записи, маршрутизацию, установку, обновление и удаление. Панель работает без Python. Команда `tailscalekeen licenses` выводит лицензии сторонних компонентов. `tailscaled` остаётся отдельной службой. Компилятор Go на роутере не нужен.
 

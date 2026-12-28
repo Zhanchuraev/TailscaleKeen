@@ -1,6 +1,6 @@
 # TailscaleKeen
 
-**[Русская инструкция](README.ru.md) · English guide**
+**[Русская инструкция](README.ru.md) · English guide** · [TailscaleKeen and ZHeadscale feature inventory (Russian)](docs/features.ru.md)
 
 Manage Tailscale or your own Headscale network from a Keenetic or Netcraze router. The local web panel shows devices and connections, controls which LAN clients can reach remote subnets and lets you choose how exit-node traffic leaves the router. The interface is available in Russian and English.
 
