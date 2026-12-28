@@ -103,19 +103,12 @@ func (s *Service) storeSource(ctx context.Context, p M) (M, string, error) {
 		return gm(rec, "settings"), id, nil
 	}
 	if id := gs(p, "source"); id != "" {
-		v, e := s.fleetControlView(ctx, M{"source": id, "realm": gs(p, "realm")})
+		v, e := s.fleetControlView(context.WithValue(ctx, storeSourceKey{}, true), M{"source": id, "realm": gs(p, "realm")})
 		if e != nil {
 			return nil, "", e
 		}
-		network := gm(v, "network")
-		if pending, _ := v["pending"].(*fleetTrialStatus); pending != nil || !fleetNetworkValid(network) {
-			return nil, "", E(fleetStale, 409)
-		}
-		settings := M{}
-		for _, k := range []string{"accept_dns", "accept_routes", "snat", "stateful"} {
-			settings[k] = gm(network, "settings")[k]
-		}
-		return settings, id, nil
+		settings, err := remoteStoreSettings(v)
+		return settings, id, err
 	}
 	snap, e := s.ts.snapshot(true)
 	if e != nil {
@@ -212,7 +205,7 @@ func (s *Service) backupStore(ctx context.Context, p M) (M, error) {
 
 func (s *Service) storeOperation(ctx context.Context, storage backupStorage, p M) (M, error) {
 	op, pass := gs(p, "op"), gs(p, "passphrase")
-	read := func(name string) (M, error) {
+	read := func(name, password string) (M, error) {
 		if !storeName.MatchString(name) {
 			return nil, E(storeInvalid)
 		}
@@ -220,7 +213,7 @@ func (s *Service) storeOperation(ctx context.Context, storage backupStorage, p M
 		if e != nil {
 			return nil, e
 		}
-		return storeOpen(pass, name, buf)
+		return storeOpen(password, name, buf)
 	}
 	switch op {
 	case "list":
@@ -232,6 +225,9 @@ func (s *Service) storeOperation(ctx context.Context, storage backupStorage, p M
 		slices.Reverse(files)
 		return M{"files": slices.Compact(files)}, nil
 	case "save":
+		if gs(p, "source") != "" && gs(p, "backup") != "" {
+			return nil, E(storeInvalid)
+		}
 		settings, source, e := s.storeSource(ctx, p)
 		if e != nil {
 			return nil, e
@@ -240,6 +236,9 @@ func (s *Service) storeOperation(ctx context.Context, storage backupStorage, p M
 		id := policyRevision(M{"source": source})[:12]
 		name := fmt.Sprintf("tsk-%s-%s-%s.tskb", now.Format("20060102T150405Z"), id, randHex(12))
 		item := M{"schema": 1, "created_at": now.Unix(), "settings": settings}
+		if gs(p, "source") != "" {
+			item["remote"] = true
+		}
 		if !backupSettingsValid(settings) {
 			return nil, E(storeInvalid)
 		}
@@ -257,15 +256,23 @@ func (s *Service) storeOperation(ctx context.Context, storage backupStorage, p M
 		if _, e = storeOpen(pass, name, after); e != nil {
 			return nil, e
 		}
-		return M{"verified": true, "file": name}, nil
-	case "verify", "compare", "import":
-		item, e := read(gs(p, "file"))
+		return M{"verified": true, "file": name, "fields": sortedKeys(settings)}, nil
+	case "verify", "compare", "import", "transfer", "prepare":
+		item, e := read(gs(p, "file"), pass)
 		if e != nil {
 			return nil, e
+		}
+		if op == "transfer" || op == "prepare" {
+			return s.storeTransfer(ctx, p, item)
 		}
 		if op == "import" {
 			if p["confirmed"] != true {
 				return nil, E(storeInvalid)
+			}
+			// A partial list from a remote node must not replace routes
+			// already advertised by this device. Use the merge preview.
+			if gb(item, "remote") && gm(item, "settings")["routes"] != nil {
+				return nil, E(storeMergeRequired)
 			}
 			rec, e := s.importBackup(item)
 			if e != nil {
@@ -275,7 +282,11 @@ func (s *Service) storeOperation(ctx context.Context, storage backupStorage, p M
 		}
 		var before M
 		if op == "compare" {
-			b, e := read(gs(p, "other"))
+			otherPass := gs(p, "other_passphrase")
+			if otherPass == "" {
+				otherPass = pass
+			}
+			b, e := read(gs(p, "other"), otherPass)
 			if e != nil {
 				return nil, e
 			}
@@ -291,7 +302,7 @@ func (s *Service) storeOperation(ctx context.Context, storage backupStorage, p M
 				}
 			}
 		}
-		return M{"verified": true, "changes": storeCompare(before, gm(item, "settings"))}, nil
+		return M{"verified": true, "changes": storeCompare(before, gm(item, "settings")), "fields": sortedKeys(gm(item, "settings")), "remote": gb(item, "remote")}, nil
 	}
 	return nil, E(storeInvalid)
 }

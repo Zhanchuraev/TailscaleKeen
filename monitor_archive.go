@@ -17,21 +17,27 @@ const archiveStale = "Настройки истории или сеть изме
 const archiveFailure = "Не удалось записать историю. Проверьте накопитель Entware."
 
 type monitorArchive struct {
-	Revision string `json:"revision"`
-	Enabled  bool   `json:"enabled"`
-	Devices  bool   `json:"devices,omitempty"`
-	Lists    bool   `json:"lists,omitempty"`
-	saved    int64
-	fault    bool
-	skipped  int
-	restored int
+	Revision    string `json:"revision"`
+	Enabled     bool   `json:"enabled"`
+	Devices     bool   `json:"devices,omitempty"`
+	Lists       bool   `json:"lists,omitempty"`
+	EventID     string `json:"event_id,omitempty"`
+	eventDigest string
+	eventCount  int
+	saved       int64
+	fault       bool
+	skipped     int
+	restored    int
 }
 
 func (a monitorArchive) view() M {
-	return M{"enabled": a.Enabled, "devices": a.Devices, "lists": a.Lists, "revision": a.uiRevision(), "saved": a.saved, "error": a.fault, "skipped": a.skipped, "restored": a.restored}
+	return M{"enabled": a.Enabled, "devices": a.Devices, "lists": a.Lists, "events": a.EventID != "", "restored_events": a.eventCount, "revision": a.uiRevision(), "saved": a.saved, "error": a.fault, "skipped": a.skipped, "restored": a.restored}
 }
 
 func (a monitorArchive) uiRevision() string {
+	if a.EventID != "" {
+		return policyRevision(M{"revision": a.Revision, "devices": a.Devices, "lists": a.Lists, "event_id": a.EventID})
+	}
 	if a.Lists {
 		return policyRevision(M{"revision": a.Revision, "devices": a.Devices, "lists": true})
 	}
@@ -122,7 +128,7 @@ func (s *Service) archiveConfig(realm string) (monitorArchive, error) {
 		return a, nil
 	}
 	var c monitorArchive
-	if e != nil || !catalogDecode(bytes.NewReader(data), 1024, &c) || !serviceScopeRE.MatchString(c.Revision) {
+	if e != nil || !catalogDecode(bytes.NewReader(data), 1024, &c) || !serviceScopeRE.MatchString(c.Revision) || c.EventID != "" && (!c.Enabled || !serviceScopeRE.MatchString(c.EventID)) {
 		return a, E(archiveFailure, 409)
 	}
 	return c, nil
@@ -139,6 +145,12 @@ func (s *Service) openMonitorArchive(h *monitorHistory, now time.Time) {
 	}
 	dir := s.monitorArchiveDir(h.realm)
 	h.restoreDaily(dir, now)
+	if a.EventID != "" {
+		h.configureEventHistory(true)
+		if !h.restoreEventHistory(dir, now.Unix()) {
+			h.archive.skipped++
+		}
+	}
 	if a.Lists {
 		h.archive.skipped += h.lists.restore(dir, h.realm, a.Revision, now)
 	}
@@ -286,6 +298,10 @@ func (s *Service) persistMonitor(h *monitorHistory, force bool) {
 		a.fault = true
 		return
 	}
+	if a.EventID != "" && !h.persistEventHistory(dir, last) {
+		a.fault = true
+		return
+	}
 	if (force || a.saved/3600 != last/3600 || a.saved == 0 || a.fault) && writeJSON(dailyPath(dir), dailyFile{h.realm, a.Revision, h.daily}) != nil {
 		a.fault = true
 		return
@@ -298,14 +314,18 @@ func (s *Service) setMonitorArchive(body M) (M, error) {
 	enabled, ok := body["enabled"].(bool)
 	devices, specified := body["devices"].(bool)
 	lists, hasLists := body["lists"].(bool)
+	events, hasEvents := body["events"].(bool)
 	n := 4
+	if hasEvents {
+		n++
+	}
 	if hasLists {
 		n++
 	}
 	if specified {
 		n++
 	}
-	if !ok || (devices || lists) && !enabled || len(body) != n || body["confirm"] != true || !s.profileGate.TryRLock() {
+	if !ok || (devices || lists || events) && !enabled || len(body) != n || body["confirm"] != true || !s.profileGate.TryRLock() {
 		return nil, E(archiveStale, 409)
 	}
 	defer s.profileGate.RUnlock()
@@ -331,7 +351,11 @@ func (s *Service) setMonitorArchive(body M) (M, error) {
 	if enabled && !hasLists {
 		lists = cfg.Lists
 	}
-	if enabled == cfg.Enabled && devices == cfg.Devices && lists == cfg.Lists && !h.archive.fault {
+	wasSavingEvents := cfg.EventID != ""
+	if enabled && !hasEvents {
+		events = wasSavingEvents
+	}
+	if enabled == cfg.Enabled && devices == cfg.Devices && lists == cfg.Lists && events == wasSavingEvents && !h.archive.fault {
 		return h.archive.view(), nil
 	}
 	dir := s.monitorArchiveDir(realm)
@@ -341,10 +365,24 @@ func (s *Service) setMonitorArchive(body M) (M, error) {
 		next.Devices = devices
 		next.Lists = lists
 	}
+	if events != wasSavingEvents {
+		next.EventID = ""
+		if events {
+			next.EventID = randHex(32)
+		}
+		next.eventDigest, next.eventCount = "", 0
+	}
 	if e = writeJSON(filepath.Join(dir, "settings.json"), next); e != nil {
 		return nil, E(archiveFailure, 500)
 	}
 	h.archive = next
+	if events != wasSavingEvents {
+		h.configureEventHistory(events)
+	}
+	if !events && (wasSavingEvents || !enabled || h.archive.fault) && !removeEventHistory(dir) {
+		h.archive.fault = true
+		return nil, E(archiveFailure, 500)
+	}
 	if lists != cfg.Lists || !enabled {
 		h.lists.saved = 0
 	}

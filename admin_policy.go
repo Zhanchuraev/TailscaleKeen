@@ -37,6 +37,8 @@ var (
 type adminPolicyContext struct {
 	state, session string
 	runtime        *adminPolicyRuntime
+	pair           *adminPeerPair
+	revokePair     *adminPeerPair
 }
 type adminPolicyRuntime struct {
 	batchTickets map[string]adminPolicyTicket
@@ -154,6 +156,12 @@ func (a *adminAPI) requestPolicy(text, rev string, check bool) (doc adminPolicyD
 		return doc, nil, invalid
 	}
 	defer resp.Body.Close()
+	if a.requireClock {
+		serverTime, err := http.ParseTime(resp.Header.Get("Date"))
+		if err != nil || !windowTimeOK(time.Now(), serverTime) {
+			return doc, nil, errPeerClock
+		}
+	}
 	switch resp.StatusCode {
 	case 401:
 		return doc, nil, errors.New("Токен недействителен или срок его действия истёк.")
@@ -382,6 +390,9 @@ func (a *adminAPI) policyRequest(q adminRequest) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if strings.Contains(q.Policy, adminPeerMarker) != (c.pair != nil) {
+		return nil, errPeerWindow
+	}
 	check, issues, err := a.requestPolicy(q.Policy, current.Revision, true)
 	if err != nil {
 		return nil, err
@@ -395,8 +406,22 @@ func (a *adminAPI) policyRequest(q adminRequest) (any, error) {
 	if check.Mode != current.Mode {
 		return nil, errPolicyMismatch
 	}
-	if err = a.verifyAdminRooms(rooms); err != nil {
+	if c.revokePair != nil {
+		// Revocation can only remove the one additional rule. A new node
+		// joining the network must not strand an existing temporary grant.
+		// Reproduce that precise change from the original policy, then
+		// require a byte-for-byte match to the live policy on both passes.
+		expected, _, e := addPeerWindow(q.Policy, c.revokePair)
+		if e != nil || c.pair != nil || expected != *current.Policy {
+			return nil, errPolicyMismatch
+		}
+	} else if err = a.verifyAdminRooms(rooms); err != nil {
 		return nil, err
+	}
+	if c.pair != nil {
+		if err := a.verifyWindowPair(c.pair); err != nil {
+			return nil, err
+		}
 	}
 	if !apply {
 		ticket := ""

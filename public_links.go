@@ -33,12 +33,17 @@ type publicLink struct {
 	Username                           string `json:",omitempty"`
 	Volume, Path                       string
 	Size, Modified, Expires, Downloads int64
-	UploadMiB                          int    `json:",omitempty"`
-	Folder                             bool   `json:",omitempty"`
-	DirectoryID                        uint64 `json:",omitempty"`
-	Limit                              int64  `json:",omitempty"`
-	Bytes                              int64  `json:"-"`
-	AutoCheck                          bool   `json:",omitempty"`
+	UploadMiB                          int                            `json:",omitempty"`
+	Folder                             bool                           `json:",omitempty"`
+	DirectoryID                        uint64                         `json:",omitempty"`
+	Limit                              int64                          `json:",omitempty"`
+	Bytes                              int64                          `json:"-"`
+	AutoCheck                          bool                           `json:",omitempty"`
+	Paused                             bool                           `json:",omitempty"`
+	ProxyAddress                       bool                           `json:",omitempty"`
+	SpeedKiB                           int                            `json:",omitempty"`
+	Primary                            linkAllowance                  `json:",omitzero"`
+	Guests                             [extraRecipients]linkRecipient `json:",omitzero"`
 }
 type linkConfig struct {
 	Links []publicLink
@@ -99,6 +104,10 @@ func (l publicLink) url() string {
 func (l publicLink) spent(count int64) bool { return l.Limit > 0 && count >= l.Limit }
 func (l publicLink) withoutStats() publicLink {
 	l.Downloads, l.Bytes = 0, 0
+	l.Primary.Used = 0
+	for i := range l.Guests {
+		l.Guests[i].Allowance.Used = 0
+	}
 	return l
 }
 func (l publicLink) open(disks []usbVolume) (*os.File, error) {
@@ -158,7 +167,7 @@ func (c linkConfig) validate() error {
 			!validUSBShare(l.file()) || l.Expires < 0 || l.Downloads < 0 || l.Size < 0 || l.Bytes < 0 || l.Limit < 0 || l.Limit > 1000000 || l.Folder != (l.DirectoryID != 0) || l.Password != "" && !linkHashPattern.MatchString(l.Password) {
 			return E("link_invalid")
 		}
-		if l.Username != "" && (l.Password == "" || !validLinkUsername(l.Username)) {
+		if !l.validDelivery() || l.Username != "" && (l.Password == "" || !validLinkUsername(l.Username)) {
 			return E("link_invalid")
 		}
 		if l.UploadMiB != 0 && (!l.Folder || l.Password == "" || l.Expires <= 0 || l.Limit != 1 || l.Downloads > 1 || l.AutoCheck || l.UploadMiB < 1 || l.UploadMiB > 2048) {
@@ -341,6 +350,22 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 			return c, nil, e
 		}
 		return next, &next.Links[index], nil
+	} else if action == "recipient" || action == "delivery" {
+		l := &next.Links[index]
+		if len(data) != 5 || l.UploadMiB > 0 {
+			return c, nil, E("link_invalid")
+		}
+		if action == "recipient" {
+			if l.expired() || !l.editRecipient(gm(data, "recipient")) {
+				return c, nil, E("link_invalid")
+			}
+		} else if !l.setDelivery(gm(data, "delivery")) {
+			return c, nil, E("link_invalid")
+		}
+		if e := next.validate(); e != nil {
+			return c, nil, e
+		}
+		return next, l, nil
 	} else if action == "options" || action == "access" {
 		l := &next.Links[index]
 		_, edit := data["access"]
@@ -358,7 +383,10 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 		if l.UploadMiB > 0 || l.expired() || edit && !l.changeCredentials(gm(data, "access")) {
 			return c, nil, E("link_invalid")
 		}
-		return next, l, next.validate()
+		if e := next.validate(); e != nil {
+			return c, nil, e
+		}
+		return next, l, nil
 	} else if action != "replace" || len(data) != 6 || next.Links[index].expired() || next.Links[index].Folder {
 		return c, nil, E("link_invalid")
 	}
@@ -462,6 +490,13 @@ func (s *Service) publicLinks(data M) (M, error) {
 			link = nil
 		}
 		if link != nil {
+			if gs(data, "action") == "delivery" {
+				f, err := link.open(disks)
+				if err != nil {
+					return nil, E(usbMissing, 409)
+				}
+				f.Close()
+			}
 			if link.AutoCheck {
 				if b, ok := s.probePeer(snap); !ok || (link.Mode == "vps" && (link.PeerID == b.Peer || link.Peer == b.IP)) {
 					return nil, E("link_probe", 409)
@@ -523,6 +558,12 @@ func (s *Service) publicLinks(data M) (M, error) {
 			"active": !l.expired() && !exhausted && a.public.active(l) && l.ready(snap, lan), "available": e == nil, "setup": native.status(l)})
 		if l.Password != "" {
 			rows[len(rows)-1]["username"] = l.loginName()
+		}
+		if l.UploadMiB == 0 {
+			row := rows[len(rows)-1]
+			row["recipients"], row["speedKiB"], row["paused"] = l.recipientRows(), l.SpeedKiB, l.Paused
+			row["journal"] = a.public.journal.rows(l.ID)
+			row["proxyAddress"] = l.ProxyAddress
 		}
 	}
 	_, enabled := s.probePeer(snap)

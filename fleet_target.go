@@ -84,6 +84,15 @@ func (s *Service) runFleetControl(ctx context.Context, snap M, q fleetRequest, a
 		}
 		view := s.fleetControlSnapshot(fresh, q.Source, acl.revision())
 		if c.Step == "read" || view.Error != "" {
+			if view.Error == "" && c.Step == "read" && ctx.Value(storeSourceKey{}) == true {
+				if s.fleetControlBusy() {
+					return E(fleetTrialWait, 409)
+				}
+				view.Portable = portableExtras(fresh)
+				if !validPortableExtras(view.Portable) {
+					return E(fleetBackupUnavailable, 409)
+				}
+			}
 			if view.Error == "" && ctx.Value(fleetHistoryKey{}) == true {
 				view.History = s.fleetChangePage(acl.Realm, q.Source)
 			}

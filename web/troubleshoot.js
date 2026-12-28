@@ -165,7 +165,26 @@ const troublePanel=(function(){
    ${slow.length?`<p class="note warn">${t('Долгое ожидание','Slow stages')} · ${slow.map(([,label])=>label).join(', ')}</p>`:''}
    <p class="muted small">${t('Интерфейс определён по исходному адресу. Прозрачный прокси может изменить дальнейший путь. Задержка ответа не измеряет скорость загрузки.','The source address identifies the interface. A transparent proxy may change the onward path. Response time does not measure download speed.')}</p></div>`;
  }
- function disconnectEvidence(events){
+ function incidentContext(event){
+  const w=event.before,lines=[];
+  if(event.wan_known>0){
+   lines.push(t('Подключено внешних интерфейсов по данным роутера','Connected uplinks reported by the router')+' · '+Number(event.wan_up||0)+' / '+Number(event.wan_known));
+   if(event.wan_lost>0)lines.push(event.wan_up>0?t('Часть подключений сохранилась. Проверьте переход на резервного провайдера.','Some uplinks stayed connected. Check provider failover.'):
+    t('Все наблюдаемые интерфейсы отключены. Начните с проверки WAN.','All observed uplinks were down. Check WAN first.'));
+  }
+  if(w?.samples>0){
+   lines.push(t('Замеров до обрыва','Samples before disconnect')+' · '+Number(w.samples));
+   if(w.probes>0){
+    lines.push(t('Без ответа на проверку узлов','Unanswered peer probes')+' · '+Number(w.missed)+' / '+Number(w.probes));
+    if(w.probes>=3&&w.missed*2>=w.probes)lines.push(t('Ещё до обрыва терялась связь с наблюдаемыми узлами. Сравните их доступность и пути Direct / DERP.','Peer probes were already failing before the drop. Compare peer reachability and Direct / DERP paths.'));
+   }
+   const warnings=[['loaded','CPU ≥ 90 %'],['low_ram','RAM ≥ 90 %'],['hot','≥ 85 °C']].filter(([key])=>w[key]>0);
+   if(warnings.length)lines.push(t('Превышения до обрыва','Prior threshold crossings')+' · '+warnings.map(([key,label])=>label+' × '+Number(w[key])).join(', '));
+  }
+  if(event.recovered>event.at)lines.push(t('До следующего замера в сети','Until next online sample')+' · '+Number(event.recovered-event.at)+' '+t('с','s'));
+  return lines.length?'<p class="muted small">'+lines.map(E).join('<br>')+'</p>':'';
+ }
+ function disconnectEvidence(events,older,saved){
   if(!Array.isArray(events))return '';
   const reason={
    stopped:t('Клиенту задана остановка. Проверьте управление службой.','The client was instructed to stop. Check service controls.'),
@@ -181,16 +200,23 @@ const troublePanel=(function(){
    temperature:t('Высокая температура. Проверьте охлаждение.','High temperature. Check cooling.'),
    unknown:t('Причина неизвестна. Сверьте журнал клиента и роутера в это время.','Cause unknown. Compare client and router logs at this time.')
   };
-  return `<section data-disconnects><h3>${t('Возможные причины обрыва','Possible causes of disconnection')}</h3>
-   <p class="muted small">${t('До 32 переходов этого роутера в офлайн за выбранный период с запуска панели. Признаки в ту же минуту помогают проверке, но не доказывают причину. Пропуски не считаются обрывом.','Up to 32 offline transitions for this router in the selected period since startup. Same-minute signals are clues only. Gaps do not count as outages.')}</p>
-   ${events.length?events.map((event,i)=>{
+  const rows=list=>list.map((event,i)=>{
     const outcome=event.recovered?t('Восстановлено','Recovered')+' · '+date(event.recovered):event.interrupted?t('Наблюдение прервано','Observation interrupted'):t('Восстановление не подтверждено','Recovery unconfirmed');
     return `<details ${i?'':'open'}><summary>${E(date(event.at))} · ${E(outcome)}</summary>
      <ul>${event.signs.map(k=>{
       const metric=k==='uplink'?Number(event.wan_lost):k==='cpu'||k==='ram'?(Number(event[k])/100).toLocaleString(panelLanguage)+' %':k==='temperature'?(Number(event.temperature)/10).toLocaleString(panelLanguage)+' °C':'';
       return `<li>${metric?E(metric)+' · ':''}${E(Object.hasOwn(reason,k)?reason[k]:reason.unknown)}</li>`;
-     }).join('')}</ul></details>`;
-   }).join(''):t('Нет переходов с соседними замерами.','No transitions between adjacent samples.')}</section>`;
+     }).join('')}</ul>${incidentContext(event)}</details>`;
+   }).join('');
+  const clues={};
+  for(const event of events)for(const k of event.signs)if(k!=='unknown'&&Object.hasOwn(reason,k))clues[k]=(clues[k]||0)+1;
+  const repeated=Object.entries(clues).filter(([,n])=>n>1).sort((a,b)=>b[1]-a[1]);
+  return `<section data-disconnects><h3>${t('Возможные причины обрыва','Possible causes of disconnection')}</h3>
+   <p class="muted small">${saved?t('Архив за 30 дней, до 128 обрывов.','30-day archive, up to 128 disconnects.'):t('До 32 обрывов с запуска панели.','Up to 32 disconnects since panel startup.')}
+   ${t('Признаки в момент обрыва и до пяти предыдущих замеров помогают проверке, но не доказывают причину. Пропуски не считаются обрывом.','Signals at the transition and up to five preceding samples are clues only. Gaps do not count as outages.')}</p>
+   ${repeated.length?`<p data-repeated>${t('Частый признак за выбранный период','Frequent signal in selected period')} · ${repeated[0][1]} / ${events.length} · ${E(reason[repeated[0][0]])}</p>`:''}
+   ${events.length?rows(events):t('Нет переходов с соседними замерами.','No transitions between adjacent samples.')}
+   ${saved&&Array.isArray(older)&&older.length?`<details data-earlier><summary>${t('До выбранного периода','Earlier than selected period')} · ${older.length}</summary>${rows(older)}</details>`:''}</section>`;
  }
  function continuity(x){
   const u=x.outages,j=x.continuity,a=x.archive;
@@ -218,7 +244,7 @@ const troublePanel=(function(){
   const providers=j.providers.map(r=>'<li>'+E(r.name)+' · '+t('Подключено','Connected')+' '+r.connected+' / '+r.samples+' · '+t('Обрывы','Drops')+' '+r.drops+(r.changed?' · '+t('Смена состояния','State changed')+' '+E(date(r.changed)):'')+history(r.rate)+'</li>').join('');
   const events=j.changes.map(r=>'<li>'+E(date(r.at))+' · '+E(r.name)+' · '+path(r.from)+' → '+path(r.to)+'</li>').join('');
   return '<section data-continuity><h3>'+t('Связь Tailscale','Tailscale connectivity')+'</h3><ul>'+lines.map(s=>'<li>'+E(s)+'</li>').join('')+'</ul>'+
-   disconnectEvidence(x.disconnects)+
+   disconnectEvidence(x.disconnects,x.older_disconnects,a?.events)+
    '<h3>'+t('Внешние подключения','Uplinks')+'</h3><p class="muted small">'+t('Состояние интерфейсов по данным роутера с запуска панели. Доступность интернета проверьте запросом к сайту.','Interface state reported by the router since panel startup. Check internet reachability with a website test.')+'</p>'+
    (providers?'<ul>'+providers+'</ul>':t('Нет данных','No data'))+
    '<h3>'+t('Смена пути к узлам','Peer path changes')+' · '+j.changes.length+'</h3><p class="muted small">'+t('До 96 переходов между соседними минутными замерами активной связи с запуска панели.','Up to 96 changes between consecutive active samples one minute apart since startup.')+'</p>'+(events?'<ul>'+events+'</ul>':'')+'</section>';

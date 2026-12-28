@@ -661,6 +661,8 @@ const networkAdmin=(()=>{
   // Device rooms are an explicit whole-policy conversion, not extra additive
   // allow rules. The controller stores the model as one HuJSON comment.
   const roomHeader='// TailscaleKeen rooms v1 ';
+  const peerHeader='// TailscaleKeen device window v1 ';
+  const peerTitle=t('Временный доступ к устройству','Temporary device access');
   const roomTitle=t('Изоляция устройств','Device isolation');
   const roomWarning=t('Заменяются все ACL и сетевые grants. Устройства вне групп, новые узлы, маршруты подсетей и Exit Node останутся без доступа по этим правилам. При передаче IP другому устройству оно получит прежние права. Сохраните независимый вход на сервер.','This replaces every ACL and network grant. Unassigned and new devices, subnet routes and exit nodes will have no access under these rules. A reassigned IP inherits its previous rights. Keep an independent way to reach the server.');
   const roomUnsupported=()=>Error(t('Проверьте правила в редакторе HuJSON. Изоляция поддерживает только сетевые ACL и grants, группы, владельцев тегов, hosts, autoApprovers и tests.','Review the HuJSON source. Device isolation supports network ACLs and grants, groups, tag owners, hosts, autoApprovers and tests only.'));
@@ -770,8 +772,9 @@ const networkAdmin=(()=>{
     <h3>${t('Устройства','Devices')}</h3>
     <label>${t('Поиск по имени или IP','Find by name or IP')}<input id="rooms-filter" type="search" autocomplete="off"></label>
     <div id="rooms-members"></div>
-    <h3>${t('Разрешить доступ к группам','Allow connections to')}</h3>
-    <div id="rooms-to"></div>
+    <h3>${t('Доступ между группами','Group permissions')}</h3>
+    <p class="muted small">${t('Строка указывает, кто может подключаться, столбец — куда. Галочка разрешает одно направление. Внутри группы доступ открыт.','Rows are sources and columns are destinations. Each check allows one direction. Access within a group is always open.')}</p>
+    <div id="rooms-to" tabindex="0" role="region" aria-label="${t('Доступ между группами','Group permissions')}"></div>
     <h3>${t('Направления доступа','Access summary')}</h3>
     <div id="rooms-review" aria-live="polite"></div>
     <div class="dialog-actions">${actionButton('rooms-build',t('Создать черновик','Create draft'),'primary')}${actionButton('admin-cancel',uiText('Отмена'))}</div>
@@ -781,6 +784,12 @@ const networkAdmin=(()=>{
    function review(){
     error.textContent='';
     $('#rooms-review').innerHTML=roomSummary(plan);
+   }
+   function matrix(){
+    targets.innerHTML=`<table class="rooms-matrix"><thead><tr><th>${t('Откуда ↓ Куда →','From ↓ To →')}</th>${groups.map(g=>`<th scope="col">${E(g)}</th>`).join('')}</tr></thead>
+      <tbody>${groups.map((from,i)=>`<tr class="${i===index?'current':''}"><th scope="row">${E(from)}</th>${groups.map((to,j)=>
+       `<td><label class="check-row"><input type="checkbox" data-room-origin="${i}" data-room-target="${j}" ${i===index&&i!==j?`data-room-to="${j}"`:''}
+        aria-label="${E(from+' → '+to)}" ${i===j?'checked disabled':allow[i].includes(j)?'checked':''}></label></td>`).join('')}</tr>`).join('')}</tbody></table>`;
    }
    function paint(){
     const query=filter.value.trim().toLowerCase();
@@ -800,11 +809,11 @@ const networkAdmin=(()=>{
     name.value=groups[index];
     $('#rooms-new').disabled=groups.length>=32;
     $('#rooms-remove').disabled=groups.length<=2;
-    targets.innerHTML=groups.map((label,i)=>i===index?'':`<label class="check-row"><input type="checkbox" data-room-to="${i}" ${allow[index].includes(i)?'checked':''}><span>${E(label)}</span></label>`).join('');
+    matrix();
     filter.value='';limit=32;paint();members.scrollTop=0;review();
    }
    selector.onchange=()=>{index=Number(selector.value);show()};
-   name.oninput=()=>{groups[index]=name.value;selector.options[index].textContent=name.value;review()};
+   name.oninput=()=>{groups[index]=name.value;selector.options[index].textContent=name.value;matrix();review()};
    $('#rooms-new').onclick=()=>{
     let num=groups.length+1;
     while(groups.includes(t('Группа ','Group ')+num))num++;
@@ -826,8 +835,12 @@ const networkAdmin=(()=>{
     target.nextElementSibling.querySelector('small').textContent=target.checked?t('В этой группе','In this group'):t('Вне групп','Unassigned');
     review();
    };
-   targets.onchange=()=>{
-    allow[index]=$$('input:checked',targets).map(el=>Number(el.dataset.roomTo));
+   targets.onchange=({target})=>{
+    const from=Number(target.dataset.roomOrigin),to=Number(target.dataset.roomTarget);
+    if(!allow[from]||!Number.isInteger(to)||from===to||to<0||to>=groups.length)return;
+    allow[from]=allow[from].filter(id=>id!==to);
+    if(target.checked)allow[from].push(to);
+    allow[from].sort((a,b)=>a-b);
     review();
    };
    $('#admin-cancel').onclick=()=>dialog.close();
@@ -852,7 +865,9 @@ const networkAdmin=(()=>{
      <label>${t('Раздел правил','Rule section')}<select id="policy-kind">${Object.entries(policyKinds).map(([k,name])=>`<option value="${k}">${name}</option>`).join('')}</select></label>
      <button id="policy-add" type="button">${t('Добавить','Add')}</button>
      ${actionButton('policy-rooms',roomTitle)}
+     ${!file&&owner.role==='owner'?actionButton('peer-window',peerTitle):''}
     </div>
+    ${p.policy.startsWith(peerHeader)?`<p class="note warn">${t('Действует временное разрешение. Закройте его в «Обслуживании Headscale» до редактирования правил.','A temporary rule is active. Close it in Headscale maintenance before editing the policy.')}</p>`:''}
     ${file?`<p class="note warn">${t('Headscale читает правила из файла. Для сохранения через API администратору сервера нужно перенести правила в базу данных. Здесь можно проверить и скачать черновик.','Headscale reads the policy from a file. To save via API, the server administrator must move the policy to the database. You can check and download a draft here.')}</p>`:''}
     ${!file&&!p.policy.trim()?`<p class="note warn">${t('На сервере пока нет правил для резервной копии. Первую политику задайте на сервере.','There is no policy to back up yet. Set the first policy on the server.')}</p>`:''}
     <p id="policy-warning" class="note warn" hidden></p>
@@ -876,6 +891,7 @@ const networkAdmin=(()=>{
    kind.onchange=()=>{p.kind=kind.value;policyRows()};
    $('#policy-add').onclick=()=>editPolicy();
    $('#policy-rooms').onclick=()=>void editRooms();
+   if($('#peer-window'))$('#peer-window').onclick=()=>schedulePeer(p);
    source.oninput=()=>{
     p.draft=source.value;p.restore=false;
     // Discard the previous model before any more builder actions.
@@ -901,7 +917,8 @@ const networkAdmin=(()=>{
   function policySummary(){
    const p=policy,changed=p.draft!==p.policy,big=policySize(p.draft)>256*1024;
    $('#policy-revert').disabled=!changed||p.uncertain;
-   $('#policy-rooms').disabled=p.uncertain||big;
+   $('#policy-rooms').disabled=p.uncertain||big||p.policy.startsWith(peerHeader);
+   if($('#peer-window'))$('#peer-window').disabled=p.uncertain||big||changed||!p.policy.trim()||p.policy.startsWith(peerHeader);
    $('#policy-check').disabled=p.uncertain||big||!p.draft.trim();
    $('#policy-summary').textContent=[
     p.restore?t('Черновик из копии','Backup draft'):changed?t('Черновик не применён','Unapplied draft'):t('Правила сервера','Server policy'),
@@ -1329,7 +1346,7 @@ const networkAdmin=(()=>{
     <p class="muted small">${t('До 8 заданий на роутер. Одновременно можно проверять разные устройства. Временный доступ требует отдельной проверки правил без параллельной очистки на этом сервере.','Up to 8 tasks per router. Different devices may be checked in parallel. Temporary access requires exclusive policy checks without a cleanup on this server.')}</p>
     <div class="actions">${actionButton('care-new',t('Очистка одобрений','Approval cleanup'),'primary')}
     ${jobs.some(j=>j.kind==='archive')?'':actionButton('care-archive',t('Резервные копии','Backups'))}</div>
-    <p class="muted small">${t('Временный доступ планируется в разделе «Правила доступа» для сохранённых изолированных групп.','Schedule temporary access for saved device groups under Access rules.')}</p>
+    <p class="muted small">${t('В «Правилах доступа» можно запланировать подключение между двумя устройствами или между сохранёнными группами.','Schedule a connection between two devices or saved groups under Access rules.')}</p>
     </div>`);
    for(const b of $$('[data-care-slot]',dialog))b.onclick=()=>careStatus(jobs[Number(b.dataset.careSlot)]);
    $('#care-new').onclick=()=>careStatus({});
@@ -1567,15 +1584,48 @@ const networkAdmin=(()=>{
   }
   function reviewCare(job,args){
    const windowed=job.kind==='window';
+   const direct=windowed&&args.pair;
    openEditor(t('Проверьте задание','Review task'),`<div class="admin-care">${careSummary(job)}
-    <p class="note warn">${windowed?t('Устройства первой группы получат доступ ко всем портам второй. Закрытие выполняет этот роутер. Срок может сдвинуться из-за очереди заданий или задержки ответа сервера. Если роутер или сервер недоступен, изменились правила, адреса, пароль или токен, доступ может остаться открытым. Проверьте и закройте его вручную.','The first group gains access to all ports in the second. This router closes access. Queued tasks or server latency can delay revocation. Outages, policy, address, password or token changes can leave access open. Verify and revoke manually.'):
+    <p class="note warn">${windowed?(direct?t('Разрешение действует в одну сторону и только на указанный порт. После отзыва останется доступ по другим правилам. ','Access applies in one direction on the selected port only. Other rules remain in effect after revocation. '):t('Устройства первой группы получат доступ ко всем портам второй. ','The first group gains access to all ports in the second. '))+t('Закрытие выполняет этот роутер. Срок может сдвинуться из-за очереди заданий или задержки ответа сервера. Если роутер или сервер недоступен, изменились правила, адреса, пароль или токен, доступ может остаться открытым. Проверьте и закройте его вручную.','This router closes access. Queued tasks or server latency can delay revocation. Outages, policy, address, password or token changes can leave access open. Verify and revoke manually.'):
       t('Через 7 дней панель автоматически снимет только перечисленные одобрения, если они всё ещё не используются. Для возврата понадобится повторное объявление адресов.','After 7 days the panel automatically removes only these approvals if still unused. To restore, the device must advertise these addresses again.')}</p>
     <label class="check-row"><input type="checkbox" id="care-confirm"><span>${t('Разрешаю задание и хранение зашифрованного API-токена на этом роутере до завершения задания. Выход из браузера его не отменяет.','Allow this task and encrypted API token storage on this router until completion. Signing out will not cancel it.')}</span></label>
     <div class="dialog-actions">${actionButton('care-arm',t('Запланировать','Schedule'),'primary')}${actionButton('care-cancel',uiText('Отмена'))}</div></div>`);
    const arm=$('#care-arm');arm.disabled=true;
    $('#care-confirm').onchange=e=>arm.disabled=!e.target.checked;
    $('#care-cancel').onclick=()=>dialog.close();
-   arm.onclick=()=>void careRequest(windowed?'roomSchedule':'careEnable',{...args,expect:job.expect},careStatus);
+   arm.onclick=()=>void careRequest(direct?'peerSchedule':windowed?'roomSchedule':'careEnable',{...args,expect:job.expect,...(direct?{clientTime:Math.floor(Date.now()/1000)}:{})},careStatus);
+  }
+  function schedulePeer(p){
+   if(p!==policy||p.draft!==p.policy||policyBusy()||owner.role!=='owner'||p.mode!=='database')return;
+   const devices=state.devices.filter(d=>d.authorized&&!d.expired&&d.ips.length);
+   if(devices.length<2)return policyFeedback(t('Нужны два подтверждённых устройства.','Two approved devices are required.'),true);
+   const name=d=>deviceName(d)+' · '+d.ips.join(', ');
+   const start=new Date(Date.now()+10*60000);
+   const local=new Date(start.getTime()-start.getTimezoneOffset()*60000).toISOString().slice(0,16);
+   openEditor(peerTitle,`<div class="admin-care">
+    <p>${t('Разрешите одному устройству подключаться к порту другого на заданное время. Остальные правила сохраняются.','Allow one device to connect to a port on another device for a limited time. Existing rules remain unchanged.')}</p>
+    <label>${t('Откуда','From')}<select id="peer-from">${devices.map(d=>`<option value="${E(d.id)}">${E(name(d))}</option>`).join('')}</select></label>
+    <label>${t('Куда','To')}<select id="peer-to"></select></label>
+    <label>${t('Протокол','Protocol')}<select id="peer-protocol"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+    <label>${t('Порт назначения','Destination port')}<input id="peer-port" type="number" inputmode="numeric" min="1" max="65535" required placeholder="443"></label>
+    <label>${t('Начало по местному времени','Start in local time')}<input id="peer-at" type="datetime-local" value="${local}" required></label>
+    <label>${t('Длительность, мин','Duration in minutes')}<input id="peer-duration" type="number" min="5" max="1440" value="60" required></label>
+    <p class="muted small">${t('Начало через 1 минуту — 30 дней. Длительность от 5 минут до 24 часов. Если доступ уже открыт для всех, сначала ограничьте его в правилах.','Start 1 minute to 30 days from now. Duration from 5 minutes to 24 hours. If access is open to everyone, restrict it in the policy first.')}</p>
+    ${actionButton('peer-preview',t('Проверить доступ','Check access'),'primary')}</div>`);
+   const src=$('#peer-from'),dst=$('#peer-to');
+   src.onchange=()=>{
+    dst.replaceChildren(...devices.filter(d=>d.id!==src.value).map(d=>new Option(name(d),d.id)));
+    dst.dispatchEvent(new Event('change',{bubbles:true}));
+   };
+   src.onchange();
+   $('#peer-preview').onclick=()=>{
+    const port=$('#peer-port'),at=$('#peer-at'),duration=$('#peer-duration');
+    if(!port.reportValidity()||!at.reportValidity()||!duration.reportValidity()||p!==policy||p.draft!==p.policy)return;
+    const ips=id=>[...devices.find(d=>d.id===id).ips].sort();
+    const pair={from:src.value,to:dst.value,fromIPs:ips(src.value),toIPs:ips(dst.value),protocol:$('#peer-protocol').value,port:Number(port.value)};
+    const args={pair,minutes:Number(duration.value),startAt:Math.floor(new Date(at.value).getTime()/1000),revision:p.revision,clientTime:Math.floor(Date.now()/1000)};
+    void careRequest('peerPreview',args,j=>reviewCare(j,args));
+   };
   }
   function scheduleRoom(plan,revision){
    const options=plan.groups.map((g,i)=>`<option value="${i}">${E(g)}</option>`).join('');
@@ -1609,10 +1659,13 @@ const networkAdmin=(()=>{
    openEditor(heading,`<div class="admin-care"><h3>${E(user.name)}</h3>
     <p>${t('Ключ позволит одному устройству войти от имени пользователя. Срок относится к регистрации, доступ зарегистрированного устройства продолжится. Настройки подтверждения устройств определяет Headscale.','One device may join as this user. Expiry applies to enrollment only. Joined devices stay enrolled. Headscale controls device approval.')}</p>
     <label>${t('Срок ключа, мин','Key lifetime in minutes')}<select id="invite-lifetime"><option>5</option><option selected>15</option><option>60</option></select></label>
+    <label class="check-row"><input type="checkbox" id="invite-ephemeral"><span>${t('Временное устройство','Ephemeral device')}</span></label>
+    <p class="muted small">${t('Если включено, Headscale удалит новый узел после периода без подключения. Время ожидания задаётся на сервере. Пока устройство в сети, оно не удаляется.','If selected, Headscale removes the new node after the offline period configured on the server. Connected nodes are not removed.')}</p>
     ${actionButton('invite-create',t('Создать ключ','Create key'),'primary')}</div>`);
-   $('#invite-create').onclick=()=>void careRequest('invite',{userId:user.id,previousName:user.name,minutes:Number($('#invite-lifetime').value)},key=>{
+   $('#invite-create').onclick=()=>void careRequest('invite',{userId:user.id,previousName:user.name,minutes:Number($('#invite-lifetime').value),ephemeral:$('#invite-ephemeral').checked},key=>{
     openEditor(heading,`<div class="admin-care">
      <p>${E(user.name)} · ${t('Действует до','Valid until')} ${E(careTime(key.expiry))}</p>
+     ${key.ephemeral?`<p class="note warn">${t('Временное устройство. После автоматического удаления понадобится новый ключ.','Ephemeral device. A new key will be needed after automatic removal.')}</p>`:''}
      <p>${t('Ключ показан один раз. Передайте его только получателю. После регистрации отзыв ключа не отключит устройство.','Shown once. Share only with the recipient. Revoking the key after enrollment will not disconnect the device.')}</p>
      <label>${t('Ключ регистрации','Enrollment key')}<input id="invite-key" readonly autocomplete="off" spellcheck="false" dir="ltr"></label>
      <div class="dialog-actions">${actionButton('invite-copy',t('Скопировать','Copy'),'primary')}${actionButton('invite-revoke',t('Отозвать ключ','Revoke key'),'danger')}</div></div>`);

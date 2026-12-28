@@ -336,6 +336,8 @@ const panelMonitor=(()=>{
    <p class="mon-note" id="presence-coverage"></p>
    <div class="topo-filters">
     <input id="presence-query" type="search" class="search" maxlength="160" placeholder="${t('Имя или код узла','Name or node code')}" aria-label="${uiText('Поиск')}">
+    <select id="presence-range" aria-label="${t('Период наблюдения','Observation period')}"><option value="">${t('Весь период','All available')}</option>
+     <option value="1">${t('Сутки','Day')}</option><option value="7">${t('Неделя','Week')}</option></select>
     <select id="presence-kind" aria-label="${t('Изменение видимости','Visibility change')}"><option value="">${t('Все изменения','All changes')}</option>
      ${['appeared','hidden','online','offline','expired'].map(k=>`<option value="${k}">${kinds[k]}</option>`).join('')}</select>
    </div>
@@ -349,24 +351,26 @@ const panelMonitor=(()=>{
   section.hidden=!p;
   if(!p)return;
   const size=20,kinds=visibilityLabels(),q=$('#presence-query').value.toLowerCase().trim(),kind=$('#presence-kind').value;
-  const rows=p.rows.filter(r=>(!kind||r.kind===kind)&&(r.name+' '+r.node).toLowerCase().includes(q));
+  const extended=!!historyData.archive?.events,days=Number($('#presence-range').value)||(extended?30:7);
+  const from=historyData.server_time-days*86400;
+  const rows=p.rows.filter(r=>r.at>from&&(!kind||r.kind===kind)&&(r.name+' '+r.node).toLowerCase().includes(q));
   presenceOffset=Math.min(presenceOffset,Math.max(0,Math.floor((rows.length-1)/size)*size));
   const shown=rows.slice(presenceOffset,presenceOffset+size);
   const state={offline:t('Роутер не в сети','Router offline'),incomplete:t('Неполный список устройств','Incomplete peer list'),missing:t('Нет свежих данных','No fresh data')};
-  $('#presence-coverage').textContent=[t('До 512 событий за 7 дней в памяти панели','Up to 512 events over 7 days in panel memory'),
-   p.start&&p.last?date(Math.max(p.start,historyData.server_time-604800))+' — '+date(p.last):'',
+  $('#presence-coverage').textContent=[extended?t('Архив за 30 дней, до 2048 событий. Для сохранённых записей имя берётся из текущего списка устройств.','30-day archive, up to 2,048 events. Saved records use names from the current peer list.'):t('До 512 событий за 7 дней в памяти панели','Up to 512 events over 7 days in panel memory'),
+   p.start&&p.last&&p.last>=from?date(Math.max(p.start,from))+' — '+date(p.last):'',
    p.gaps?t('Перерывы наблюдения','Observation gaps')+' · '+p.gaps:'',
    p.gaps&&p.baseline?t('Непрерывно с ','Continuous since ')+date(p.baseline):'',
    p.omitted?t('Вытеснено записей','Evicted records')+' · '+p.omitted:'',state[p.state]].filter(Boolean).join(' · ');
   replace($('#presence-list'),shown.length?shown.map(r=>`<div class="mon-event" role="listitem"><time>${date(r.at)}</time>
-   <span><bdi>${E(r.name)}</bdi> · ${E(r.node)}</span><span>${E(kinds[r.kind])}${r.kind==='appeared'?' · '+E(kinds[r.after]):''}</span>
+   <span>${r.name?' <bdi>'+E(r.name)+'</bdi> · ':''}${E(r.node)}</span><span>${E(kinds[r.kind])}${r.kind==='appeared'?' · '+E(kinds[r.after]):''}</span>
    <small>${r.seconds?E(kinds[r.before]||'—')+' · '+elapsed(r.seconds):'—'}</small></div>`).join(''):`<p class="mon-note">${t('Нет подходящих событий.','No matching events.')}</p>`);
   $('#presence-actions').hidden=rows.length<=size;
   $('#presence-back').disabled=!presenceOffset;$('#presence-next').disabled=presenceOffset+size>=rows.length;
   $('#presence-total').textContent=`${presenceOffset+1}–${presenceOffset+shown.length} / ${rows.length}`;
   $('#presence-back').onclick=()=>{presenceOffset-=size;paintPresence()};
   $('#presence-next').onclick=()=>{presenceOffset+=size;paintPresence()};
-  $('#presence-query').oninput=$('#presence-kind').onchange=()=>{presenceOffset=0;paintPresence()};
+  $('#presence-query').oninput=$('#presence-kind').onchange=$('#presence-range').onchange=()=>{presenceOffset=0;paintPresence()};
  }
  const historical=()=>page==='monitor'&&(tab==='history'||tab==='events');
  const metric=n=>Number.isFinite(n)&&n>=0;

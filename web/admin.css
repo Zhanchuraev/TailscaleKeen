@@ -105,6 +105,18 @@
 .room-editor h3{margin:18px 0 8px}
 .room-editor .actions{margin:8px 0 18px;display:flex;gap:8px}
 #rooms-members,#rooms-to{max-height:240px;overflow:auto;overscroll-behavior:contain}
+#admin-editor:has(.room-editor){width:min(720px,calc(100% - 24px))}
+#rooms-to{border-block:1px solid var(--line);max-height:300px}
+#rooms-to .rooms-matrix{border-collapse:separate;border-spacing:0;table-layout:auto;min-width:100%;width:max-content}
+#rooms-to :is(th,td){min-width:76px;max-width:145px;border-bottom:1px solid var(--line);font-size:13px;text-align:center;padding:0;white-space:normal;overflow-wrap:anywhere}
+#rooms-to th{background:var(--raised);position:sticky;z-index:1;padding:8px;top:0}
+#rooms-to tbody th,#rooms-to thead th:first-child{text-align:left;left:0;min-width:100px;max-width:135px}
+#rooms-to thead th:first-child{z-index:2}
+#rooms-to .current th{color:var(--blue)}
+#rooms-to .check-row{display:flex;align-items:center;justify-content:center;min-height:44px;margin:0;padding:0;border:0}
+#rooms-to td:has(input:checked:enabled){background:color-mix(in srgb,var(--blue) 10%,transparent)}
+#rooms-to input{accent-color:var(--blue);margin:0}
+#admin-editor .admin-care h3{overflow-wrap:anywhere}
 #rooms-members small{display:block;color:var(--muted)}
 .room-summary{padding-inline-start:20px;overflow-wrap:anywhere}
 .room-hosts{max-height:200px;overflow:auto;overflow-wrap:anywhere}

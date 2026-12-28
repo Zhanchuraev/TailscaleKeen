@@ -93,8 +93,10 @@ func (h *monitorHistory) add(at time.Time, p monitorPoint, counts monitorCounter
 		h.events = monitorEvents{}
 		h.links = linkJournal{}
 		h.memory = memoryWatch{}
-		h.presence = presenceLog{}
-		h.disconnects = disconnectLog{}
+		if wall <= 0 || h.archive.EventID == "" || wall > eventDays*86400 {
+			h.presence = presenceLog{extended: h.archive.EventID != ""}
+			h.disconnects = disconnectLog{extended: h.archive.EventID != ""}
+		}
 	}
 	for i, n := range counts {
 		p.delta[i] = -1

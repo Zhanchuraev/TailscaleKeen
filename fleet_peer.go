@@ -184,6 +184,9 @@ func (a *App) serveFleetPeer(r *http.Request) reply {
 		return no
 	}
 	ctx := r.Context()
+	if r.Header.Get("X-Fleet-Portable") == "1" {
+		ctx = context.WithValue(ctx, storeSourceKey{}, true)
+	}
 	if r.Header.Get("X-Fleet-History") == "1" {
 		ctx = context.WithValue(ctx, fleetHistoryKey{}, true)
 	}
@@ -379,6 +382,9 @@ func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port in
 	}
 	req.Header.Set("X-TailscaleKeen", fleetProtocol)
 	req.Header.Set("X-Fleet-Features", "control")
+	if ctx.Value(storeSourceKey{}) == true && q.Control != nil && q.Control.Step == "read" {
+		req.Header.Set("X-Fleet-Portable", "1")
+	}
 	req.Header.Set("X-Fleet-Thermal", "1")
 	req.Header.Set("X-Fleet-Recovery", "1")
 	req.Header.Set("X-Fleet-Performance", "1")

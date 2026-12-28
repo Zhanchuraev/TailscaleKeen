@@ -14,13 +14,16 @@ import (
 
 // All paths stay inside the fake transport, including background jobs.
 type careTest struct {
-	t           *testing.T
-	q           adminRequest
-	a           *adminAPI
-	now         time.Time
-	policy, rev string
-	nodes       []M
-	writes      int
+	t               *testing.T
+	q               adminRequest
+	a               *adminAPI
+	now             time.Time
+	policy, rev     string
+	nodes           []M
+	writes          int
+	serverDate      string
+	wantEphemeral   bool
+	ignoreEphemeral bool
 }
 
 func newCareTest(t *testing.T) *careTest {
@@ -48,6 +51,9 @@ func newCareTest(t *testing.T) *careTest {
 func (c *careTest) round(r *http.Request) (*http.Response, error) {
 	t := c.t
 	header := http.Header{}
+	if c.serverDate != "" {
+		header.Set("Date", c.serverDate)
+	}
 	reply := func(v M) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(bytes.NewReader(jsonBytes(v)))}, nil
 	}
@@ -101,11 +107,14 @@ func (c *careTest) round(r *http.Request) (*http.Response, error) {
 		return reply(M{"id": "7", "name": "alice", "provider": "local"})
 	case "POST /api/headscale/v0/auth-keys":
 		var in M
-		if json.NewDecoder(r.Body).Decode(&in) != nil || in["userId"] != "7" || in["reusable"] != false || in["preapproved"] != false || in["ephemeral"] != false || in["expiry"] == nil || in["tags"] != nil {
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in["userId"] != "7" || in["reusable"] != false || in["preapproved"] != false || in["ephemeral"] != c.wantEphemeral || in["expiry"] == nil || in["tags"] != nil {
 			t.Fatal("unsafe invitation")
 		}
 		c.writes++
 		in["owner"] = M{"user": M{"id": "7"}}
+		if c.ignoreEphemeral {
+			in["ephemeral"] = false
+		}
 		in["key"] = "hskey-auth-demo"
 		in["id"] = "99"
 		return reply(in)

@@ -13,7 +13,8 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1440]])test('connection t
    resources:{start:1700000000,step:60,hints:['cpu','delay'],peak:750,mean:700,latest:740,samples:4,attempts:5,answers:5,points:[700,750,null,740]},
    continuity:{providers:[{name:'WAN <img>',connected:1,samples:2,drops:1,rate:{rx:1e6,tx:50000,at:1700000000,hours:[{at:1699999200,rx:1e6,tx:50000,seconds:60,peak:1050000,drops:1,cpu:1,ram:0,hot:0}]}}],changes:[{at:1700000001,name:'Test',from:'direct',to:'derp'}]},
    outages:{samples:2,offline:1,drops:1,gaps:0,invalid:0},
-   disconnects:[{at:1700000000,recovered:1700000120,signs:['uplink','cpu','temperature','dns'],wan_lost:1,cpu:9170,temperature:871},{at:1699995000,interrupted:true,signs:['unknown']}],
+   archive:{enabled:true,events:true,restored:2,skipped:0},older_disconnects:[{at:1699000000,interrupted:true,signs:['login']}],
+   disconnects:[{at:1700000000,recovered:1700000120,signs:['uplink','cpu','temperature','dns'],wan_lost:1,wan_known:2,wan_up:1,cpu:9170,temperature:871,before:{samples:4,probes:7,missed:4,loaded:2}},{at:1699999900,interrupted:true,signs:['dns']},{at:1699999000,interrupted:true,signs:['unknown']}],
    daily:[{day:1699920000,samples:17,temp:420,peak:520,cpu:250,busy:3100,ram:5400,memory:5710}],
    rules:{at:1700000010,check:{findings:{dns:1},effects:{hydraroute:['mark']},partial:true},events:[{at:1700000001,table:'mangle-4',from:15,to:16,components:{hydraroute:1}},{at:1700000005,table:'filter-6',from:8,to:8}]}
   }});
@@ -36,8 +37,13 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1440]])test('connection t
  assert.match(await page.innerText('[data-disconnects]'),/WAN/);
  assert.match(await page.innerText('[data-disconnects]'),/91[.,]7 %/);
  assert.match(await page.innerText('[data-disconnects]'),/87[.,]1 °C/);
- await page.locator('[data-disconnects] summary').last().click();
+ assert.match(await page.innerText('[data-disconnects]'),/4 \/ 7/);
+ assert.match(await page.innerText('[data-disconnects]'),/Direct \/ DERP/);
+ assert.match(await page.innerText('[data-repeated]'),/2 \/ 3.*DNS/);
+ await page.locator('[data-disconnects] > details > summary').nth(2).click();
  assert.match(await page.innerText('[data-disconnects]'),lang==='ru'?/Причина неизвестна/:/Cause unknown/);
+ await page.locator('[data-earlier] > summary').click();
+ assert.match(await page.innerText('[data-earlier]'),lang==='ru'?/Нужны вход/:/Sign-in/);
  assert.equal(await page.locator('[data-continuity] img').count(),0);
  await page.click('.wan-history summary');
  assert.match(await page.innerText('.wan-history'),/CPU ≥90% × 1/);

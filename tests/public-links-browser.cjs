@@ -36,6 +36,13 @@ async function panel(t,lang,links=[],dnsAccess,externalCheck){
    if(b.action==='request')s.links.push({...sample,id:'i'+writes.length,name:b.path,path:b.path,mode:b.mode,domain:b.domain,port:b.port,peer:b.peer,bind:b.bind||s.ip,protected:!!b.password,expires:b.expires,downloads:0,folder:true,limit:1,uploadMiB:b.uploadMiB,uploadName:'incoming-example.bin',url:sample.url.replace('/d/','/u/')});
    if(b.action==='create')s.links.push({...sample,id:'i'+writes.length,name:b.path,path:b.path,mode:b.mode,domain:b.domain,port:b.port,peer:b.peer,bind:b.bind||s.ip,protected:!!b.password,expires:b.expires,downloads:0,folder:b.folder,autoCheck:b.autoCheck,limit:b.limit,bytes:0});
    if(b.action==='request'||b.action==='create')s.links.at(-1).username=b.username;
+   if(b.action==='delivery')s.links=s.links.map(v=>v.id===b.id?{...v,...b.delivery,active:!b.delivery.paused}:v);
+   if(b.action==='recipient'){
+    const r=s.links.find(v=>v.id===b.id),a=b.recipient;
+    if(a.mode==='add')r.recipients.push({name:a.name,limit:a.limit,used:0});
+    if(a.mode==='remove')r.recipients=r.recipients.filter(u=>u.name!==a.name);
+    if(a.mode==='quota')r.recipients.find(u=>u.name===a.name).limit=a.limit;
+   }
    if(b.action==='options')s.links=s.links.map(v=>{
     if(v.id!==b.id)return v;
     const exhausted=b.limit>0&&b.limit<=v.downloads;
@@ -504,6 +511,70 @@ test('New links validate username and password together and show only the login 
  assert.equal(writes[0].password,'test-only-example');
  assert.match(await page.innerText('#public-links'),/логин Почта\+1/);
  assert.ok(!(await page.innerHTML('#public-links')).includes('test-only-example'));
+});
+test('Named recipients, individual quotas, one-time clipboard and safe access removal',async t=>{
+ const {page,writes}=await panel(t,'ru',[{...sample,protected:true,recipients:[{name:'file',used:0,limit:0}]}]);
+ await page.evaluate(()=>{document.execCommand=command=>{if(command!=='copy')return false;window.savedText=document.activeElement.value;return true}});
+ await page.click(cmd('people'));
+ await page.click(cmd('apply'));
+ await page.fill(field('username'),'file');
+ await page.click(cmd('generate'));
+ const secret=await page.inputValue(field('password'));
+ assert.match(secret,/^[A-Za-z0-9_-]{20}$/);
+ assert.ok(await page.isDisabled(cmd('apply')));
+ await page.fill(field('username'),'Ольга');
+ await page.fill(field('quota'),'2');
+ await responsive(page);
+ await page.click(cmd('apply'));
+ await page.waitForSelector(cmd('bundle'));
+ assert.deepEqual(writes[0].recipient,{mode:'add',name:'Ольга',limit:2,password:secret});
+ assert.equal((await page.innerHTML('#public-links')).includes(secret),false);
+ assert.equal(await page.evaluate(()=>window.savedText),undefined);
+ await page.click(cmd('bundle'));
+ await page.waitForSelector(cmd('bundle'),{state:'detached'});
+ assert.equal(await page.locator('#public-links textarea').count(),0);
+ assert.equal(await page.evaluate(()=>window.savedText),[sample.url,'Логин · Ольга','Пароль · '+secret].join('\n'));
+ await page.click(cmd('options'));
+ assert.ok(await page.isDisabled(field('accessMode')+' option[value=remove]'));
+ await page.click(cmd('back'));
+ await page.click(cmd('people'));
+ await page.click(cmd('user-0'));
+ await page.fill(field('quota'),'3');
+ await page.click(cmd('apply'));
+ await page.waitForSelector('#public-links:not([inert]) [data-pl=people]');
+ assert.deepEqual(writes[1].recipient,{mode:'quota',name:'file',limit:3});
+ await page.click(cmd('people'));
+ await page.click(cmd('drop-1'));
+ await page.click(cmd('apply'));
+ await page.waitForSelector('#public-links:not([inert]) [data-pl=people]');
+ assert.deepEqual(writes[2].recipient,{mode:'remove',name:'Ольга'});
+});
+test('A download link can pause, renew and resume with its own speed and history',async t=>{
+ const {page,writes}=await panel(t,'en',[{...sample,journal:[{login:'Test<em>',peer:'127.0.0.1',bytes:5,time:123456,complete:true}]}]);
+ await page.click(cmd('delivery'));
+ assert.ok(await page.isDisabled(cmd('apply')));
+ await page.check(field('paused'));
+ await page.fill(field('speedKiB'),'2048');
+ await page.fill(field('until'),'2020-01-01T10:30');
+ assert.ok(await page.isDisabled(cmd('apply')));
+ await page.fill(field('until'),'2090-10-10T18:00');
+ const end=await page.evaluate(()=>Date.parse('2090-10-10T18:00')/1000);
+ await responsive(page);
+ await page.click(cmd('apply'));
+ await page.getByText('Paused',{exact:true}).waitFor();
+ assert.deepEqual(writes[0].delivery,{paused:true,speedKiB:2048,expires:end});
+ await page.click(cmd('delivery'));
+ assert.equal(await page.isChecked(field('paused')),true);
+ await page.uncheck(field('paused'));
+ await page.fill(field('until'),'');
+ await page.click(cmd('apply'));
+ await page.waitForSelector(cmd('qr'));
+ assert.deepEqual(writes[1].delivery,{paused:false,speedKiB:2048,expires:0});
+ await page.click(cmd('journal'));
+ assert.match(await page.innerText('#public-links dialog'),/Test<em>/);
+ assert.equal(await page.locator('#public-links dialog em').count(),0);
+ await page.click(cmd('back'));
+ assert.equal(writes.length,2);
 });
 test('File settings add protection, rename only, rotate the password or explicitly remove protection',async t=>{
  const {page,writes,s}=await panel(t,'en',[{...sample,limit:10}]);

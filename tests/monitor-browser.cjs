@@ -89,7 +89,7 @@ async function fixture(t,width,lang){
     }));
     await fixture.hold?.[period];
     return send({period,epoch,server_time:now,step,points:fixture.empty?[]:points,
-     target:fixture.target||'',...fixture.multi,alerts:fixture.alerts||[],events:fixture.events||[],presence:fixture.presence,
+     target:fixture.target||'',...fixture.multi,alerts:fixture.alerts||[],events:fixture.events||[],presence:fixture.presence,archive:fixture.archive,
      paths:fixture.preview?[{path:'direct',rx:3960000000,tx:800000000},{path:'derp',rx:214000000,tx:52000000},{path:'relay',rx:28300000,tx:6100000}]:
       [{path:'direct',rx:1250000,tx:300000},{path:'derp',rx:null,tx:null}],token_enabled:!!fixture.token});
    }
@@ -445,8 +445,9 @@ for(const [width,lang] of [[320,'ru'],[390,'en']])test('Visibility log separates
  const {page,fixture:state}=await fixture(t,width,lang);
  const at=Math.floor(Date.now()/1000)-245;
  state.events=[{at,kind:'rss_growth',subject:'tailscaled',state:'problem',duration:245}];
+ state.archive={enabled:true,events:true};
  state.presence={state:'incomplete',start:at-3600,last:at,gaps:1,omitted:2,rows:Array.from({length:24},(_,i)=>({
-  at:at-60*i,kind:i===1?'hidden':'offline',node:'abc-'+i,name:'Node <img> '+i,before:'online',after:i===1?'absent':'offline',seconds:120
+  at:i===4?at-10*86400:at-60*i,kind:i===1?'hidden':'offline',node:'abc-'+i,name:i===4?'':'Node <img> '+i,before:'online',after:i===1?'absent':'offline',seconds:120
  }))};
  await page.click('[data-mon=events]');
  await page.waitForSelector('#presence-list .mon-event');
@@ -463,6 +464,11 @@ for(const [width,lang] of [[320,'ru'],[390,'en']])test('Visibility log separates
  await page.fill('#presence-query','abc-4');
  assert.equal(await page.locator('#presence-list .mon-event').count(),0);
  await page.selectOption('#presence-kind','offline');
+ assert.match(await page.innerText('#presence-list'),/abc-4/);
+ assert.match(await page.innerText('#presence-coverage'),/30/);
+ await page.selectOption('#presence-range','7');
+ assert.equal(await page.locator('#presence-list .mon-event').count(),0);
+ await page.selectOption('#presence-range','');
  assert.match(await page.innerText('#presence-list'),/abc-4/);
 });
 

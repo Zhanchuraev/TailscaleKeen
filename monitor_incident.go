@@ -8,22 +8,78 @@ import (
 // Capture evidence at the transition, not the current health when a browser
 // later opens diagnostics. Gaps never imply a disconnect or a recovery.
 type disconnectEvent struct {
-	At          int64    `json:"at"`
-	Recovered   int64    `json:"recovered,omitempty"`
-	Interrupted bool     `json:"interrupted,omitempty"`
-	Signs       []string `json:"signs"`
-	WANLost     int      `json:"wan_lost,omitempty"`
-	CPU         int32    `json:"cpu"`
-	RAM         int32    `json:"ram"`
-	Temperature int32    `json:"temperature"`
+	Before      *disconnectWindow `json:"before,omitempty"`
+	WANKnown    int               `json:"wan_known,omitempty"`
+	WANUp       int               `json:"wan_up,omitempty"`
+	At          int64             `json:"at"`
+	Recovered   int64             `json:"recovered,omitempty"`
+	Interrupted bool              `json:"interrupted,omitempty"`
+	Signs       []string          `json:"signs"`
+	WANLost     int               `json:"wan_lost,omitempty"`
+	CPU         int32             `json:"cpu"`
+	RAM         int32             `json:"ram"`
+	Temperature int32             `json:"temperature"`
 }
 
 type disconnectLog struct {
+	extended bool
 	previous int64
 	up       bool
 	instance string
 	wan      linkMinute
 	rows     []disconnectEvent
+}
+
+// Count only known, adjacent online observations before the transition.
+// The probes already ran as part of monitoring. Do not probe a new target.
+type disconnectWindow struct {
+	Samples int `json:"samples"`
+	Probes  int `json:"probes"`
+	Missed  int `json:"missed"`
+	Loaded  int `json:"loaded"`
+	Hot     int `json:"hot"`
+	LowRAM  int `json:"low_ram"`
+}
+
+func (w *disconnectWindow) valid() bool {
+	return w == nil || w.Samples > 0 && w.Samples <= 5 && w.Probes >= 0 && w.Probes <= w.Samples*monitorMaxPeers && w.Missed >= 0 && w.Missed <= w.Probes &&
+		w.Loaded >= 0 && w.Loaded <= w.Samples && w.Hot >= 0 && w.Hot <= w.Samples && w.LowRAM >= 0 && w.LowRAM <= w.Samples
+}
+
+func (h *monitorHistory) disconnectWindow(at int64) *disconnectWindow {
+	var w disconnectWindow
+	next := at
+	for i := 2; i <= min(6, len(h.points)); i++ {
+		p := h.points[(h.next+monitorCapacity-i)%monitorCapacity]
+		if p.invalid || !p.up || p.at >= next || next-p.at > 100 || at-p.at > 330 {
+			break
+		}
+		next = p.at
+		w.Samples++
+		for slot := range monitorMaxPeers {
+			if q := p.quality(slot); q.Tried {
+				w.Probes++
+				if q.RTT < 0 {
+					w.Missed++
+				}
+			}
+		}
+		if r := p.resources; r != nil {
+			if r.CPU >= 9000 {
+				w.Loaded++
+			}
+			if r.RAM >= 9000 {
+				w.LowRAM++
+			}
+			if r.Temp >= 850 {
+				w.Hot++
+			}
+		}
+	}
+	if w.Samples == 0 {
+		return nil
+	}
+	return &w
 }
 
 func (l *linkJournal) statusAt(at int64) linkMinute {
@@ -72,6 +128,12 @@ func (d *disconnectLog) sample(at int64, snap M, instance string, wan linkMinute
 			mark("process")
 		}
 		if wan.at == at && d.wan.at == d.previous {
+			for bits := wan.known; bits != 0; bits &= bits - 1 {
+				e.WANKnown++
+			}
+			for bits := wan.up & wan.known; bits != 0; bits &= bits - 1 {
+				e.WANUp++
+			}
 			lost := d.wan.up & wan.known &^ wan.up
 			for bits := lost; bits != 0; bits &= bits - 1 {
 				e.WANLost++
@@ -100,7 +162,11 @@ func (d *disconnectLog) sample(at int64, snap M, instance string, wan linkMinute
 		if len(e.Signs) == 0 {
 			mark("unknown")
 		}
-		if len(d.rows) == 32 {
+		limit := 32
+		if d.extended {
+			limit = archivedIncidentLimit
+		}
+		if len(d.rows) == limit {
 			d.rows = slices.Clone(d.rows[1:])
 		}
 		d.rows = append(d.rows, e)
@@ -137,4 +203,7 @@ func (h *monitorHistory) observeDiagnostics(t time.Time, snap M, ticks performan
 	h.memory.sample(at, ticks.instance, panel, last, &h.events)
 	h.presence.sample(at, snap)
 	h.disconnects.sample(at, snap, ticks.instance, h.links.statusAt(at), resources)
+	if n := len(h.disconnects.rows); n > 0 && h.disconnects.rows[n-1].At == at {
+		h.disconnects.rows[n-1].Before = h.disconnectWindow(at)
+	}
 }

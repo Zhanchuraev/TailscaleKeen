@@ -15,6 +15,12 @@ func validLinkUsername(name string) bool {
 }
 
 func (c linkConfig) offlineEdit(action string, next publicLink) bool {
+	if action == "delivery" {
+		return next.Paused
+	}
+	if action == "recipient" {
+		return true
+	}
 	if action != "options" {
 		return action == "access"
 	}
@@ -77,10 +83,11 @@ func (l *publicLink) changeCredentials(patch M) bool {
 	case "rename":
 		return len(patch) == 2 && named && name != "" && l.Password != "" && l.setUsername(name)
 	case "remove":
-		if len(patch) != 1 || l.Password == "" || l.UploadMiB != 0 {
+		if len(patch) != 1 || l.Password == "" || l.UploadMiB != 0 || l.Guests != ([extraRecipients]linkRecipient{}) {
 			return false
 		}
 		l.Username, l.Password = "", ""
+		l.Primary = linkAllowance{}
 		return true
 	}
 	return false

@@ -35,6 +35,63 @@ for(const lang of ['en','ru'])test('portable storage · '+lang,async t=>{
  await page.waitForFunction(()=>!document.querySelector('[name=passphrase]').value);
 });
 
+for(const [lang,width] of [['ru',320],['en',1440]])test('selective router replacement and route differences · '+lang,async t=>{
+ const {page,plans,applied}=await fixture(t,lang);
+ await page.setViewportSize({width,height:820});
+ const archive='tsk-20261201T120000Z-000000000001-0123456789abcdef01234567.tskb';
+ const other=archive.replace('120000','130000');
+ const calls=[];
+ await page.route('**/api/backups?*',r=>r.fulfill({json:{items:[]}}));
+ await page.route('**/api/fleet',r=>r.fulfill({json:{ready:true,realm:'home',peers:[
+   {id:'edge',name:'Edge',ip:'100.64.0.2',role:'admin',online:true,status:'ready'},
+   {id:'guest',name:'Guest',ip:'100.64.0.3',role:'view',online:true,status:'ready'}]}}));
+ await page.route('**/api/backup-store',async r=>{
+  const q=r.request().postDataJSON();calls.push(q);
+  const responses={options:{volumes:[{id:'disk',name:'USB'}]},list:{files:[archive,other]},
+   save:{verified:true,file:archive,fields:['accept_dns','webclient','ssh','hostname','routes']},
+   compare:{verified:true,changes:[{name:'routes',before:['10.0.0.0/24','10.2.0.0/24'],after:['10.0.0.0/24','10.3.0.0/24']}]},
+   transfer:{verified:true,revision:'view1',skipped:2,changes:[
+    {name:'hostname',before:'Router',after:'New-router'},
+    {name:'routes',before:[],after:['192.168.9.0/24']}]},
+   prepare:{verified:true,backup:'a'.repeat(24),safety:'b'.repeat(24)}};
+  await r.fulfill({json:responses[q.op]});
+ });
+ await page.evaluate(()=>location.hash='backups');
+ const root=page.locator('#backup-storage'),action=k=>root.locator('[data-store='+k+']');
+ await root.locator('[data-external] summary').click();
+ await root.locator('[name=volume] option').waitFor({state:'attached'});
+ await root.locator('[name=passphrase]').fill('testing only passphrase');
+ await action('fleet').click();
+ const options=await root.locator('[name=source] option').evaluateAll(nodes=>nodes.map(n=>n.value));
+ assert.deepEqual(options,['','peer:edge']);
+ await root.locator('[name=source]').selectOption('peer:edge');
+ await action('save').click();
+ await root.locator('[data-store-diff]').getByText(/Tailscale SSH/).waitFor();
+ assert.equal(calls.at(-1).source,'edge');
+ await action('list').click();
+ await root.locator('[name=other_passphrase]').fill('second test passphrase');
+ await action('compare').click();
+ await root.getByText(/10\.3\.0\.0/).waitFor();
+ assert.equal(calls.at(-1).other_passphrase,'second test passphrase');
+ assert.equal(await root.locator('[name=other_passphrase]').inputValue(),'');
+ const diff=await root.locator('[data-store-diff]').innerText();
+ assert.ok(!diff.includes('10.0.0.0')&&diff.includes('10.2.0.0'));
+ await action('transfer').click();
+ await action('prepare').waitFor();
+ assert.ok(await action('prepare').isDisabled());
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+ assert.deepEqual(plans,[]);
+ await root.locator('[data-transfer-field][value=hostname]').check();
+ await action('prepare').click();
+ await page.locator('#confirm[open]').waitFor();
+ assert.deepEqual(calls.at(-1).fields,['hostname']);
+ assert.equal('other_passphrase' in calls.at(-1),false);
+ assert.equal(calls.at(-1).revision,'view1');
+ assert.equal(calls.at(-1).confirmed,true);
+ assert.deepEqual(plans,[{action:'restore',params:{backup:'a'.repeat(24)}}]);
+ assert.deepEqual(applied,[]);
+});
+
 for(const [lang,width] of [['ru',320],['en',390],['ru',1024],['en',1440]])test('off-site schedule · '+lang+' '+width,async t=>{
  const {page,plans}=await fixture(t,lang);
  await page.setViewportSize({width,height:820});

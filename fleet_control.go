@@ -32,6 +32,7 @@ type fleetControlCommand struct {
 }
 
 type fleetControlResponse struct {
+	Portable    M                 `json:"portable,omitempty"`
 	History     *fleetChangePage  `json:"history,omitempty"`
 	Error       string            `json:"error,omitempty"`
 	Revision    string            `json:"revision,omitempty"`
@@ -100,6 +101,9 @@ func fleetControlError(msg string) bool {
 }
 
 func (v fleetControlResponse) valid(c fleetControlCommand) bool {
+	if v.Portable != nil && (c.Step != "read" || v.Error != "" || !validPortableExtras(v.Portable)) {
+		return false
+	}
 	if v.History != nil && (c.Step != "read" || v.Error != "" || !v.History.valid()) {
 		return false
 	}
@@ -211,6 +215,9 @@ func (s *Service) fleetViewOnce(ctx context.Context, p M) (M, error) {
 		return nil, E(v.Error, 409)
 	}
 	result := M{"source": id, "revision": v.Revision, "network": v.Network, "maintenance": v.Maintenance, "pending": v.Pending}
+	if ctx.Value(storeSourceKey{}) == true && v.Portable != nil {
+		result["portable"] = v.Portable
+	}
 	if v.History != nil {
 		result["history"] = v.History
 	}

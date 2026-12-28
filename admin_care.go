@@ -32,6 +32,7 @@ type adminCare struct {
 	Start, Last, End                                        time.Time
 	From, To                                                int
 	Original, Temporary, TemporaryRev                       string
+	Pair                                                    *adminPeerPair `json:",omitempty"`
 }
 
 func careStore(state string) adminPolicyStore { return adminPolicyStore{state, "maintenance-v1"} }
@@ -71,19 +72,19 @@ func (a *adminAPI) invitation(q adminRequest) (any, error) {
 		Reusable, Preapproved, Ephemeral *bool
 		Expiry                           time.Time
 	}
-	body := M{"userId": q.UserID, "expiry": expiry, "reusable": false, "preapproved": false, "ephemeral": false, "description": "TailscaleKeen"}
+	body := M{"userId": q.UserID, "expiry": expiry, "reusable": false, "preapproved": false, "ephemeral": q.Ephemeral, "description": "TailscaleKeen"}
 	if err := a.call("POST", "/auth-keys", body, "", &key); err != nil {
 		return nil, err
 	}
-	if !adminNumericID(key.ID) || key.Owner.User.ID != user.ID || !strings.HasPrefix(key.Key, "hskey-auth-") || !validAdminToken(key.Key) || !key.Expiry.Equal(expiry) || key.Reusable == nil || *key.Reusable || key.Preapproved == nil || *key.Preapproved || key.Ephemeral == nil || *key.Ephemeral {
+	if !adminNumericID(key.ID) || key.Owner.User.ID != user.ID || !strings.HasPrefix(key.Key, "hskey-auth-") || !validAdminToken(key.Key) || !key.Expiry.Equal(expiry) || key.Reusable == nil || *key.Reusable || key.Preapproved == nil || *key.Preapproved || key.Ephemeral == nil || *key.Ephemeral != q.Ephemeral {
 		return nil, errAdminUnknown
 	}
-	return M{"key": key.Key, "id": key.ID, "expiry": key.Expiry, "expect": proof(key.ID)}, nil
+	return M{"key": key.Key, "id": key.ID, "expiry": key.Expiry, "ephemeral": q.Ephemeral, "expect": proof(key.ID)}, nil
 }
 
 // Strip only HuJSON trivia outside JSON strings. A malformed policy or a
 // duplicate key makes the approval set ambiguous, so never guess.
-func careProtected(text string) ([]netip.Prefix, error) {
+func careJSON(text string) ([]byte, error) {
 	b := []byte(text)
 	quote := false
 	for i := 0; i < len(b); i++ {
@@ -140,6 +141,14 @@ func careProtected(text string) ([]netip.Prefix, error) {
 				b[i] = ' '
 			}
 		}
+	}
+	return b, nil
+}
+
+func careProtected(text string) ([]netip.Prefix, error) {
+	b, err := careJSON(text)
+	if err != nil {
+		return nil, err
 	}
 	fields := func(v []byte) (map[string]json.RawMessage, error) {
 		dec := json.NewDecoder(strings.NewReader(string(v)))
@@ -411,7 +420,7 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 	switch q.Action {
 	case "carePreview", "careEnable":
 		c, _, err = a.careSnapshot(q.ID)
-	case "roomPreview", "roomSchedule":
+	case "roomPreview", "roomSchedule", "peerPreview", "peerSchedule":
 		c, err = a.prepareWindow(q, now)
 	case "archivePreview", "archiveEnable":
 		if !archiveAllowed(entries, q.Server) {
@@ -433,7 +442,7 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 			return nil, errCareBusy
 		}
 	}
-	if q.Action == "carePreview" || q.Action == "roomPreview" || q.Action == "archivePreview" {
+	if q.Action == "carePreview" || q.Action == "roomPreview" || q.Action == "peerPreview" || q.Action == "archivePreview" {
 		return c.view(), nil
 	}
 	if q.Expect != c.view()["expect"] || a.ctx.Err() != nil || a.sessionValid != nil && !a.sessionValid() {
@@ -458,6 +467,9 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 // Only accept a verified room policy with the same principals and no edge.
 // readAdminRooms also checks the effective grants against its metadata.
 func careGrantRemoved(c adminCare, text string) bool {
+	if c.Pair != nil {
+		return text == c.Original
+	}
 	before, err := readAdminRooms(c.Original)
 	if err != nil || before == nil || c.From < 0 || c.To < 0 || c.From == c.To ||
 		c.From >= len(before.Groups) || c.To >= len(before.Groups) || slices.Contains(before.Allow[c.From], c.To) {
@@ -508,6 +520,7 @@ func (app *App) watchAdminMaintenance(ctx context.Context) {
 	if app.state != liveState {
 		return
 	}
+	defer app.policyEditor.alert.heartbeat(time.Time{})
 	var retry [adminCareLimit]time.Time
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -522,6 +535,7 @@ func (app *App) watchAdminMaintenance(ctx context.Context) {
 }
 func (app *App) careTick(ctx context.Context, retry *[adminCareLimit]time.Time) time.Duration {
 	rt := &app.policyEditor
+	rt.alert.heartbeat(time.Now())
 	now := time.Now().UTC()
 	signals := rt.alert.signals(app.state, now, true)
 	i, wait := nextCare(signals, *retry, now)

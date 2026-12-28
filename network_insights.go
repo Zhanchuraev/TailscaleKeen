@@ -268,6 +268,9 @@ func (s *Service) networkInsights(ctx context.Context, q M) (M, error) {
 	v["archive"] = h.archive.view()
 	v["outages"] = h.insightGaps(resources["start"].(int64), now)
 	v["disconnects"] = h.disconnects.view(resources["start"].(int64), now)
+	if h.archive.EventID != "" {
+		v["older_disconnects"] = h.disconnects.view(now-eventDays*86400+1, resources["start"].(int64)-1)
+	}
 	return v, nil
 }
 

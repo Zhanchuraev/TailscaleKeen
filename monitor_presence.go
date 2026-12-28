@@ -23,6 +23,7 @@ type visibilityEvent struct {
 	Seconds int64  `json:"seconds"`
 }
 type presenceLog struct {
+	extended          bool
 	active            map[string]visibilityState
 	rows              []visibilityEvent
 	last, start, base int64
@@ -64,9 +65,13 @@ func (j *presenceLog) append(at int64, id string, p visibilityState, next string
 	if p.since > 0 {
 		e.Seconds = max(int64(0), at-p.since)
 	}
-	if len(j.rows) == presenceLimit {
+	limit := presenceLimit
+	if j.extended {
+		limit = archivedPresenceLimit
+	}
+	if len(j.rows) == limit {
 		copy(j.rows, j.rows[1:])
-		j.rows = j.rows[:presenceLimit-1]
+		j.rows = j.rows[:limit-1]
 		j.omitted++
 	}
 	j.rows = append(j.rows, e)
@@ -158,10 +163,22 @@ func (j *presenceLog) sample(at int64, snap M) {
 }
 
 func (j *presenceLog) view(now int64) M {
+	days := int64(7)
+	var names map[string]string
+	if j.extended {
+		days = eventDays
+		names = make(map[string]string, len(j.active))
+		for id, p := range j.active {
+			names[policyRevision(M{"id": id})[:12]] = p.name
+		}
+	}
 	events := make([]visibilityEvent, 0, len(j.rows))
 	for i := len(j.rows) - 1; i >= 0; i-- {
 		ev := j.rows[i]
-		if ev.At <= now && ev.At > now-7*86400 {
+		if ev.At <= now && ev.At > now-days*86400 {
+			if ev.Name == "" {
+				ev.Name = names[ev.Node]
+			}
 			events = append(events, ev)
 		}
 	}

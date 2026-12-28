@@ -35,6 +35,11 @@
 #public-links .pl-row .actions {justify-content:end;column-gap:12px}
 #public-links .pl-actions-secondary {display:flex;flex-wrap:wrap;justify-content:inherit;gap:8px 16px;flex-basis:100%}
 #public-links .pl-domain-actions {display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:8px}
+#public-links .pl-secret {display:flex;flex-wrap:wrap;gap:4px 16px;margin:6px 0}
+#public-links .pl-person {display:flex;justify-content:space-between;align-items:center;gap:8px 16px;flex-wrap:wrap;overflow-wrap:anywhere;border-bottom:1px solid var(--line);padding-block:12px}
+#public-links .pl-person .actions,#public-links .pl-copy-once .actions {display:flex;gap:8px 16px;flex-wrap:wrap}
+#public-links .pl-copy-once {overflow-wrap:anywhere}
+#public-links .pl-copy-once button {white-space:normal;height:auto;min-height:32px;max-width:100%}
 #public-links .pl-result {grid-column:1/-1;margin:0}
 #public-links dialog .outlined-field {margin:20px 0 8px;display:block}
 #public-links dialog .dialog-error {margin-bottom:8px}

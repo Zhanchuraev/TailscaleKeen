@@ -16,6 +16,7 @@ import (
 // All listener changes run under shares.mu, including profile changes.
 // Readers get an immutable set of grants and never take this mutex.
 type publicLinkRuntime struct {
+	journal      downloadJournal
 	check        linkCheckState
 	external     linkCheckState
 	reserved     atomic.Pointer[linkConfig]
@@ -29,6 +30,7 @@ type publicLinkRuntime struct {
 	connections  chan struct{}
 }
 type linkGrant struct {
+	pace    linkPacer
 	upload  uploadThrottle
 	link    publicLink
 	count   *atomic.Int64
@@ -253,7 +255,7 @@ func (s *Service) syncPublicLinks(c linkConfig, snap M, lan []string, prepared *
 			n.Store(max(l.Bytes, a.savedTraffic[l.ID]))
 		}
 		traffic[l.ID] = n
-		if !l.expired() && l.ready(snap, lan) {
+		if !l.Paused && !l.expired() && l.ready(snap, lan) {
 			wanted[l.Port] = append(wanted[l.Port], l)
 		}
 	}

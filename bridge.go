@@ -300,6 +300,9 @@ func (s *Service) plan(fields M) (M, error) {
 				if err != nil {
 					return nil, err
 				}
+				if target, bound := b["prepared_for"]; bound && target != storeDestination(snap) {
+					return nil, E(fleetStale, 409)
+				}
 				settings = gm(b, "settings")
 				record["backup_revision"] = policyRevision(settings)
 			}

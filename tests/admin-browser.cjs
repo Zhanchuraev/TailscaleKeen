@@ -908,6 +908,63 @@ test('Scheduled access is one-way, previewed, and blocked on room drift',async t
  assert.ok(!calls.some(c=>c.action==='roomSchedule'));
 });
 
+test('Owner creates an explicit ephemeral invitation and sees the offline condition',async t=>{
+ const app=await fixture(t,{width:320,role:'owner'}),{page,data,calls}=app;
+ data.users[0].provider='local';
+ app.guard=async(body,r,send)=>{
+  if(body.action!=='invite')return false;
+  await send({key:'fixture-one-time',id:'62',expect:'permit',expiry:new Date(),ephemeral:body.ephemeral});return true;
+ };
+ await connect(app);await page.click('#admin-users');await page.click('[data-admin-user]');await page.click('#admin-invite');
+ assert.equal(await page.isChecked('#invite-ephemeral'),false);
+ await page.check('#invite-ephemeral');await fits(page);
+ assert.match(await page.textContent('#admin-editor'),/offline period/);
+ await page.click('#invite-create');await page.waitForSelector('#invite-key');
+ assert.equal(calls.at(-1).ephemeral,true);
+ assert.match(await page.textContent('#admin-editor'),/automatic removal/);
+});
+test('Directional matrix updates independent source rows without saving on edit',async t=>{
+ const app=await fixture(t,{width:320,role:'owner'}),{page,data,calls}=app;
+ data.devices.push({...sample,id:'88',ips:['100.64.1.2']});
+ app.guard=async(body,r,send)=>{
+  if(body.action!=='getPolicy')return false;
+  await send({mode:'database',revision:'rev',policy:'{"grants":[]}'});return true;
+ };
+ await connect(app);await page.click('#admin-policy');await page.click('#policy-rooms');
+ await page.check('[data-room-member="0"]');await page.selectOption('#rooms-group','1');
+ await page.check('[data-room-member="1"]');
+ const cell=(i,j)=>`[data-room-origin="${i}"][data-room-target="${j}"]`;
+ assert.ok(await page.isDisabled(cell(1,1)));
+ await page.check(cell(0,1));assert.equal(await page.isChecked(cell(1,0)),false);
+ await page.check(cell(1,0));await page.uncheck(cell(0,1));await fits(page);
+ await page.click('#rooms-build');
+ assert.deepEqual(JSON.parse((await page.inputValue('#policy-source')).split('\n')[0].split('rooms v1 ')[1]).allow,[[],[0]]);
+ assert.ok(!calls.some(c=>c.action==='applyPolicy'));
+});
+test('Single-device window sends only the selected host pair and one port after confirmation',async t=>{
+ const app=await fixture(t,{width:320,role:'owner'}),{page,data,calls}=app;
+ data.devices.push({...sample,id:'88',name:'<img>',ips:['100.64.1.2']});
+ data.devices.push({...sample,id:'89',authorized:false,ips:['100.64.1.3']});
+ app.guard=async(body,r,send)=>{
+  if(body.action==='getPolicy')await send({mode:'database',revision:'rev',policy:'{"acls":[]}'});
+  else if(['peerPreview','peerSchedule'].includes(body.action))await send({kind:'window',name:'A → B · udp:53',start:new Date(),end:new Date(),expect:'proof',phase:'waiting'});
+  else return false;
+  return true;
+ };
+ await connect(app);await page.click('#admin-policy');await page.click('#peer-window');await fits(page);
+ assert.equal(await page.locator('#peer-to option').count(),1);
+ assert.equal(await page.locator('#admin-editor img').count(),0);
+ await page.fill('#peer-port','0');await page.click('#peer-preview');
+ assert.equal(calls.at(-1).action,'getPolicy');
+ await page.selectOption('#peer-from','88');await page.selectOption('#peer-protocol','udp');
+ await page.fill('#peer-port','53');await page.click('#peer-preview');await page.waitForSelector('#care-arm');await fits(page);
+ assert.equal(calls.at(-1).action,'peerPreview');
+ assert.ok(await page.isDisabled('#care-arm'));
+ assert.deepEqual(calls.at(-1).pair,{from:'88',to:'42',fromIPs:['100.64.1.2'],toIPs:sample.ips,protocol:'udp',port:53});
+ await page.check('#care-confirm');await page.click('#care-arm');await page.waitForSelector('#care-stop');
+ assert.equal(calls.at(-1).action,'peerSchedule');assert.equal(calls.at(-1).expect,'proof');
+ assert.deepEqual(calls.at(-1).pair,calls.at(-2).pair);
+});
 test('Persistent temporary access warning on both screens only for the owner',async t=>{
  for(const role of ['owner','admin']){
   const app=await fixture(t,{role,width:360}),{page}=app;

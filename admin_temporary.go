@@ -50,6 +50,17 @@ func (a *adminAPI) prepareWindow(q adminRequest, now time.Time) (adminCare, erro
 	if start.Before(now.Add(time.Minute)) || start.After(now.Add(30*24*time.Hour)) || q.Minutes < 5 || q.Minutes > 1440 {
 		return adminCare{}, errRoomWindow
 	}
+	direct := q.Action == "peerPreview" || q.Action == "peerSchedule"
+	if direct != (q.Pair != nil) || direct && (q.FromRoom != 0 || q.ToRoom != 0) {
+		return adminCare{}, errPeerWindow
+	}
+	if direct {
+		if !windowTimeOK(now, time.Unix(q.ClientTime, 0)) || !q.policyCtx.runtime.alert.running() {
+			return adminCare{}, errPeerClock
+		}
+		a.requireClock = true
+		defer func() { a.requireClock = false }()
+	}
 	doc, _, e := a.requestPolicy("", "", false)
 	if e != nil {
 		return adminCare{}, e
@@ -60,14 +71,20 @@ func (a *adminAPI) prepareWindow(q adminRequest, now time.Time) (adminCare, erro
 	if doc.Revision != q.Revision {
 		return adminCare{}, errPolicyMismatch
 	}
-	text, name, e := addRoomWindow(*doc.Policy, q.FromRoom, q.ToRoom)
+	var text, name string
+	if direct {
+		text, name, e = addPeerWindow(*doc.Policy, q.Pair)
+		q.policyCtx.pair = q.Pair
+	} else {
+		text, name, e = addRoomWindow(*doc.Policy, q.FromRoom, q.ToRoom)
+	}
 	if e != nil {
 		return adminCare{}, e
 	}
 	if e = a.windowWrite(q.policyCtx, text, doc.Revision, false); e != nil {
 		return adminCare{}, e
 	}
-	return adminCare{Kind: "window", Start: start, End: start.Add(time.Duration(q.Minutes) * time.Minute), Name: name, Policy: doc.Revision, From: q.FromRoom, To: q.ToRoom, Original: *doc.Policy, Temporary: text}, nil
+	return adminCare{Kind: "window", Pair: q.Pair, Start: start, End: start.Add(time.Duration(q.Minutes) * time.Minute), Name: name, Policy: doc.Revision, From: q.FromRoom, To: q.ToRoom, Original: *doc.Policy, Temporary: text}, nil
 }
 
 // Same dry run, roster check, single-use ticket, backup and conditional
@@ -108,6 +125,7 @@ func (a *adminAPI) closeWindow(ctx adminPolicyContext, c adminCare) error {
 	if *doc.Policy != c.Temporary || c.TemporaryRev != "" && c.TemporaryRev != doc.Revision {
 		return errPolicyMismatch
 	}
+	ctx.revokePair = c.Pair
 	if e = a.windowWrite(ctx, c.Original, doc.Revision, true); e != nil {
 		return e
 	}
@@ -142,7 +160,13 @@ func (a *adminAPI) advanceWindow(ctx adminPolicyContext, b adminPolicyStore, c a
 		if saveAdminPrivate(b, c) != nil {
 			return
 		}
-		if a.windowWrite(ctx, c.Temporary, c.Policy, true) == nil {
+		open := ctx
+		open.pair = c.Pair
+		a.requireClock = c.Pair != nil
+		err := a.windowWrite(open, c.Temporary, c.Policy, true)
+		// Revocation must still be attempted after clock drift.
+		a.requireClock = false
+		if err == nil {
 			doc, _, e := a.requestPolicy("", "", false)
 			if e == nil && *doc.Policy == c.Temporary {
 				c.Phase = "open"
@@ -182,6 +206,7 @@ type adminCareSignal struct {
 }
 type adminCareAlert struct {
 	mu     sync.Mutex
+	beat   time.Time
 	readAt time.Time
 	slots  [adminCareLimit]adminCareSignal
 }

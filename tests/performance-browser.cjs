@@ -50,7 +50,7 @@ async function monitor(t,width,lang){
   state.writes.push({method:r.method(),csrf:r.headers()['x-csrf-token'],body});
   if(state.failure==='lost')return route.abort('connectionreset');
   if(state.failure)return route.fulfill({status:409,json:{error:'Conflict'}});
-  state.archive={enabled:body.enabled,revision:'next',saved:now,restored:3,lists:!!body.lists,devices:false};
+  state.archive={enabled:body.enabled,revision:'next',saved:now,restored:3,lists:!!body.lists,devices:false,events:!!body.events,restored_events:6};
   return route.fulfill({json:state.archive});
  });
  await page.goto('http://router.test/?lang='+lang+'&perf=1#monitor');
@@ -143,6 +143,25 @@ test('list archives need separate consent and do not change device archives',asy
   await page.waitForSelector('#mon-list-archive:enabled'+(lists?':checked':':not(:checked)'));
   assert.deepEqual(state.writes.at(-1).body,{enabled:true,lists,confirm:true,revision:'next',epoch});
   assert.equal(await page.isChecked('#mon-device-archive'),false);
+  await fit(page,'#mon-performance');
+ }
+});
+for(const lang of ['ru','en'])test('visibility and disconnect archive explicitly enabled and removable '+lang,async t=>{
+ const {page,state}=await monitor(t,320,lang);
+ assert.equal(await page.locator('#mon-event-archive').count(),0);
+ await confirm(page,true);
+ await page.waitForSelector('#mon-event-archive:not(:checked)');
+ page.once('dialog',d=>d.dismiss());await page.click('#mon-event-archive');
+ assert.equal(state.writes.length,1);
+ for(const events of [true,false]){
+  let prompt='';
+  page.once('dialog',d=>{prompt=d.message();return d.accept()});
+  await page.click('#mon-event-archive');
+  await page.waitForSelector('#mon-event-archive:enabled'+(events?':checked':':not(:checked)'));
+  assert.match(prompt,events?/IP/:/Удалить|Delete/);
+  if(events)assert.match(await page.innerText('#mon-performance'),/событий · 6|events · 6/);
+  assert.deepEqual(state.writes.at(-1).body,{enabled:true,events,confirm:true,revision:'next',epoch});
+  assert.equal(await page.isChecked('#mon-list-archive'),false);
   await fit(page,'#mon-performance');
  }
 });

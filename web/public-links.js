@@ -130,14 +130,19 @@ const publicLinks=(()=>{
     <div class="small muted">${E(backend(s,r))}${r.mode==='vps'?` ← ${E(r.peer)}`:''}</div>
     ${expired?'':`<div class="pl-domain-actions">${button('domain',t('Изменить домен','Change domain'),'text-link')}
      ${r.mode==='keendns'&&!warning&&ready&&r.setup==='ready'?button('setup',t('Настроить на роутере','Set up on router'),'text-link'):''}</div>`}</div>
-   <div><span class="status-badge ${ready?'good':'warn'}">${state}</span>
+   <div><span class="status-badge ${ready?'good':'warn'}">${r.paused?t('Приостановлено','Paused'):state}</span>
     ${!expired&&r.mode==='keendns'&&r.setup==='configured'?`<div class="small muted">${t('Веб-приложение настроено','Web application configured')}</div>`:''}
     <div>${accessSummary(r)} · ${date(r.expires)}</div>
     <div class="muted small" data-pl="stats">${receive?t('Использовано','Used'):t('Скачиваний','Downloads')} · ${E(r.downloads)}${r.limit?' / '+E(r.limit):''}
      ${r.bytes!=null?` · ${receive?t('Принято','Received'):t('Передано','Sent')} ${E(bytes(r.bytes))}`:''}</div>
     ${receive?`<div class="muted small">${t('До','Up to')} ${E(r.uploadMiB)} ${t('МиБ','MiB')} · <bdi>${E(r.uploadName)}</bdi></div>
      ${exhausted?`<div class="muted small">${t('Проверьте файл на USB, затем отзовите ссылку для работы с папкой.','Check the file on USB, then revoke this link to manage the folder.')}</div>`:''}`:''}
-    ${autoStatus(s,r,ready)}</div>
+    ${r.speedKiB?`<div class="muted small">${E(r.speedKiB)} ${t('КиБ/с','KiB/s')}</div>`:''}
+    ${autoStatus(s,r,ready)}
+    ${receive?'':`<div class="pl-domain-actions">
+     ${button('delivery',t('Срок, скорость и пауза','Expiry, speed and pause'),'text-link')}
+     ${r.protected&&!expired?button('people',t('Пользователи','Users')+' · '+(r.recipients?.length||1),'text-link'):''}
+     ${button('journal',t('Журнал скачиваний','Download history'),'text-link')}</div>`}</div>
    <div class="actions">
     ${ready&&!warning&&!r.folder&&!receive?`<label class="check-row pl-page-choice"><input type="checkbox" data-pl="page"><span>${t('Страница с кнопкой скачивания','Page with a download button')}</span></label>`:''}
     ${expired||exhausted||warning?'':button('copy',t('Скопировать ссылку','Copy link'))+(ready?button('qr',t('QR-код','QR code')):'')}
@@ -168,6 +173,145 @@ const publicLinks=(()=>{
   prepare?.(box);
   box.showModal();
  }
+ function generator(root,field){
+  const button=control(root,'generate');
+  button.disabled=!window.crypto?.getRandomValues;
+  button.onclick=()=>{
+   const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+   field.value=Array.from(crypto.getRandomValues(new Uint8Array(20)),b=>alphabet[b&63]).join('');
+   field.dispatchEvent(new Event('input',{bubbles:true}));
+   field.focus();
+  };
+  const show=control(root,'visible');
+  show.onclick=()=>{
+   const reveal=field.type==='password';
+   field.type=reveal?'text':'password';
+   show.textContent=reveal?t('Скрыть','Hide'):t('Показать','Show');
+  };
+ }
+ function secretButtons(){
+  return `<div class="pl-secret">${button('generate',t('Сгенерировать пароль','Generate password'),'text-link')}
+   ${button('visible',t('Показать','Show'),'text-link')}</div>`;
+ }
+ // Only offer the secret just entered, after the server acknowledged that change.
+ // No web storage, URL parameters or password text in the rendered page.
+ function offerCopy(root,r,name,secret){
+  const area=document.createElement('div');
+  area.className='note pl-copy-once';
+  area.innerHTML=`<bdi>${E(r.name)} · ${E(name)}</bdi>
+   <div class="actions">${button('bundle',t('Скопировать ссылку, логин и пароль','Copy link, username and password'))}
+   ${button('dismiss',t('Закрыть','Close'),'text-link')}</div>
+   <small>${t('Доступно две минуты. В буфер попадёт и пароль.','Available for two minutes. This copies the password too.')}</small>`;
+  root.querySelector('.pl-row')?.before(area);
+  const close=()=>{secret='';area.remove();clearTimeout(timer);observer.disconnect()};
+  const observer=new MutationObserver(()=>{if(!area.isConnected)close()});
+  observer.observe(document.body,{subtree:true,childList:true});
+  const timer=setTimeout(close,120000);
+  control(area,'dismiss').onclick=close;
+  control(area,'bundle').onclick=async()=>{
+   if(!secret||!area.isConnected)return;
+   const value=[r.url,t('Логин','Username')+' · '+name,t('Пароль','Password')+' · '+secret].join('\n');
+   try{
+    if(window.isSecureContext&&navigator.clipboard?.writeText)await navigator.clipboard.writeText(value);
+    else{
+     const tmp=document.createElement('textarea');
+     tmp.readOnly=true;tmp.value=value;area.append(tmp);
+     try{tmp.select();if(!document.execCommand('copy'))throw Error()}finally{tmp.value='';tmp.remove()}
+    }
+    close();toast(t('Данные скопированы','Details copied'));
+   }catch{toast(t('Браузер запретил копирование. Проверьте разрешение.','Allow clipboard access in this browser.'),true)}
+  };
+ }
+ function delivery(root,r,submit){
+  const local=unix=>{
+   if(!unix)return '';
+   const d=new Date(unix*1000);
+   return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,19);
+  };
+  let patch;
+  confirm(root,t('Сохранить','Save'),`<h3>${t('Срок и скорость','Expiry and speed')} · <bdi>${E(r.name)}</bdi></h3>
+   ${check('paused',t('Приостановить публикацию','Pause this link'),t('Текущие скачивания прервутся. Адрес сохранится.','Stops active transfers and preserves the URL.'),!!r.paused)}
+   <label>${t('Действует до','Expires')}<input type="datetime-local" name="until" step="1" value="${E(local(r.expires))}"></label>
+   <p class="muted small">${t('Местное время. Очистите поле для бессрочного доступа.','Local time. Clear the date for unlimited access.')}</p>
+   <label>${t('Общая скорость, КиБ/с','Total speed, KiB/s')}<input type="number" min="0" max="1048576" step="1" name="speedKiB" value="${E(r.speedKiB||0)}" required></label>
+   <p class="muted small">${t('0 — без ограничения. Лимит делится между скачиваниями по этой ссылке.','0 means unlimited. All downloads on this link share the rate.')}</p>
+   ${r.mode==='vps'?check('proxyAddress',t('Показывать IP клиента от VPS','Show the client IP reported by the VPS'),t('Включайте только если ваш прокси заменяет X-TSK-Viewer адресом подключения.','Only enable if your proxy overwrites X-TSK-Viewer with the connecting address.'),!!r.proxyAddress):''}
+   <p data-pl="impact" class="note warn" hidden></p>`,()=>submit({action:'delivery',id:r.id,delivery:patch}),box=>{
+   decorateFields(box);
+   const end=$('[name=until]',box),speed=$('[name=speedKiB]',box),pause=$('[name=paused]',box),note=control(box,'impact');
+   function update(){
+    const expires=end.value===local(r.expires)?r.expires||0:end.value?Date.parse(end.value)/1000:0;
+    patch={expires,paused:pause.checked,speedKiB:Number(speed.value)};
+    if(r.mode==='vps')patch.proxyAddress=$('[name=proxyAddress]',box).checked;
+    const bad=!end.validity.valid||!Number.isInteger(expires)||expires!==0&&expires*1000<=Date.now();
+    const resuming=!patch.paused&&(r.paused||r.expires&&r.expires*1000<=Date.now());
+    note.hidden=!bad&&!resuming;
+    note.textContent=bad?t('Укажите будущее время или очистите дату.','Choose a future time or clear the date.'):t('Прежняя ссылка снова станет доступна при наличии остатка скачиваний.','The same URL will resume if there is remaining quota.');
+    control(box,'apply').disabled=bad||!speed.validity.valid||(patch.expires===(r.expires||0)&&patch.paused===!!r.paused&&patch.speedKiB===(r.speedKiB||0)&&!!patch.proxyAddress===!!r.proxyAddress);
+   }
+   box.oninput=box.onchange=update;update();
+  });
+ }
+ function journal(root,r){
+  const rows=r.journal||[];
+  confirm(root,t('Обновить','Refresh'),`<h3>${t('Журнал скачиваний','Download history')} · <bdi>${E(r.name)}</bdi></h3>
+   <p class="small muted">${t('Последние 128 передач по всем ссылкам с запуска панели. Показаны записи этого файла или папки. IP принадлежит подключившемуся прокси.','Last 128 transfers across all links since startup, filtered to this file or folder. The IP belongs to the connecting proxy.')}</p>
+   ${rows.length?rows.map(e=>`<div class="pl-person"><div><strong>${E(e.login||t('Без пароля','Anonymous'))}</strong> · ${E(date(e.time))}
+     ${e.client?`<div>${t('Клиент по данным VPS','Client reported by VPS')} · ${E(e.client)}</div>`:''}<div class="small muted">${t('IP прокси','Proxy IP')} · ${E(e.peer||'—')}</div></div><div>${E(bytes(e.bytes))} · ${e.partial?t('Фрагмент','Partial'):e.complete?t('Завершено','Complete'):t('Прервано','Interrupted')}</div></div>`).join(''):`<p>${t('Скачиваний пока нет','No transfers yet')}</p>`}`,async()=>{
+    try{const item=(await api(endpoint)).links.find(link=>link.id===r.id);if(root.isConnected&&item)journal(root,item)}
+    catch(e){toast(message(e),true)}
+   });
+ }
+ function people(root,r,submit){
+  const users=r.recipients||[];
+  const row=(user,i)=>`<div class="pl-person"><div><strong><bdi>${E(user.name)}</bdi></strong> ${i?'':t('· Основной','· Primary')}
+   <div class="muted small">${t('По лимиту','Charged')} · ${E(user.used)} / ${user.limit||'∞'}</div></div>
+   <div class="actions">${button('user-'+i,t('Изменить','Edit'),'text-link')}
+    ${i?button('drop-'+i,t('Удалить','Remove'),'text-link'):''}</div></div>`;
+  confirm(root,t('Добавить пользователя','Add user'),`<p><bdi>${E(r.name)}</bdi></p>
+    ${users.map(row).join('')}
+    <p class="muted small">${t('До 8 дополнительных логинов. Общий лимит действует для всех. Основной логин и пароль меняются в параметрах ссылки.','Up to 8 extra users. The shared limit still applies. Change the primary login and password in link settings.')}</p>`,()=>person(root,r,submit),box=>{
+     control(box,'apply').disabled=users.length>=9;
+     users.forEach((u,i)=>{
+      control(box,'user-'+i).onclick=()=>{box.close();person(root,r,submit,u,i===0)};
+      if(i)control(box,'drop-'+i).onclick=()=>{
+       box.close();
+       confirm(root,t('Удалить пользователя','Remove user'),`<bdi>${E(u.name)}</bdi> · ${E(r.name)}<p>${t('Этот логин перестанет работать.','This login will stop working.')}</p>`,
+         ()=>submit({action:'recipient',id:r.id,recipient:{mode:'remove',name:u.name}}));
+      };
+     });
+   });
+ }
+ function person(root,r,submit,user,primary=false){
+  let recipient;
+  confirm(root,t('Сохранить','Save'),`<h3>${E(r.name)}</h3>
+   ${loginField}
+   ${primary?'':`<label>${user?t('Новый пароль','New password'):t('Пароль','Password')}<input type="password" maxlength="128" name="password" autocomplete="new-password" ${user?'':'required'}></label>
+    ${secretButtons()}<div id="pl-login-hint" class="muted small">${user?t('Если оставить поле пустым, пароль сохранится.','Leave blank to keep the current password.'):t('Укажите уникальный логин и пароль от 8 до 128 байт.','Choose a unique username and an 8–128 byte password.')}</div>`}
+   <p role="status" id="pl-credentials-error" class="dialog-error"></p>
+   <label>${t('Личный лимит скачиваний','Personal download limit')}<input type="number" name="quota" min="0" max="1000000" required value="${E(user?.limit||0)}"></label>
+   <p class="small muted">${t('0 — без личного лимита. Попытка учитывается с начала передачи. При лимите докачка отключена. Уже учтено','0 disables the individual limit. Transfers count from the start. No resume with a limit. Already charged')} · ${E(user?.used||0)}</p>
+   <p data-pl="impact" hidden class="note warn">${t('Личный лимит уже исчерпан.','The personal limit has already been reached.')}</p>`,
+    ()=>submit({action:'recipient',id:r.id,recipient}),box=>{
+     const name=$('[name=username]',box),pass=$('[name=password]',box),quota=$('[name=quota]',box);
+     name.value=user?.name||'';name.required=true;name.readOnly=!!user;name.placeholder='';
+     decorateFields(box);if(pass)generator(box,pass);
+     function update(){
+      let valid=primary||validateCredentials(box,name,pass,!!user);
+      if(!user&&r.recipients.some(v=>v.name===name.value)){
+       valid=false;$('#pl-credentials-error',box).textContent=t('Этот логин уже используется.','Username already exists.');
+      }
+      const limit=Number(quota.value);
+      recipient={mode:user?(pass?.value?'update':'quota'):'add',name:name.value,limit};
+      if(pass?.value)recipient.password=pass.value;
+      control(box,'impact').hidden=!limit||limit>(user?.used||0);
+      control(box,'apply').disabled=!valid||!name.value||!quota.validity.valid||!!user&&!pass?.value&&limit===user.limit;
+     }
+     box.oninput=box.onchange=update;update();
+     box.addEventListener('close',()=>{if(pass)pass.value='';recipient=null});
+   });
+ }
+
  function accessFields(s,r={}){
   return `<div class="serve-fields">
    <label>${t('Лимит скачиваний','Download limit')}<input type="number" name="limit" inputmode="numeric" min="0" max="1000000" step="1" value="${E(r.limit||'')}" placeholder="${t('Без ограничений','Unlimited')}" aria-describedby="pl-limit-hint"></label>
@@ -184,13 +328,14 @@ const publicLinks=(()=>{
     <label>${t('Доступ по ссылке','Link access')}<select name="accessMode">
      <option value="keep">${r.protected?E(t('С паролем · ','Password protected · ')+loginName(r)):access(false)}</option>
      <option value="edit">${r.protected?t('Изменить логин или пароль','Change username or password'):t('Добавить пароль','Add password')}</option>
-     ${r.protected?`<option value="remove">${t('Удалить пароль','Remove password')}</option>`:''}
+     ${r.protected?`<option value="remove" ${r.recipients?.length>1?'disabled':''}>${t('Удалить пароль','Remove password')}</option>`:''}
     </select></label>
+    ${r.recipients?.length>1?`<p class="muted small">${t('Чтобы снять защиту, сначала удалите дополнительные логины в разделе «Пользователи».','Remove other users first to make this link public.')}</p>`:''}
     <fieldset data-pl="credentials" hidden disabled>
      ${loginField}
      <label>${t('Новый пароль','New password')}<input name="password" type="password" autocomplete="new-password" maxlength="128" aria-describedby="pl-login-hint pl-credentials-error${r.protected?' pl-edit-hint':''}" ${r.protected?'':'required'}></label>
      ${r.protected?`<p class="muted small" id="pl-edit-hint">${t('Чтобы изменить только логин, оставьте новый пароль пустым.','To change only the username, leave the new password blank.')}</p>`:''}
-     ${loginHint}
+     ${secretButtons()}${loginHint}
     </fieldset>
     ${r.protected?`<div data-pl="remove-warning" hidden>
      <p class="note warn">${r.folder?t('Все, у кого есть прежняя ссылка, смогут открывать папку и новые файлы без логина и пароля.','Anyone with the existing link will be able to access the folder and new files without a username or password.'):
@@ -205,6 +350,7 @@ const publicLinks=(()=>{
     const field=$('[name=limit]',box),auto=$('[name=autoCheck]',box),note=control(box,'impact');
     const mode=$('[name=accessMode]',box),editor=control(box,'credentials'),warning=control(box,'remove-warning');
     const user=$('[name=username]',box),password=$('[name=password]',box),remove=$('[name=confirmRemoval]',box);
+    generator(editor,password);
     function update(){
      const limit=Number(field.value),autoCheck=!!auto?.checked;
      options={limit,autoCheck};
@@ -212,6 +358,9 @@ const publicLinks=(()=>{
      let valid=true;
      if(edit){
       valid=validateCredentials(box,user,password,r.protected);
+      if(r.recipients?.slice(1).some(v=>v.name===user.value)){
+       valid=false;$('#pl-credentials-error',box).textContent=t('Этот логин уже используется.','Username already exists.');
+      }
       if(valid&&password.value)options.access={mode:'set',username:user.value||'file',password:password.value};
       else if(valid&&r.protected&&user.value!==loginName(r))options.access={mode:'rename',username:user.value};
      }else if(dropping){
@@ -355,6 +504,11 @@ const publicLinks=(()=>{
     };
     if(showQR)showQR.onclick=()=>qr(root,s,r,!!page?.checked);
     if(options)options.onclick=()=>settings(root,s,r,submit);
+    if(!r.uploadMiB){
+     control(node,'delivery').onclick=()=>delivery(root,r,submit);
+     control(node,'journal').onclick=()=>journal(root,r);
+     if(control(node,'people'))control(node,'people').onclick=()=>people(root,r,submit);
+    }
     if(domain)domain.onclick=()=>changeDomain(root,s,r,submit);
     const setup=control(node,'setup');
     if(setup)setup.onclick=()=>setupRouter(root,s,r,submit);
@@ -389,8 +543,13 @@ const publicLinks=(()=>{
    try{
     const next=await api(endpoint,{...data,revision:s.revision,confirm:true});
     if(!root.isConnected)return;
+    const updated=data.id?next.links.find(v=>v.id===data.id):next.links.find(v=>!s.links.some(old=>old.id===v.id));
     s={...next,keendns:next.keendns||s.keendns};list();
+    const secret=data.password||data.access?.password||data.recipient?.password;
+    if(secret&&updated?.protected)offerCopy(root,updated,data.recipient?.name||loginName(updated),secret);
     toast({
+     recipient:t('Доступ пользователя обновлён.','User access updated.'),
+     delivery:t('Условия публикации сохранены.','Delivery settings saved.'),
      revoke:t('Ссылка отозвана','Link revoked'),
      options:t('Параметры ссылки сохранены.','Link settings saved.'),
      replace:t('Файл заменён. Ссылка сохранена.','File replaced. Link unchanged.'),
@@ -460,7 +619,7 @@ const publicLinks=(()=>{
     ${loginField}
     <label>${request?t('Пароль','Password'):t('Пароль (необязательно)','Password (optional)')}<input type="password" autocomplete="new-password" name="password" maxlength="128" aria-describedby="pl-login-hint pl-credentials-error"></label>
    </div>
-   ${loginHint}
+   ${secretButtons()}${loginHint}
    <div class="serve-fields">
     <label>${request?t('Дата окончания','Expires'):t('Дата окончания (необязательно)','Expires (optional)')}<input type="datetime-local" name="expires" aria-describedby="pl-help"></label>
    </div>
@@ -472,6 +631,7 @@ const publicLinks=(()=>{
    <div class="actions"><button type="submit" class="primary" disabled>${t('Проверить','Review')}</button>
     ${button('cancel',t('Отмена','Cancel'))}</div></form>`;
   const form=$('form',root),f=form.elements;
+  if(!current)generator(form,f.password);
   decorateFields(form);
   if(!current){
    if(request){

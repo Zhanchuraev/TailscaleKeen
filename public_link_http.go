@@ -109,10 +109,11 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 	if l.Password != "" {
 		user, pwd, ok := r.BasicAuth()
 		valid := false
-		if ok && len(r.Header.Values("Authorization")) == 1 && user == l.loginName() && len(pwd) >= 8 && len(pwd) <= 128 {
+		hash, _ := l.lookupLogin(user)
+		if ok && len(r.Header.Values("Authorization")) == 1 && hash != "" && len(pwd) >= 8 && len(pwd) <= 128 {
 			select {
 			case a.auth <- struct{}{}:
-				valid = passwordCheck(l.Password, pwd)
+				valid = passwordCheck(hash, pwd)
 				<-a.auth
 			default:
 				http.Error(w, "Busy", 429)
@@ -179,8 +180,10 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 // Unlimited links count completed 200 responses. Limited links charge
 // at the start of a GET, including an interrupted download.
 type linkWriter struct {
-	reserve func() bool
-	denied  bool
+	limited         bool
+	stream, request context.Context
+	reserve         func() bool
+	denied          bool
 	http.ResponseWriter
 	grant   *linkGrant
 	status  int
@@ -189,7 +192,7 @@ type linkWriter struct {
 
 func (w *linkWriter) WriteHeader(n int) {
 	if w.status == 0 {
-		if w.grant.link.Limit > 0 {
+		if w.limited {
 			w.Header().Set("Accept-Ranges", "none")
 			if n == http.StatusOK && w.reserve != nil && !w.reserve() {
 				w.status = http.StatusNotFound
@@ -215,10 +218,31 @@ func (w *linkWriter) Write(b []byte) (int, error) {
 	if w.denied {
 		return 0, io.ErrClosedPipe
 	}
-	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(45 * time.Second))
-	n, e := w.ResponseWriter.Write(b)
-	w.written += int64(n)
-	return n, e
+	sent := 0
+	for len(b) > 0 {
+		size := len(b)
+		if speed := w.grant.link.SpeedKiB; speed > 0 {
+			size = min(size, speed*128)
+			if !w.grant.pace.wait(w.stream, w.request, size, speed) {
+				return sent, io.ErrClosedPipe
+			}
+		}
+		if w.stream.Err() != nil || w.request.Err() != nil {
+			return sent, io.ErrClosedPipe
+		}
+		_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(45 * time.Second))
+		n, e := w.ResponseWriter.Write(b[:size])
+		w.written += int64(n)
+		sent += n
+		if e != nil {
+			return sent, e
+		}
+		if n != size {
+			return sent, io.ErrShortWrite
+		}
+		b = b[n:]
+	}
+	return sent, nil
 }
 func (s *Service) servePublicFile(g *linkGrant, w http.ResponseWriter, r *http.Request, f *os.File, l publicLink) {
 	name := path.Base(l.Path)
@@ -243,37 +267,50 @@ func (s *Service) servePublicFile(g *linkGrant, w http.ResponseWriter, r *http.R
 			<-done
 		}
 	}()
-	out := &linkWriter{ResponseWriter: w, grant: g}
-	if l.Limit > 0 {
+	login := ""
+	if l.Password != "" {
+		login, _, _ = r.BasicAuth()
+	}
+	_, quota := l.lookupLogin(login)
+	limited := l.Limit > 0 || quota != nil && quota.Limit > 0
+	out := &linkWriter{ResponseWriter: w, grant: g, limited: limited, stream: ctx, request: r.Context()}
+	if limited {
 		r = r.Clone(r.Context())
 		r.Header.Del("Range")
 		r.Header.Del("If-Range")
 		if r.Method == http.MethodGet {
-			out.reserve = func() bool { return s.reserveLinkDownload(g) }
+			out.reserve = func() bool { return s.reserveLinkDownload(g, login) }
 		}
 	}
 	http.ServeContent(out, r, name, time.Unix(0, l.Modified), f)
 	if g.traffic != nil && r.Method == http.MethodGet && (out.status == 200 || out.status == 206) {
 		g.traffic.Add(out.written)
 	}
-	if l.Limit == 0 && r.Method == http.MethodGet && out.status == http.StatusOK && out.written == l.Size && ctx.Err() == nil && r.Context().Err() == nil {
+	complete := out.written == l.Size && ctx.Err() == nil && r.Context().Err() == nil
+	if r.Method == http.MethodGet && (out.status == 200 || out.status == 206) {
+		s.shares.public.journal.record(&l, r, out, login, complete)
+	}
+	if !limited && r.Method == http.MethodGet && out.status == http.StatusOK && complete {
 		g.count.Add(1)
 	}
 }
 
 // Persist a limited download before sending its first byte. Serialize against
 // concurrent requests and changes to the grant, never during the transfer.
-func (s *Service) reserveLinkDownload(g *linkGrant) bool {
+func (s *Service) reserveLinkDownload(g *linkGrant, login string) bool {
 	a := &s.shares
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return s.reserveLinkLocked(g)
+	return s.reserveAccountLocked(g, login)
 }
 
 func (s *Service) reserveLinkLocked(g *linkGrant) bool {
+	return s.reserveAccountLocked(g, g.link.loginName())
+}
+func (s *Service) reserveAccountLocked(g *linkGrant, login string) bool {
 	a := &s.shares
 	l := g.link
-	if a.stopped || s.updateActive() || g.ctx.Err() != nil || l.expired() || l.Limit <= 0 {
+	if a.stopped || s.updateActive() || g.ctx.Err() != nil || l.expired() || l.Paused {
 		return false
 	}
 	h := a.public.servers[l.Port]
@@ -292,11 +329,23 @@ func (s *Service) reserveLinkLocked(g *linkGrant) bool {
 		if l.spent(item.Downloads) {
 			return false
 		}
+		_, q := cfg.Links[i].lookupLogin(login)
+		if l.Password != "" && q == nil {
+			return false
+		}
+		if q != nil && q.Limit > 0 {
+			if q.Used >= q.Limit {
+				return false
+			}
+			q.Used++
+		} else if l.Limit <= 0 {
+			return false
+		}
 		cfg.Links[i].Downloads++
 		if writeJSON(s.linkPath(), cfg) != nil {
 			return false
 		}
-		g.count.Store(cfg.Links[i].Downloads)
+		g.count.Add(1)
 		return true
 	}
 	return false

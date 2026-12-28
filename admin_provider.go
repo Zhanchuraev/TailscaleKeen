@@ -25,6 +25,9 @@ type adminRequest struct {
 	StartAt                  int64              `json:"startAt"`
 	FromRoom                 int                `json:"fromRoom"`
 	ToRoom                   int                `json:"toRoom"`
+	Ephemeral                bool               `json:"ephemeral"`
+	Pair                     *adminPeerPair     `json:"pair"`
+	ClientTime               int64              `json:"clientTime"`
 	ownerName, ownerRevision string
 	careIdentity             string
 	Policy                   string `json:"policy"`
@@ -223,6 +226,7 @@ type adminAPI struct {
 	cloud        bool
 	remaining    int64
 	sessionValid func() bool
+	requireClock bool
 }
 
 func validAdminToken(token string) bool {
@@ -264,7 +268,7 @@ func adminProvider(ctx context.Context, client *http.Client, req adminRequest) (
 	}
 	switch req.Action {
 	case "archivePreview", "archiveEnable", "archiveRead", "archivePause", "archiveResume", "archiveErase", "keyExpiry", "batchPreview", "batchCommit", "batchHistory", "batchUndoPreview", "batchUndo",
-		"careView", "carePreview", "careEnable", "careStop", "careRestore", "careDiscard", "roomPreview", "roomSchedule", "invite", "inviteRevoke":
+		"careView", "carePreview", "careEnable", "careStop", "careRestore", "careDiscard", "roomPreview", "roomSchedule", "peerPreview", "peerSchedule", "invite", "inviteRevoke":
 		if a.cloud || req.ownerName == "" || req.ownerRevision == "" || req.policyCtx.runtime == nil || req.policyCtx.state == "" {
 			return nil, errAdminRequest
 		}
