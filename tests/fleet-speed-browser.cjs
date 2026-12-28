@@ -58,7 +58,9 @@ test('Speed shortcut navigates only and is hidden on local, older and restricted
    await page.click('[data-router=remote1] summary');
    const button=page.locator('[data-fleet-quick=speed]');
    assert.equal(await button.count(),Number(eligible));
-   assert.equal(await page.locator('[data-fleet-quick=control]').count(),Number(role==='admin'));
+   assert.equal(await page.locator('[data-router=remote1] [data-fleet-quick=control]').count(),Number(role==='admin'));
+   assert.equal(await page.locator('[data-router=local1] [data-fleet-quick=control]').count(),1);
+   assert.equal(await page.locator('[data-router=local1] [data-fleet-quick=speed]').count(),0);
    if(eligible){
     await button.click();
     await page.waitForSelector('[data-speed-check]');
