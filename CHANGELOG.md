@@ -1,5 +1,29 @@
 # Изменения
 
+## 9.0.0
+
+**Русский**
+
+- **Публичные ссылки**. Управление активными скачиваниями, докачка с лимитом, настройка страницы, предпросмотр, отдельные папки и скорость для получателей. По одному запросу можно получить несколько файлов. Для автономной копии на VPS нужна служба tsk-replica. Отзывайте копию отдельно.
+- **USB**. Обмен каждые 15 минут и выбор приоритетного роутера при конфликтах с сохранением предыдущей версии файла.
+- **Маршруты**. Проверка пересечений, группы по подсети, сравнение источников по скорости. Явная публикация IPv6 требует работающего IPv6 у провайдера.
+- **Мои роутеры → Центр управления**. Сверка четырёх параметров, история оповещений, общая таблица публикаций, выборочное обновление утилит Entware. Автоисправление и новые права выключены по умолчанию.
+- **Управление**. До 16 профилей серверов, редактор правил облачного Tailscale, аудит, сетевые потоки, вебхуки и локальная выдача сертификатов при поддержке сервером.
+- **Меню**. Основные разделы или экспертный режим, быстрые переходы на телефоне.
+
+[Инструкция и ограничения](https://github.com/Zhanchuraev/TailscaleKeen/blob/v9.0.0/docs/center-9.ru.md)
+
+**English**
+
+- Control and resume downloads, customize the landing page, preview files, assign per-user folders and speed caps, and accept multiple uploads. Independent VPS copies require tsk-replica and separate revocation.
+- USB exchange adds a 15-minute interval and a preferred router with conflict copies.
+- Review overlaps, group LAN clients by subnet, compare source speeds and opt into manual IPv6 publishing on supported networks.
+- Control center compares four settings and unifies alerts, public links and selected Entware utility updates. Automatic corrections and new permissions start off.
+- Switch between up to 16 controllers. Manage supported cloud policy, audit and flow logs, webhooks and local certificates.
+- Choose Essentials or Expert navigation and use mobile shortcuts.
+
+[Setup and limits](https://github.com/Zhanchuraev/TailscaleKeen/blob/v9.0.0/docs/center-9.md)
+
 ## 8.8.1
 
 **Русский**

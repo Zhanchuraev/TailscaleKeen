@@ -6,6 +6,13 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 9.0.0
+
+- [My routers → Control center](docs/center-9.md). Compare settings, review alerts and publications, and update selected Entware utilities. Use Essentials or Expert in the gear menu.
+- [Files](docs/public-links.md). Resume metered downloads, customize the page, manage transfers and request multiple files. [Independent VPS snapshots](docs/center-9.md#independent-vps-file-copies) require a separate service. [USB exchange](docs/usb-transfer.md) supports a preferred router.
+- [Routes](docs/routing-82.md). Compare source speeds, detect overlaps, create subnet groups and opt into public IPv6 prefixes.
+- [Administration](docs/admin-cloud.md). Switch controllers and manage Tailscale cloud policy, logs, webhooks and certificates.
+
 ## TailscaleKeen 8.8.1
 
 - [Public links](docs/public-links.md#delivery). Give recipients separate logins and quotas, pause or extend an existing link and limit its transfer speed.
@@ -210,7 +217,7 @@ Open **Management → Network administration**. This view does not switch the ro
 5. Open **Users** to change the username, display name or email of a local Headscale user. To delete a user review the server preview and type the username. Deletion is blocked for the last user, or if any devices or key records remain, including expired and revoked keys. External accounts and Tailscale users are read-only.
 6. **Expire device key** requires the device to authenticate again. Edit the existing tags of a tagged device with care as tags affect access permissions.
 
-**Remember token in this browser** is on by default. Turn it off on a shared device. Only a successful sign-in saves a token. Each panel address has one slot in this browser. Saving another token replaces the previous one. Sign in again to use another browser or panel address.
+**Remember token in this browser** is on by default. Turn it off on a shared device. Only a successful sign-in saves a token. Store up to 16 profiles per panel address. A new token replaces the entry for that server under the same VPN controller. See [profiles, cloud policies, logs, webhooks and certificates](docs/admin-cloud.md). Sign in again to use another browser or panel address.
 
 - **Disconnect** pauses automatic sign-in. Select **Use saved token** to resume.
 - **Forget token** deletes this browser’s record. Revoke the API key separately on the issuing server if needed.
@@ -408,7 +415,7 @@ Open **Network rules → Route publishing**. A home router and an office router 
 1. Under **Publish → Domain and IP lists**, select **Add**. Name the list and enter exact domains, public IPv4 and IPv6 addresses or networks, one per line. You can import UTF-8 TXT. Saving a new list leaves it unpublished.
 2. Select **Choose policy** in the list row, select an access policy and save. Review the resolved networks and confirm. Removing a rule keeps the list. Disable rules to withdraw their advertisements.
    For individual policies, leave global egress on the router default. The panel checks the router’s mark and routing table. The `TSK_PUB4` chain marks packets and connections arriving from Tailscale for the selected networks. Overlapping destinations across different policies prevent application. Native static routes and **Subnets and DNS** remain separate.
-   List capacity depends on the compact JSON size. The catalog can occupy up to 512 KiB and the full request including the active projection up to 1 MiB. Check the size below the lists. Search live routes and browse them in pages of 50. Use public IPv4 network masks from `/14` to `/32`. Public IPv6 entries are retained for editing and export. These rules publish IPv4 only. Receivers may impose stricter limits on prefix sizes and route counts.
+   List capacity depends on the compact JSON size. The catalog can occupy up to 512 KiB and the full request including the active projection up to 1 MiB. Check the size below the lists. Search live routes and browse them in pages of 50. Use public IPv4 network masks from `/14` to `/32`. [Publishing explicit IPv6 prefixes `/32`–`/128`](docs/routing-82.md) requires a separate opt-in and external IPv6. Receivers may impose stricter limits on prefix sizes and route counts.
 3. Check route approval and access rules on the controller, including newly resolved addresses. Avoid duplicate prefixes across sources. Tailscale treats them as alternative paths to the same address.
 4. Add clients under **Device access** on the receiving router. In **Receive**, choose **Add group** for a persistent rule or **Select devices** for a one-time assignment. Pick the sources, save reception and review the changes. Existing one-time assignments keep their scope.
 5. On iPhone, use [ZHeadscale 0.19.0](https://github.com/Zhanchuraev/ZHeadscale/releases/tag/v0.19.0) or later. To publish from the phone, keep the tunnel connected and check which network the phone is using.

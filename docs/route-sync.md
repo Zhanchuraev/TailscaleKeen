@@ -26,7 +26,7 @@ Use plain UTF-8 text up to 512 KiB, one exact hostname, IP address or prefix per
     1.1.1.0/24
     2606:4700::/32
 
-Duplicate entries in a TXT import are removed. A malformed line rejects the entire file. List subdomains separately. Public IPv4 prefixes /14–/32 can be published. IPv6 entries are retained for export. **Check overlaps** identifies duplicate entries and nested prefixes in the editor without resolving domains. The publication review checks resolved address conflicts.
+Duplicate entries in a TXT import are removed. A malformed line rejects the entire file. List subdomains separately. Public IPv4 prefixes /14–/32 can be published. [IPv6 publishing](routing-82.md) requires a separate opt-in in the editor. **Check overlaps** identifies duplicate entries and nested prefixes in the editor without resolving domains. The publication review checks resolved address conflicts.
 
 The panel holds up to 16 jobs and incoming drafts totaling 1 MiB. Jobs refresh one at a time. Timestamps show the last change. A failed refresh retains the last draft. Use **Stop syncing** on the initiating router. Deleting a received draft does not cancel the sender's job.
 

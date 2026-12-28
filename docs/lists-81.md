@@ -2,7 +2,7 @@
 
 [Guide](../README.md) · [Русский](lists-81.ru.md)
 
-Check the draft in **Route publishing**. When two active policies cover the same address, the panel identifies a conflicting pair, including the original lines, matching address or network and policies. This uses the DNS results from the same check, including when routes were compacted. Select a list name to open the matching line, edit the draft and repeat. Multiple conflicts may require several checks. Failed checks leave active advertisements unchanged.
+Check the draft in **Route publishing**. The panel groups conflicts among all active policies by address or network, with the original lines and policies. This uses the DNS results from the same check, including when routes were compacted. **Show more** displays the next 40 lines without new DNS queries. Select a list name to open the matching line, edit the draft and repeat. Failed checks leave active advertisements unchanged.
 
 Under **Route publishing → DNS, site health and statistics → List traffic history**, select a day, a week or 30 days. Wait for at least two minute samples with an active connection. The panel counts increments between comparable IPv4 connection counters. Ambiguous owners, counter resets and missing samples cannot be attributed reliably. Short connections and bytes outside the sampled interval can be missed. Kernel accounting is never switched on automatically.
 

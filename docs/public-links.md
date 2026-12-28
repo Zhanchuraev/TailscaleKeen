@@ -86,9 +86,9 @@ Open **Files → Public links** on the router with the USB drive. Changes keep t
 
 1. Set a primary login when creating a link or in **Settings**. **Generate password** makes a 20-character password in the browser. After saving, the button to copy the link, username and newly entered password together is available for two minutes or until dismissal or refresh. Copying places the password on the clipboard. Old passwords cannot be retrieved.
 2. Open **Users** on a password-protected link. Add up to eight extra logins, replace their passwords, set personal quotas or remove a login. Edit the primary login in **Settings**. Remove additional users before removing protection.
-3. Individual and global quotas both apply. Zero disables the corresponding limit. With either limit active, starting a transfer consumes a download and disables resume. Password changes retain personal charges. A disabled personal limit accrues no new charges. Deleting and recreating a user resets their personal count. The global count stays intact.
+3. Individual and global quotas both apply. Zero disables the corresponding limit. With either limit active, starting a transfer consumes a download with resume disabled by default. Password changes retain personal charges. A disabled personal limit accrues no new charges. Deleting and recreating a user resets their personal count. The global count stays intact.
 4. Under **Expiry, speed and pause**, set an expiry in local time or clear it for unlimited duration. Pause and resume without changing the address. Renew an expired link by selecting a future date or clearing the field. Concurrent transfers share the rate in KiB/s. Zero disables throttling.
-5. **Download history** shows time, login, proxy IP, transfer size and result. The panel retains the last 128 transfers across all links in memory until restart. Range requests appear separately. Failed sign-ins and probes are excluded.
+5. **Download history** shows time, login, proxy IP, transfer size and result. The panel retains the last 128 transfers across all links in memory until restart unless archiving is enabled. Range requests appear separately. Failed sign-ins and probes are excluded.
 
 For the connecting IP behind a private VPS, set `proxy_set_header X-TSK-Viewer $remote_addr;` in the dedicated nginx download location. Validate the proxy configuration before enabling **Show the client IP reported by the VPS** under **Expiry, speed and pause**. Only enable this if the proxy overwrites the header. Another upstream proxy may be the connecting client. The reported IP is informational and never grants access. KeenDNS and CrazeDNS show the immediate peer only.
 
@@ -113,30 +113,43 @@ Before downgrading to 8.4.0 or earlier, switch protected links back to `file` an
 
 On an active file link, select **Page with a download button**, then **Copy page address** or **QR code**. The page shows the file name, size and download button, plus UTC expiry and remaining downloads where applicable. Viewing the page consumes no downloads.
 
-The page appends `/page` to the direct URL. Both remain available with the same password, expiry, quota and revocation. The panel selection only changes the copied or QR address. Folder links already show a listing. File requests have a separate, one-time upload page. Both KeenDNS and VPS use the existing `/d/` and `/u/` routes. Make sure a custom proxy allows nested paths under `/d/`.
+The page appends `/page` to the direct URL. Both remain available with the same password, expiry, quota and revocation. The panel selection only changes the copied or QR address. Folder links already show a listing. File requests have a separate upload page. Both KeenDNS and VPS use the existing `/d/` and `/u/` routes. Make sure a custom proxy allows nested paths under `/d/`.
+
+## Page settings and active downloads
+
+Open **Page and resume** on a download link. The extra options start disabled. Applying a change stops current transfers.
+
+- Set a heading and a PNG logo up to 256 × 256 pixels and 6 KiB. For individual files, select **Page with a download button** before copying the URL.
+- **Allow browser preview** offers inline PDF, JPEG, PNG, GIF, WebP, MP3, WAV, Ogg, MP4 and WebM files after a format check. Both the shared and personal quotas must be unlimited. Playback and display depend on browser support.
+- **Allow resume with a quota** allows the same user to continue a counted, interrupted request for one hour. The downloader must send the original ETag as `If-Range` along with `Range: bytes=N-`. The restart point must move forward and be within 1 MiB of the last byte sent. The proxy must preserve the headers. Up to 32 checkpoints per publication live in RAM. Starting over uses another download. Manual cancellation, a changed link or file, or restarting the panel invalidates the checkpoint.
+- **Save download history** retains records in the panel’s private Entware directory, on USB if that is where Entware is installed. Logins, IPs, timestamps and sizes are saved for selected links from the last 128 requests across the panel. Passwords and file names are excluded. Writes are batched about once a minute and on orderly shutdown. Disabling the option clears the saved history for that link.
+
+Under **Users**, set a shared bandwidth cap per account in KiB/s. Use **Restrict to subfolder** on an additional account to present a directory such as `Docs/2026` as its root. Leaving the field empty grants read access to the entire shared folder, including future files. To accept uploads, use **Request file** for a separate, private folder.
+
+**Active downloads** shows current progress and average speed while the dialog is open. Choose **Stop** and confirm to interrupt one transfer. Charged slots remain spent. Other downloads continue.
 
 ## Limits and traffic
 
 Choose **Settings** on a link to change its limit or hourly check. Changes keep the existing counter and URL.
 
 - **Unlimited** (blank or `0`). Each completed full file response (HTTP 200) adds one download. Range requests support resume and add traffic only.
-- **Limited** (`1` to `1,000,000`). A download counts when it starts, even if interrupted. The router records it before sending file data and ignores range requests, so a retry starts from the beginning and consumes another download. All files in a folder share one limit. Browsing, HEAD requests and panel checks do not use the allowance.
+- **Limited** (`1` to `1,000,000`). A download counts when it starts, even if interrupted. The router records it before sending file data and by default ignores range requests, so a retry starts from the beginning and consumes another download. All files in a folder share one limit. Browsing, HEAD requests and panel checks do not use the allowance.
 - **Limit reached** closes access, including folder browsing. Setting the limit at or below the current count closes access immediately. Raise the limit above that count or clear it to restore access while the link is valid.
 - **Sent** totals file bytes delivered by the router, including partial responses and data sent before an interruption. The latest traffic and unlimited-download counts may be lost on power failure. The **Downloads** total retains earlier counts if you change the mode.
 
 ## Replace, revoke or downgrade
 
-- **Replace file** preserves the URL, password, expiry, limit and counters. Reselect a file if its size or modification time changes. To change the published folder or expiry, revoke the old link and create another.
+- **Replace file** preserves the URL, password, expiry, limit and counters. Reselect a file if its size or modification time changes. To change the published folder, revoke the old link and create another.
 - **Revoke** closes the link. USB data and previously downloaded copies remain. Remove unused upstream mappings before reusing a backend port.
 - The router supports 64 links on up to 8 endpoints and 8 concurrent transfers. VPS links pause outside their original profile or when the peer is unavailable.
 - **Before downgrading**, keep a private backup of the current data. Restore a backup of the panel and its link configuration made before the upgrade. Version 1.44.0 and older cannot read new fields in `public-links.private.json`, including traffic counters. Restoring an older backup can bring back revoked links and earlier counters. Review all links before restoring public access.
 
-## Request one file on USB
+## Request files on USB
 
 1. Open **Files → Public links → Request file**. Choose a dedicated private subfolder, never a shared folder or the root of a drive. Check SMB, FTP and third-party services independently. This is separate from **Download from URL**, where the router fetches an existing HTTPS file.
-2. Select an HTTPS endpoint. Enter a separate 8–128 byte password, an expiry within seven days and a maximum file size of 1–2048 MiB. Review and explicitly confirm. Updating the panel does not enable uploads or convert download links.
-3. Share the link or local QR code and send the chosen username and password separately. The sender opens the HTTPS URL in a browser, signs in, chooses one non-empty file and selects **Send**. The sender cannot read the directory, select a destination name, replace files or download the result. The request accepts up to eight attempts per minute, including opening the form and authenticating. Transfers stop at expiry or after 30 minutes.
-4. Refresh the list and check the generated `incoming-….bin` file on USB. Check the contents before opening. Revoke the request to release the folder for management. A full transfer consumes the allowance before the final no-replace rename. After a storage error or lost acknowledgement, check USB before creating another request. Revocation does not delete the file. Revoke requests before downgrading to a version without upload support.
+2. Select an HTTPS endpoint. Enter a separate 8–128 byte password, an expiry within seven days a file count from 1 to 16 and a size limit per file of 1–2048 MiB. Review and explicitly confirm. Updating the panel does not enable uploads or convert download links.
+3. Share the link or local QR code and send the chosen username and password separately. The sender opens the HTTPS URL in a browser, signs in, selects one or more non-empty files and selects **Send**. The browser uploads these one at a time. The sender cannot read the directory, select a destination name, replace files or download the result. The request rate limit depends on the maximum file count. Transfers stop at expiry or after 30 minutes.
+4. Refresh the list and check the generated `incoming-….bin` files on USB. Multi-file requests number them starting at one. Check the contents before opening. Revoke the request to release the folder for management. A full transfer consumes one slot before the final no-replace rename. After a storage error or lost acknowledgement, check USB before creating another request. Revocation does not delete the file. Revoke requests before downgrading to a version without upload support.
 
 **KeenDNS / CrazeDNS** proxies the dedicated application. Direct and cloud modes need HTTPS, HTTP Basic authorization, the original `Origin` header, `X-TSK-Upload` and a known Content-Length. Cloud and firmware limits may reduce the maximum upload size. Use a small test file first. Download checks do not test uploading. Use the VPS option if the relay does not preserve these headers or blocks POST.
 

@@ -59,12 +59,16 @@ Backup and sync default to manual runs. With a 1, 6, 24 or 168 hour interval, a 
 ### Two-way sync
 
 1. Use version 8.0.0 or later on both routers. Both need an existing **USB and Taildrop** grant for the other router. Choose two private subfolders outside shared paths. Drive roots and the Entware root are excluded.
-2. On the first router open the local folder, then **From another router**. Enter the remote folder and choose **Sync or add shared folder → Two-way sync**. Select the conflict policy, review both folders and confirm. On the second router set up the reverse plan using the same two folders and conflict policy.
+2. On the first router open the local folder, then **From another router**. Enter the remote folder and choose **Sync or add shared folder → Two-way sync**. Select the conflict policy, review both folders and confirm. On the second router set up the reverse plan using the same two folders and a matching conflict policy.
 3. Schedule only one side. Even in manual mode the paired plan authorizes the other router to initiate the exchange. **Pause** blocks both directions. Run once from one router and check both folders.
 
-Each router pulls missing files and subfolders in turn. Existing files are never deleted or overwritten. A file deleted on one side may return from the other. The resulting folder is limited to 512 entries and 2 GiB. An exchange has a 30-minute deadline. Comparing files with matching names can read their full contents over the network.
+Each router pulls missing files and subfolders in turn. By default existing files remain untouched. A file deleted on one side may return from the other. The resulting folder is limited to 512 entries and 2 GiB. An exchange has a 30-minute deadline. Comparing files with matching names can read their full contents over the network.
 
 **Skip differing files** leaves each original on its router. **Keep both versions** adds a sibling copy with the suffix `.tsk-conflict-` followed by 16 digest characters. This suffix is reserved. These copies are excluded from reverse pulls. File and folder name collisions skip the conflicting subtree. Check the conflict count on each plan.
+
+**Priority sync.** On the authoritative router choose **Prefer this router**. On the other router choose **Prefer the other router**. Both panels must support this mode and name the same authoritative router. Schedules now include **Every 15 minutes**. Start manually to assess the cost of comparing large files.
+
+When same-name files differ, the authoritative version replaces its counterpart even if the latter was edited more recently. The receiving panel verifies the content digest and preserves the previous file beside it with a `.tsk-conflict-…` suffix. This requires atomic name exchange on the destination drive. If unsupported, the original stays in place and the verified copy may remain beside it. These files consume space and count towards folder limits. To restore, pause the exchange, rename the current version and restore the old file’s original name. Update the authoritative version before resuming.
 
 After an interruption select **Compare and resume**. Completed files remain in place. The panel verifies the peer grant, source version, drive and saved prefix digest before resuming the interrupted file. An interrupted exchange can leave only one direction complete. Check both routers before retrying.
 
@@ -114,4 +118,4 @@ Open the relevant folder and select **Backups and shared folders → Automatic t
 
 In **Files → File manager**, select **Preview** beside a supported file. The panel streams JPEG, PNG, GIF, WebP, MP4 and WebM directly from the selected drive after signature checks. Playback depends on your browser and codecs. Text, Markdown, JSON, logs and CSV are displayed literally up to 512 KiB of UTF-8. DOCX and ODT show main document text only, with up to 1 MiB of main XML and 512 KiB of text. Large or unsupported files, including PDFs, remain available for download. HTML, SVG, links, macros and embedded objects do not run in the preview.
 
-Preview uses the signed-in panel session and checks that the listed file has not changed. It creates no link and consumes no public download allowance. Use [Request file](public-links.md#request-one-file-on-usb) for a single upload from another person.
+Preview uses the signed-in panel session and checks that the listed file has not changed. It creates no link and consumes no public download allowance. Use [Request file](public-links.md#request-files-on-usb) for a single upload from another person.
