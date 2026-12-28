@@ -42,9 +42,13 @@ for(const [lang,width] of [['ru',320],['en',1440]])test('selective router replac
  const other=archive.replace('120000','130000');
  const calls=[];
  await page.route('**/api/backups?*',r=>r.fulfill({json:{items:[]}}));
- await page.route('**/api/fleet',r=>r.fulfill({json:{ready:true,realm:'home',peers:[
+ await page.route('**/api/fleet',async r=>{
+  // The dialog is already visible while its router list is still in flight.
+  await new Promise(resolve=>setTimeout(resolve,120));
+  return r.fulfill({json:{ready:true,realm:'home',peers:[
    {id:'edge',name:'Edge',ip:'100.64.0.2',role:'admin',online:true,status:'ready'},
-   {id:'guest',name:'Guest',ip:'100.64.0.3',role:'view',online:true,status:'ready'}]}}));
+   {id:'guest',name:'Guest',ip:'100.64.0.3',role:'view',online:true,status:'ready'}]}});
+ });
  await page.route('**/api/backup-store',async r=>{
   const q=r.request().postDataJSON();calls.push(q);
   const responses={options:{volumes:[{id:'disk',name:'USB'}]},list:{files:[archive,other]},
@@ -62,6 +66,7 @@ for(const [lang,width] of [['ru',320],['en',1440]])test('selective router replac
  await root.locator('[name=volume] option').waitFor({state:'attached'});
  await root.locator('[name=passphrase]').fill('testing only passphrase');
  await action('fleet').click();
+ await root.locator('[name=source] option[value="peer:edge"]').waitFor({state:'attached'});
  const options=await root.locator('[name=source] option').evaluateAll(nodes=>nodes.map(n=>n.value));
  assert.deepEqual(options,['','peer:edge']);
  await root.locator('[name=source]').selectOption('peer:edge');
@@ -69,6 +74,7 @@ for(const [lang,width] of [['ru',320],['en',1440]])test('selective router replac
  await root.locator('[data-store-diff]').getByText(/Tailscale SSH/).waitFor();
  assert.equal(calls.at(-1).source,'edge');
  await action('list').click();
+ await root.locator('[name=other] option').nth(1).waitFor({state:'attached'});
  await root.locator('[name=other_passphrase]').fill('second test passphrase');
  await action('compare').click();
  await root.getByText(/10\.3\.0\.0/).waitFor();
