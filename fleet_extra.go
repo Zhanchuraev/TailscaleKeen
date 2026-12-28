@@ -10,12 +10,14 @@ import (
 // Extra permissions never follow from a network role. omitzero on the grant
 // keeps a legacy access file and its revision unchanged until explicitly edited.
 type fleetExtras struct {
+	Topology bool `json:"topology,omitempty"`
 	Probe    bool `json:"probe,omitempty"`
 	Files    bool `json:"files,omitempty"`
 	Publish  bool `json:"publish,omitempty"`
 	Services bool `json:"services,omitempty"`
 }
 type fleetExtrasKey struct{}
+type fleetTopologyKey struct{}
 type fleetFilesSource struct{}
 
 func fleetExtraLogName(name string) bool {
@@ -34,7 +36,7 @@ var fleetLocalExtras = fleetExtras{Probe: true, Files: true, Publish: true, Serv
 
 func (x fleetExtras) valid() bool { return !x.Publish || x.Files }
 func (x fleetExtras) covers(next fleetExtras) bool {
-	return (!next.Probe || x.Probe) && (!next.Files || x.Files) && (!next.Publish || x.Publish) && (!next.Services || x.Services)
+	return (!next.Topology || x.Topology) && (!next.Probe || x.Probe) && (!next.Files || x.Files) && (!next.Publish || x.Publish) && (!next.Services || x.Services)
 }
 func (x fleetExtras) label() string {
 	var names []string
@@ -49,6 +51,9 @@ func (x fleetExtras) label() string {
 	}
 	if x.Probe {
 		names = append(names, "Проверка сайтов")
+	}
+	if x.Topology {
+		names = append(names, "Связи на карте")
 	}
 	if len(names) == 0 {
 		return ""
@@ -68,6 +73,8 @@ func (x fleetExtras) allows(kind, role string) bool {
 		return false
 	}
 	switch kind {
+	case "topology":
+		return role == "admin" && x.Topology
 	case "files":
 		return x.Files
 	case "probe":
@@ -100,7 +107,7 @@ func (v fleetExtraResult) valid() bool {
 }
 func (c fleetExtraCommand) timeout() time.Duration {
 	switch c.Kind {
-	case "journal", "route-sync", "probe":
+	case "journal", "route-sync", "probe", "topology":
 		return 12 * time.Second
 	case "services":
 		return 70 * time.Second
@@ -113,6 +120,8 @@ func (c fleetExtraCommand) valid() bool {
 		return false
 	}
 	switch c.Kind {
+	case "topology":
+		return len(c.Params) == 1 && c.Params["action"] == "paths"
 	case "probe":
 		host := gs(c.Params, "host")
 		return len(c.Params) == 2 && gs(c.Params, "action") == "head" && host != "" && len(host) <= 253 && siteDomain(host) == host && proxyWebName(host) == host
@@ -135,6 +144,11 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 	var data any
 	var err error
 	switch c.Kind {
+	case "topology":
+		if !rights.Topology {
+			return &fleetExtraResult{Error: "denied"}
+		}
+		data = topologySnapshot(snap, source)
 	case "files":
 		if !rights.Files {
 			return &fleetExtraResult{Error: "denied"}
@@ -222,7 +236,7 @@ func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
 		if err != nil {
 			return nil, E(fleetControlUnknown, 502)
 		}
-		if reply.Status == "locked" || reply.Result == nil {
+		if reply.Status == "locked" || reply.Result == nil || cmd.Kind == "topology" && reply.Role != "admin" {
 			return nil, E(fleetDenied, 403)
 		}
 		out = reply.Result
@@ -233,6 +247,9 @@ func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
 	}
 	switch out.Error {
 	case "":
+		if cmd.Kind == "topology" {
+			return decodeTopology(out.Data, after, id)
+		}
 		return out.Data, nil
 	case "denied":
 		return nil, E(fleetDenied, 403)

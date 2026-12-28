@@ -162,7 +162,10 @@ func (s *Service) monitorHistoryView(period string) (M, error) {
 	m := &s.monitor
 	m.historyMu.Lock()
 	h := s.bindMonitor(monitorRealm(snap))
-	v := h.view(time.Now(), period, span, step)
+	now := time.Now()
+	v := h.view(now, period, span, step)
+	v["memory_watch"] = h.memory.view(now.Unix())
+	v["presence"] = h.presence.view(now.Unix())
 	v["archive"] = h.archive.view()
 	m.historyMu.Unlock()
 	v["epoch"] = monitorEpoch(snap)
@@ -324,6 +327,10 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 	}
 	at := time.Now()
 	resources, ticks := readPerformance(at, s.state == liveState)
+	panel := int64(-1)
+	if s.state == liveState {
+		panel = panelRSS()
+	}
 	realm := monitorRealm(snap)
 	if err != nil || realm == "" {
 		m.historyMu.Lock()
@@ -334,6 +341,7 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 			resources.cpuDeltas(h.baseline, ticks)
 			h.baseline = ticks
 			h.add(at, monitorPoint{resources: &resources, latency: -1, invalid: true}, monitorCounts(nil, nil))
+			h.observeDiagnostics(at, nil, ticks, panel, resources)
 			s.persistMonitor(h, false)
 			h.events.observe(at, nil, nil)
 		}
@@ -407,6 +415,7 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 	p.resources = &resources
 	h.add(at, p, monitorCounts(iface, metrics))
 	h.links.record(at.Unix(), snap, uplinks)
+	h.observeDiagnostics(at, snap, ticks, panel, resources)
 	h.links.recordRates(at.Unix(), wan, resources, &h.events)
 	h.devices.sample(at.Unix(), realm, snap, lan, lanOK)
 	h.lists.add(at.Unix(), traffic)

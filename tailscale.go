@@ -128,21 +128,25 @@ func (t *Tailscale) snapshot(fresh bool) (M, error) {
 	if tailnet == nil {
 		tailnet = M{}
 	}
+	_, onlineKnown := own["Online"].(bool)
+	rawPeers := gm(s, "Peer")
 	r := M{
-		"cert_domains":    strList(s["CertDomains"]),
-		"service_hosts":   gl(gm(own, "CapMap"), "service-host"),
-		"awg_capable":     awgCapable,
-		"version":         gs(s, "Version"),
-		"backend_state":   state,
-		"online":          gb(own, "Online"),
-		"self":            pick(own, selfKeys),
-		"peers":           peers,
-		"health":          health,
-		"prefs":           prefs,
-		"auth_url":        gs(s, "AuthURL"),
-		"tailnet":         tailnet,
-		"exit_advertised": exitAdv,
-		"updated_at":      time.Now().Unix(),
+		"online_known":       onlineKnown,
+		"peer_list_complete": rawPeers != nil && len(rawPeers) == len(peers),
+		"cert_domains":       strList(s["CertDomains"]),
+		"service_hosts":      gl(gm(own, "CapMap"), "service-host"),
+		"awg_capable":        awgCapable,
+		"version":            gs(s, "Version"),
+		"backend_state":      state,
+		"online":             gb(own, "Online"),
+		"self":               pick(own, selfKeys),
+		"peers":              peers,
+		"health":             health,
+		"prefs":              prefs,
+		"auth_url":           gs(s, "AuthURL"),
+		"tailnet":            tailnet,
+		"exit_advertised":    exitAdv,
+		"updated_at":         time.Now().Unix(),
 	}
 	if status := gm(s, "ExitNodeStatus"); status != nil {
 		r["exit_status"] = pick(status, []string{"ID", "Online", "TailscaleIPs"})

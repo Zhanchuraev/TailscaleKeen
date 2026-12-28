@@ -31,6 +31,9 @@ async function fixture(t,width,lang,config={}){
     state.calls.push(req.action);
     switch(req.action){
      case 'view':return send(view);
+     case 'preview_group':
+      state.lan=req;
+      return send({routes:[{ip:'192.168.22.1',bridge:'br0',before:'zt0',after:'opkgtun0'}],ticket:'test'});
      case 'preview_lan':
       state.lan=req;
       state.mode=req.mode;
@@ -122,4 +125,19 @@ test('A destination already reserved by the router leaves unrelated peers editab
  assert.match(await p.locator('[data-path-edit]').getAttribute('aria-label'),/10\.0\.1\.0/);
  assert.match(await p.locator('#path-choices tbody').textContent(),/priority 6/);
  assert.deepEqual(state.calls,['view']);
+});
+
+test('Group inheritance previews the name rather than a fixed client snapshot',async t=>{
+ const clients=[{ip:'192.168.22.1',mac:'02:00:00:00:00:01',bridge:'br0',group:'Team A',key:'10.0.0.0/24|192.168.22.1|br0'}];
+ const {p,state}=await fixture(t,390,'en',{clients:{'10.0.0.0/24':clients}});
+ await p.click('[data-path-lan]');
+ await p.selectOption('[name=inherit]','Team A');
+ assert.ok(await p.isDisabled('[name=client]'));
+ await p.fill('[name=target]','10.0.0.9');
+ await p.click('#path-edit button[type=submit]');
+ await p.waitForSelector('[data-path-try]');
+ assert.deepEqual(state.calls,['view','preview_group']);
+ assert.equal(state.lan.group,'Team A');
+ assert.equal(state.lan.clients,undefined);
+ assert.match(await p.locator('#path-choices .rec-pane').innerText(),/future members/);
 });

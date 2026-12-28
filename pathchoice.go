@@ -32,6 +32,7 @@ type choicePreference struct {
 	Device string `json:"device"`
 }
 type choiceTrial struct {
+	Group    string            `json:"group,omitempty"`
 	ID       string            `json:"id"`
 	Owner    string            `json:"owner"`
 	Prefix   string            `json:"prefix"`
@@ -42,6 +43,7 @@ type choiceTrial struct {
 	Failover bool              `json:"failover,omitempty"`
 }
 type choiceState struct {
+	Groups        map[string]choiceGroup      `json:"groups,omitempty"`
 	Boot          string                      `json:"boot"`
 	Realm         string                      `json:"realm"`
 	Saved         map[string]choicePreference `json:"saved"`
@@ -155,7 +157,7 @@ func (cfg *choiceState) desired(scan *choiceScan) map[string]string {
 			result[key] = p.Mode
 		}
 	}
-	for key, c := range cfg.clients() {
+	for key, c := range cfg.effective(scan) {
 		if mode := scan.clientMode(key, c, cfg); mode != "" {
 			result[key] = mode
 		}
@@ -335,8 +337,9 @@ func choiceInfo(cfg *choiceState, live choiceLive, v *choiceScan, rt *pathChoice
 		reason = "path_realm"
 	}
 	result := M{"rows": v.rows, "saved": cfg.count(), "limit": choiceMaxRules, "inactive": inactive, "blocked": reason, "ipv6": v.ipv6,
-		"revision": policyRevision(M{"rows": v.rows, "realm": v.realm, "tun": v.tun, "saved": cfg.Saved, "rules": live.entries, "lan": cfg.LAN, "access": policyRevision(v.lan)})}
+		"revision": policyRevision(M{"rows": v.rows, "realm": v.realm, "tun": v.tun, "saved": cfg.Saved, "rules": live.entries, "lan": cfg.LAN, "groups": cfg.Groups, "access": policyRevision(v.lan)})}
 	cfg.clientInfo(v, rt, live, result)
+	result["groups"] = cfg.groupInfo(v)
 	if t := cfg.Trial; t != nil {
 		result["trial"] = M{"id": t.ID, "prefix": t.Prefix, "mode": t.Next.Mode, "target": t.Target, "mine": t.Owner == owner && rt.trial == t.ID, "seconds": max(0, int((choiceTimeout-time.Since(rt.started))/time.Second))}
 		gm(result, "trial")["clients"] = len(t.Clients)
@@ -346,7 +349,7 @@ func choiceInfo(cfg *choiceState, live choiceLive, v *choiceScan, rt *pathChoice
 
 func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 	action := gs(data, "action")
-	if r.URL.RawQuery != "" || r.ContentLength > 4096 || len(data) == 0 || map[string]int{"view": 1, "preview": 5, "preview_lan": 7, "try": 2, "confirm": 2, "cancel": 2, "forget": 3}[action] != len(data) {
+	if r.URL.RawQuery != "" || r.ContentLength > 4096 || len(data) == 0 || map[string]int{"view": 1, "preview": 5, "preview_lan": 7, "preview_group": 7, "forget_group": 3, "try": 2, "confirm": 2, "cancel": 2, "forget": 3}[action] != len(data) {
 		return nil, E("invalid_request")
 	}
 	if !s.profileGate.TryRLock() {
@@ -402,13 +405,15 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 				return E("path_changed", 409)
 			}
 			v.setAccess(s.lanCurrent())
-			if v.realm != cfg.Realm || live.occupied(cfg.Owned) || !maps.Equal(live.entries, cfg.desired(v)) || !choiceVerify(ctx, run, v, t) || time.Since(p.started) >= choiceTimeout {
+			if !cfg.stableTrial(v) || v.realm != cfg.Realm || live.occupied(cfg.Owned) || !maps.Equal(live.entries, cfg.desired(v)) || !choiceVerify(ctx, run, v, t) || time.Since(p.started) >= choiceTimeout {
 				if err := s.choiceRestore(cfg, v); err != nil {
 					return err
 				}
 				return E("path_rollback", 409)
 			}
-			if len(t.Clients) > 0 {
+			if t.Group != "" {
+				cfg.Groups = cfg.groups()
+			} else if len(t.Clients) > 0 {
 				cfg.LAN = cfg.clients()
 			} else if t.Next.Mode == "auto" {
 				delete(cfg.Saved, t.Prefix)
@@ -427,6 +432,30 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 	if cfg.Trial != nil {
 		return nil, E("path_changed", 409)
 	}
+	if action == "forget_group" {
+		if revision != gs(data, "revision") || cfg.FilterPending || v.truncated {
+			return nil, E("path_changed", 409)
+		}
+		return M{"ok": true}, withOpLock(s.state, func() error {
+			if policyRevision(v.lan) != policyRevision(s.lanCurrent()) {
+				return E("path_changed", 409)
+			}
+			for _, g := range cfg.groupInfo(v) {
+				if gs(g, "key") == gs(data, "key") && gb(g, "inactive") {
+					for k := range cfg.Owned {
+						dst, _, br := choiceParts(k)
+						name := v.groupOf(k)
+						if dst == gs(g, "prefix") && br != "lo" && cfg.LAN[k].MAC == "" && (name == "" || name == gs(g, "group")) {
+							return E("path_changed", 409)
+						}
+					}
+					delete(cfg.Groups, gs(g, "key"))
+					return s.saveChoices(cfg)
+				}
+			}
+			return E("path_changed", 409)
+		})
+	}
 	if action == "forget" {
 		key := gs(data, "prefix")
 		if gs(data, "revision") != revision || gs(gm(view, "inactive"), key) == "" || live.entries[key] != "" || cfg.FilterPending {
@@ -439,7 +468,7 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 	if gs(view, "blocked") != "" {
 		return nil, E(gs(view, "blocked"), 409)
 	}
-	if action == "preview" || action == "preview_lan" {
+	if action == "preview" || action == "preview_lan" || action == "preview_group" {
 		key, mode, ip := gs(data, "prefix"), gs(data, "mode"), gs(data, "target")
 		saved := cfg.Saved[key]
 		if gs(data, "revision") != revision || v.eligible[key] == "" || saved.Device != "" && saved.Device != v.eligible[key] {
@@ -448,13 +477,13 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 		if !choiceTarget(key, ip) || mode != "ts" && mode != "zt" && mode != "auto" {
 			return nil, E("invalid_request")
 		}
-		if action == "preview_lan" {
+		if action == "preview_lan" || action == "preview_group" {
 			return p.previewClients(ctx, run, v, cfg, data, owner)
 		}
 		if mode == "auto" && saved.Mode == "" || mode == saved.Mode {
 			return nil, E("invalid_request")
 		}
-		if saved.Mode == "" && cfg.count() >= choiceMaxRules {
+		if saved.Mode == "" && (cfg.count() >= choiceMaxRules || len(cfg.Saved)+len(cfg.effective(v)) >= choiceMaxRules) {
 			return nil, E("path_limit", 409)
 		}
 		dev := choiceDevice(ctx, run, ip)

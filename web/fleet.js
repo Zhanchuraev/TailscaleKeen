@@ -135,7 +135,7 @@ const fleetPanel=(()=>{
   const rows=peers.map((r,i)=>{
    const current=grants.get(r.id)||'none';
    const extra=s.access.find(g=>g.id===r.id)?.extras||{};
-   const choices=[['files',t('USB и Taildrop','USB and Taildrop')],['publish',t('Публичные ссылки','Public links')],['services',t('Порты и сервисы','Ports and services')],['probe',t('Проверка сайтов (для управления)','Website checks (admin only)')]];
+   const choices=[['files',t('USB и Taildrop','USB and Taildrop')],['publish',t('Публичные ссылки','Public links')],['services',t('Порты и сервисы','Ports and services')],['probe',t('Проверка сайтов (для управления)','Website checks (admin only)')],['topology',t('Связи на карте (для управления) — видимость и тип связи с узлами','Map connections (admin only) — peer visibility and path types')]];
    const more=`<div class="fleet-extra-grants" ${current==='none'?'hidden':''}>${choices.map(([key,text])=>
     `<label class="check-row"><input type="checkbox" data-extra-grant="${key}" ${extra[key]?'checked':''} ${(!s.ready||r.missing)&&!extra[key]?'data-no-grant':''}><span>${text}</span></label>`).join('')}</div>`;
    const canGrant=s.ready&&!r.missing;
@@ -163,7 +163,7 @@ const fleetPanel=(()=>{
     box.hidden=select.value==='none';
     const files=$('[data-extra-grant=files]',box);
     for(const input of $$('[data-extra-grant]',box)){
-     input.disabled=box.hidden||input.dataset.extraGrant==='probe'&&select.value!=='admin'||input.hasAttribute('data-no-grant')||input.dataset.extraGrant==='publish'&&!files.checked;
+     input.disabled=box.hidden||['probe','topology'].includes(input.dataset.extraGrant)&&select.value!=='admin'||input.hasAttribute('data-no-grant')||input.dataset.extraGrant==='publish'&&!files.checked;
      if(input.disabled)input.checked=false;
     }
    }
@@ -782,6 +782,7 @@ const fleetPanel=(()=>{
    fleet_usb_send:t('Отправка Taildrop запущена','Taildrop transfer started'),fleet_link_create:t('Создана публичная ссылка','Public link created'),fleet_link_revoke:t('Ссылка отозвана','Link revoked'),
    fleet_service_apply:t('Изменены порты и сервисы','Ports and services changed'),fleet_change_failed:t('Изменение не подтверждено','Change not confirmed'),
    self:t('Подключение роутера','Router connection'),peer:t('Доступность устройства','Peer availability'),key_soon:t('Скоро истекает ключ','Key expires soon'),key_expired:t('Ключ истёк','Key expired'),
+   rss_growth:t('Устойчивый рост памяти процесса','Sustained process memory growth'),
    snapshot:t('Связь с клиентом','Client status'),route:t('Основной маршрут','Primary route'),dns:'DNS',magic:'MagicDNS',derp:'DERP',mtu:'MTU',
    fleet_control_apply:t('Применены настройки','Settings applied'),fleet_control_confirm:t('Настройки подтверждены','Settings confirmed'),fleet_control_rollback:t('Возврат настроек','Settings rollback'),
    fleet_control_failed:t('Ошибка управления','Management error'),fleet_restart_panel:t('Перезапуск панели','Panel restart'),fleet_restart_client:t('Перезапуск клиента','Client restart'),

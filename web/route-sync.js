@@ -325,14 +325,16 @@ function mountRouteTools(root,realm){
    <h3>${t('Разрешить запросы из локальной сети','Allow LAN requests')}</h3>
    ${clients.length?`<div class="pub-options">${clients.map((row,i)=>check('client-'+i,row,cfg.clients.includes(row))).join('')}</div>`:`<p>${t('Устройства не выбраны. Доступен только сам роутер.','No devices selected. Router only.')}</p>`}
    <h3>${t('Выбор источника по доступности сайта','Choose source by site availability')}</h3>
-   <p class="muted small">${t('Во вкладке «Приём» задайте основной источник одноимённых списков. Разрешите HTTPS-проверки на обоих роутерах. После двух ошибок основного и двух успешных проверок резерва включится резерв. Проверяется корень сайта с самого роутера каждые 90 секунд.','Choose a preferred source for matching lists in Receive. Allow HTTPS checks on both routers. Two primary failures and two successful standby checks select the standby. Each router checks the site root every 90 seconds.')}</p>
+   <p class="muted small">${t('Во вкладке «Приём» задайте основной источник одноимённых списков. Разрешите HTTPS-проверки на выбранных роутерах. При отказе основного резерв выбирается после двух проверок. Можно сравнить до 8 источников. Проверяется корень сайта с самого роутера каждые 90 секунд.','Choose a preferred source for matching lists in Receive. Allow HTTPS checks on the selected routers. Two failed primary checks can select a healthy backup. Compare up to 8 sources. Each router checks the site root every 90 seconds.')}</p>
    ${pairs.length?`<button type="button" data-rt-labels>${t('Загрузить названия списков','Load list names')}</button>`:''}
    ${pairs.map(([key,ids],i)=>{
     const h=state.health?.[key],r=probes.get(key),primary=state.primary[key];
     return `<section><h4 data-rt-title-${i}>${esc(key)}</h4><p>${t('Основной','Primary')} · ${esc(label(primary))} · ${health(h?.main)}${ms(h?.primary_ms)}</p>
      <div class="route-sync-grid"><label>${t('Резерв','Standby')}<select data-rt-alt-${i}>${opts('',t('Выключено','Off'))}${ids.map(id=>opts(id,label(id))).join('')}</select></label>
      <label>${t('Домен для проверки','Test domain')}<input data-rt-site-${i} placeholder="example.org" value="${esc(r?.host)}"></label></div>
-     <p>${t('Резерв','Standby')} · ${health(h?.backup)}${ms(h?.backup_ms)} ${h?.switched&&Math.abs(Date.now()/1000-h.last)<240?t('· Предпочтителен резерв','· Standby preferred'):''} ${h?.last?esc(date(h.last)):''}</p>
+     ${ids.length>1?`<div data-rt-more-${i} hidden><p>${t('Другие резервы','Additional backups')}</p><div class="pub-options">${ids.map((id,j)=>check('peer-'+i+'-'+j,label(id),r?.others?.includes(id))).join('')}</div></div>`:''}
+     <p>${t('Резерв','Standby')} · ${health(h?.backup)}${ms(h?.backup_ms)} ${h?.switched&&Math.abs(Date.now()/1000-h.last)<240?t('· Предпочтителен резерв','· Standby preferred')+' · '+esc(label(h.selected||r?.backup)):''} ${h?.last?esc(date(h.last)):''}</p>
+     ${(r?.others||[]).map(id=>`<p>${esc(label(id))} · ${health(h?.times?.[id]?.state)}${ms(h?.times?.[id]?.ms)}</p>`).join('')}
      ${check('smart-'+i,t('Выбирать по времени ответа','Select by response time'),r?.smart)}
      <p class="muted small">${t('Два замера подряд быстрее на 20% и минимум на 50 мс. Время включает связь с роутером и ответ сайта.','Two consecutive wins of at least 20% and 50 ms. Times include the peer round trip and site response.')}</p>
      <button type="button" data-rt-compare-${i}>${t('Сравнить сейчас','Compare now')}</button>
@@ -369,12 +371,33 @@ function mountRouteTools(root,realm){
   cfg.rules.forEach(add);
   get('add').onclick=()=>{dirty=true;add({domain:'',server:'',ip:''});get('rules').lastElementChild.querySelector('input').focus()};
   get('rules').insertAdjacentHTML('beforebegin',`<p class="muted small">${t('Пример DoT','DoT example')} · tls://dns.google · 8.8.8.8</p>`);
-  pairs.forEach(([key,ids],i)=>{const r=probes.get(key);if(r?.primary===state.primary[key]&&ids.includes(r.backup))get('alt-'+i).value=r.backup});
+  const selectedExtras=(i,ids,backup)=>{
+   const others=ids.filter((id,j)=>id!==backup&&get('peer-'+i+'-'+j)?.checked);
+   if(others.length>6)throw Error(t('Выберите максимум 7 резервов.','Select at most 7 backups.'));
+   return others.length?{others}:{};
+  };
+  pairs.forEach(([key,ids],i)=>{
+   const r=probes.get(key),alt=get('alt-'+i),more=get('more-'+i);
+   if(r?.primary===state.primary[key]&&ids.includes(r.backup))alt.value=r.backup;
+   if(!more)return;
+   const update=()=>{
+    more.hidden=!alt.value;
+    ids.forEach((id,j)=>{const c=get('peer-'+i+'-'+j);c.closest('label').hidden=alt.value===id;if(alt.value===id)c.checked=false});
+    get('times-'+i).textContent='';
+   };
+   alt.addEventListener('change',update);update();
+  });
   pairs.forEach(([key,ids],i)=>{get('compare-'+i).onclick=()=>run(async()=>{
    const dest=get('times-'+i),backup=get('alt-'+i).value,host=get('site-'+i).value.trim().toLowerCase();
    dest.textContent='';
    if(!ids.includes(backup)||!host)return t('Выберите резерв и укажите домен.','Select a standby and enter a domain.');
-   const v=await call('compare',{key,backup,host});
+   const v=await call('compare',{key,backup,host,...selectedExtras(i,ids,backup)});
+   if(v.times){
+    const rank=x=>x.state==='ok'?x.ms:Infinity;
+    const rows=Object.entries(v.times).sort((a,b)=>rank(a[1])-rank(b[1]));
+    dest.replaceChildren(...rows.map(([id,res])=>{const el=document.createElement('span');el.style.display='block';el.textContent=label(id)+' · '+timing(res);return el}));
+    return;
+   }
    dest.textContent=label(state.primary[key])+' · '+timing(v.primary)+' / '+label(backup)+' · '+timing(v.backup);
   })});
   get('traffic').onclick=()=>run(async()=>{
@@ -458,7 +481,7 @@ function mountRouteTools(root,realm){
   });
   get('save').onclick=()=>run(async()=>{
    const rules=[...get('rules').children].map(el=>({domain:$('[data-domain]',el).value.trim().toLowerCase(),server:$('[data-server]',el).value.trim(),ip:$('[data-ip]',el).value.trim()}));
-   const checks=pairs.flatMap(([key],i)=>{const backup=get('alt-'+i).value;return backup?[{key,primary:state.primary[key],backup,host:get('site-'+i).value.toLowerCase().trim(),...(get('smart-'+i).checked?{smart:true}:{})}]:[]});
+   const checks=pairs.flatMap(([key,ids],i)=>{const backup=get('alt-'+i).value;return backup?[{key,primary:state.primary[key],backup,...selectedExtras(i,ids,backup),host:get('site-'+i).value.toLowerCase().trim(),...(get('smart-'+i).checked?{smart:true}:{})}]:[]});
    const settings={enabled:get('enable').checked,journal:get('log').checked,rules,clients:clients.filter((row,i)=>get('client-'+i).checked),checks};
    if(!confirm(t('Применить настройки DNS и проверки сайтов? Выбранные домены будут отправляться указанным серверам и узлам.','Apply DNS and site checks? Selected domains will be sent to the configured resolvers and routers.')))return;
    await call('save',{confirm:true,settings});await refresh();return t('Сохранено. Обновите состояние через 20 секунд.','Saved. Refresh in 20 seconds.');

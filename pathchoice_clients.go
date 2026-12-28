@@ -48,10 +48,10 @@ func choiceParts(key string) (string, string, string) {
 	}
 	return prefix, ip, br
 }
-func (cfg *choiceState) count() int { return len(cfg.Saved) + len(cfg.LAN) }
+func (cfg *choiceState) count() int { return len(cfg.Saved) + len(cfg.LAN) + len(cfg.Groups) }
 func (cfg *choiceState) clients() map[string]choiceClient {
 	t := cfg.Trial
-	if t == nil || len(t.Clients) == 0 {
+	if t == nil || t.Group != "" || len(t.Clients) == 0 {
 		return cfg.LAN
 	}
 	m := make(map[string]choiceClient)
@@ -66,11 +66,11 @@ func (cfg *choiceState) clients() map[string]choiceClient {
 	return m
 }
 func (cfg *choiceState) validClients() bool {
-	if cfg.count() > choiceMaxRules {
+	if cfg.count() > choiceMaxRules || !cfg.validGroups() {
 		return false
 	}
 	if t := cfg.Trial; t != nil {
-		if len(t.Clients) > 16 || t.Failover && (len(t.Clients) == 0 || t.Next.Mode == "auto") {
+		if len(t.Clients) > choiceMaxRules || t.Group == "" && len(t.Clients) > 16 || t.Failover && (len(t.Clients) == 0 || t.Next.Mode == "auto") {
 			return false
 		}
 		for k, mac := range t.Clients {
@@ -86,10 +86,16 @@ func (cfg *choiceState) validClients() bool {
 		}
 	}
 	for _, clients := range []map[string]choiceClient{cfg.LAN, cfg.clients()} {
-		if len(clients)+len(cfg.Saved) > choiceMaxRules {
+		if len(clients)+len(cfg.Saved)+len(cfg.groups()) > choiceMaxRules {
 			return false
 		}
 		probes := map[choiceProbe]bool{}
+		for key, g := range cfg.groups() {
+			if g.Failover {
+				dst, _, _ := strings.Cut(key, "|")
+				probes[choiceProbe{dst, g.Device, g.Target, g.Mode}] = true
+			}
+		}
 		for k, c := range clients {
 			dst, _, br := choiceParts(k)
 			if br == "lo" || !choiceTarget(dst, c.Target) || !choiceValidPref(c.choicePreference) || !lanMAC.MatchString(c.MAC) {
@@ -184,16 +190,17 @@ func (cfg *choiceState) clientInfo(v *choiceScan, rt *pathChoiceRuntime, live ch
 	}
 	result["clients"] = clients
 	var saved []M
-	for _, key := range netSorted(cfg.LAN) {
-		c := cfg.LAN[key]
+	effective := cfg.effective(v)
+	for _, key := range netSorted(effective) {
+		c := effective[key]
 		dst, ip, br := choiceParts(key)
 		active := cfg.Owned[key]
 		if active != live.entries[key] {
 			active = ""
 		}
 		h := rt.health[c.probe(dst)]
-		saved = append(saved, M{"key": key, "prefix": dst, "ip": ip, "mac": c.MAC, "bridge": br, "mode": c.Mode, "active": active, "target": c.Target, "failover": c.Failover, "primary_up": h.Primary, "backup_up": h.Backup, "checked": h.Checked})
-		if active == "" && (grants[key] != c.MAC || v.eligible[dst] != c.Device) {
+		saved = append(saved, M{"key": key, "inherited": cfg.LAN[key].MAC == "", "prefix": dst, "ip": ip, "mac": c.MAC, "bridge": br, "mode": c.Mode, "active": active, "target": c.Target, "failover": c.Failover, "primary_up": h.Primary, "backup_up": h.Backup, "checked": h.Checked})
+		if active == "" && cfg.LAN[key].MAC != "" && (grants[key] != c.MAC || v.eligible[dst] != c.Device) {
 			gm(result, "inactive")[key] = c.Mode
 		}
 	}
@@ -238,10 +245,18 @@ func (p *pathChoiceRuntime) previewClients(ctx context.Context, run choiceComman
 	keys, ok := lanGroupStrings(data["clients"])
 	backup, bok := data["failover"].(bool)
 	dst, mode, target := gs(data, "prefix"), gs(data, "mode"), gs(data, "target")
-	if !ok || len(keys) == 0 || len(keys) > 16 || !bok || backup && mode == "auto" {
+	group := ""
+	if gs(data, "action") == "preview_group" {
+		group = gs(data, "group")
+		if !validChoiceGroup(group) || mode == "auto" && cfg.Groups[dst+"|"+group].Mode == "" {
+			return nil, E("invalid_request")
+		}
+		keys, ok = netSorted(cfg.members(v, dst, group)), true
+	}
+	if !ok || len(keys) == 0 || len(keys) > choiceMaxRules || group == "" && len(keys) > 16 || !bok || backup && mode == "auto" {
 		return nil, E("invalid_request")
 	}
-	trial := choiceTrial{ID: randHex(16), Owner: owner, Target: target, Prefix: dst, Next: choicePreference{mode, v.eligible[dst]}, Clients: map[string]string{}, Failover: backup}
+	trial := choiceTrial{Group: group, ID: randHex(16), Owner: owner, Target: target, Prefix: dst, Next: choicePreference{mode, v.eligible[dst]}, Clients: map[string]string{}, Failover: backup}
 	trial.Prior = map[string]string{}
 	paths := v.paths[dst]
 	var routes []M
@@ -249,7 +264,7 @@ func (p *pathChoiceRuntime) previewClients(ctx context.Context, run choiceComman
 		prefix, ip, bridge := choiceParts(k)
 		mac := v.clientGrants()[k]
 		old := cfg.LAN[k]
-		if mac == "" || prefix != dst || trial.Clients[k] != "" || mode == "auto" && old.Mode == "" || old.Mode != "" && (old.MAC != mac || old.Device != trial.Next.Device) {
+		if mac == "" || prefix != dst || trial.Clients[k] != "" || group == "" && mode == "auto" && old.Mode == "" || old.Mode != "" && (old.MAC != mac || old.Device != trial.Next.Device) {
 			return nil, E("path_changed", 409)
 		}
 		trial.Clients[k] = mac
@@ -262,6 +277,28 @@ func (p *pathChoiceRuntime) previewClients(ctx context.Context, run choiceComman
 	}
 	test := *cfg
 	test.Trial = &trial
+	test.Realm = v.realm
+	if mode != "auto" {
+		targets := test.effective(v)
+		for key := range cfg.effective(v) {
+			if targets[key].MAC == "" {
+				return nil, E("path_limit", 409)
+			}
+		}
+		for _, key := range keys {
+			if targets[key].MAC != trial.Clients[key] {
+				return nil, E("path_limit", 409)
+			}
+		}
+	} else if group == "" {
+		// Resetting a device override may reveal an inherited rule.
+		targets := test.effective(v)
+		for i, k := range keys {
+			if inherited, ok := targets[k]; ok {
+				routes[i]["after"] = paths.device(inherited.Mode)
+			}
+		}
+	}
 	if !test.validClients() {
 		return nil, E("path_limit", 409)
 	}

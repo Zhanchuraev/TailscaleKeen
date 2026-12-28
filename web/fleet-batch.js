@@ -58,7 +58,7 @@ const fleetBatch=(()=>{
   const sources=selectedIDs?nodes:[state.self,...nodes];
   const get=key=>root.querySelector('[data-batch="'+key+'"]');
   const active=()=>!abort.signal.aborted&&root.isConnected&&alive()&&state.realm===realm;
-  const changed=()=>active()&&phase!=='end'&&(selected.size>0||Object.keys(values).length>0);
+  const changed=()=>active()&&phase!=='end'&&(phase.startsWith('site')||selected.size>0||Object.keys(values).length>0);
   const dispose=()=>{clearInterval(clock);abort.abort()};
   const scope=row=>({realm,source:row.node.id});
   const ready=()=>active()&&state.ready&&current&&(eligible(current.node)||current.node===state.self&&state.self.online);
@@ -84,6 +84,160 @@ const fleetBatch=(()=>{
     throw Error(t('Настройки источника изменились. Начните синхронизацию заново.','Source settings changed. Restart synchronization.'));
    }
   }
+  // Pair previews issue no changes. Each target reconstructs its own plan;
+  // apply the local side last so its lease does not block the remote job.
+  let pair=null;
+  function siteForm(){
+   if(!active()||phase!=='edit')return;
+   const picks=selectedIDs?nodes:sources;
+   if(picks.length<2)return;
+   phase='sites';
+   const field=i=>`<fieldset><legend>${t('Площадка','Site')} ${i+1}</legend>
+    <label>${t('Роутер','Router')}<select name="site${i}">${picks.map((n,j)=>`<option value="${j}" ${i===j?'selected':''}>${E(label(n))}</option>`).join('')}</select></label>
+    <label>${t('Локальная подсеть IPv4','Local IPv4 subnet')}<input name="net${i}" maxlength="18" required spellcheck="false" placeholder="192.168.${10+i*10}.0/24"></label></fieldset>`;
+   root.innerHTML=`<form class="fleet-control" data-site-form><h3>Site-to-Site</h3>
+    <p>${t('Выберите два роутера с правом управления и разные частные подсети. Нужна версия панели 8.4.0 или новее с обеих сторон.','Select two managed routers and distinct private networks. Both panels require 8.4.0 or later.')}</p>
+    ${field(0)}${field(1)}
+    <p class="note warn">${t('Каждый роутер объявит свою подсеть. Приём маршрутов и отключение SNAT действуют на все его подсети. Разрешения устройств, одобрения Headscale и правила доступа проверяются отдельно.','Each router advertises its own subnet. Accepting routes and disabling SNAT affect all its subnets. Check device permissions, Headscale approvals and access rules separately.')}</p>
+    <p role="alert"></p><div class="form-actions"><button type="submit" class="primary">${t('Проверить обе стороны','Review both sites')}</button>${button('sites-back',t('Назад','Back'))}</div></form>`;
+   decorateFields(root);bind('sites-back',edit);
+   const form=root.querySelector('[data-site-form]');
+   form.onsubmit=e=>{
+    e.preventDefault();if(phase!=='sites'||!active())return;
+    const groups=[0,1].map(i=>({node:picks[Number(form.elements['site'+i].value)],local:form.elements['net'+i].value.trim()}));
+    if(!groups[0].node||!groups[1].node||groups[0].node.id===groups[1].node.id||groups[0].local===groups[1].local){
+     form.querySelector('[role=alert]').textContent=t('Выберите разные роутеры и подсети.','Select distinct routers and subnets.');return;
+    }
+    pair=groups.map((row,i)=>({...row,spec:{local:row.local,remote:groups[1-i].local,peer:groups[1-i].node.id}}));
+    if(pair[0].node===state.self)pair.reverse();
+    void pairPreview();
+   };
+  }
+  function showSites(msg,controls='',warn=false){
+   if(!active())return;
+   root.innerHTML=`<section class="fleet-control"><h3>Site-to-Site</h3>${pair.map(r=>`<h4>${E(label(r.node))}</h4>
+    <p>${E(r.local)} ↔ ${E(r.spec.remote)} · ${E(r.status||waiting)}</p>
+    ${(r.changes||[]).map(d=>`<p>${E(d.name)} · ${E(d.before)} → ${E(d.after)}</p>`).join('')}`).join('')}
+    <p class="${warn?'note warn':'muted'}" role="status">${E(msg)} <strong data-site-clock></strong></p><div class="form-actions">${controls}</div></section>`;
+  }
+  const routeSet=routes=>JSON.stringify([...routes].sort());
+  function verifySite(row,view,original=false){
+   const net=view.network;
+   if(net?.routes_locked!==false||!Array.isArray(net.routes)||!same(net.settings,original?row.before:row.desired)||
+    routeSet(net.routes)!==routeSet(original?row.prevRoutes:row.nextRoutes))throw Error(incomplete);
+  }
+  async function sitePlan(row,preview){
+   current=row;
+   const view=await read(row),net=view.network;
+   if(view.pending||net?.routes_locked!==false||!Array.isArray(net.routes))throw Error(busy);
+   if(preview){
+    row.revision=view.revision;row.before=portable(net.settings);row.desired={...row.before,accept_routes:true,snat:false};
+    row.prevRoutes=net.routes;row.nextRoutes=[...new Set([...net.routes,row.local])];
+   }else{
+    if(row.revision!==view.revision)throw Error(incomplete);
+    verifySite(row,view,true);
+   }
+   const expected=[];
+   if(!row.prevRoutes.includes(row.local))expected.push({name:'Опубликовать',before:'—',after:row.local});
+   if(!row.before.accept_routes)expected.push({name:wireNames.accept_routes,before:'Выключено',after:'Включено'});
+   if(row.before.snat)expected.push({name:wireNames.snat,before:'Включено',after:'Выключено'});
+   const params={...scope(row),revision:row.revision,action:'site',values:row.spec};
+   let plan;
+   try{plan=await request('/api/actions/plan',{action:'fleet-control',params})}
+   catch(e){
+    if(!expected.length&&e.siteReady){row.status=t('Уже настроено','Already set');row.changes=[];return null}
+    throw e;
+   }
+   const d=plan?.changes;
+   const ok=id32(plan?.id)&&plan.action==='fleet-control'&&plan.message&&Array.isArray(d)&&expected.length>0&&
+    d.length===expected.length+1&&d[0]?.name==='Роутер'&&d[0].after===row.node.ip&&expected.every(item=>d.slice(1).some(x=>same(x,item)));
+   if((preview||!ok)&&id32(plan?.id))await request('/api/actions/cancel',{plan_id:plan.id});
+   if(!ok)throw Error(incomplete);
+   row.changes=expected.map(x=>panelLanguage==='en'?{name:({'Опубликовать':'Advertise','Принимать маршруты':'Accept routes'})[x.name]||x.name,before:x.before==='—'?'—':flag(x.before==='Включено'),after:x.after===row.local?x.after:flag(x.after==='Включено')}:x);
+   row.status=t('Проверено','Reviewed');
+   return plan.id;
+  }
+  function siteDone(msg,warn){
+   if(!active())return;
+   clearInterval(clock);phase='end';
+   showSites(msg,button('refresh',t('Обновить','Refresh')),warn);
+   bind('refresh',refresh);
+  }
+  async function pairPreview(){
+   phase='site-preview';showSites(t('Проверяю обе стороны…','Checking both sites…'));
+   try{
+    for(const row of pair)await sitePlan(row,true);
+    if(pair.every(row=>!row.changes.length))return siteDone(t('Оба роутера уже настроены. Проверьте одобрения подсетей и доступ пользователей.','Both routers are already set up. Verify subnet approvals and user access.'));
+    showSites(t('Проверьте параметры обеих площадок. SNAT для всех подсетей будет выключен. Без подтверждения каждый роутер самостоятельно отменит пробные настройки в течение двух минут.','Check both sites. SNAT will be off for all subnets. Each router will roll back its own trial within two minutes unless confirmed.'),
+     button('site-try',t('Пробное применение','Start trial'),true)+button('site-back',t('Назад','Back')),true);
+    bind('site-try',applySites);bind('site-back',edit);
+   }catch(e){if(active()){phase='sites';showSites(e.message,button('site-back',t('Назад','Back')),true);bind('site-back',edit)}}
+  }
+  async function checkSites(){
+   for(const row of pair){
+    current=row;const v=await read(row);
+    verifySite(row,v);
+    if(!row.trial){if(v.pending)throw Error(busy);continue}
+    if(!trialOK(v.pending)||v.pending.id!==row.trial||Date.now()>=row.deadline)throw Error(uncertain);
+   }
+  }
+  async function applySites(){
+   if(phase!=='site-preview')return;
+   phase='site-apply';showSites(t('Повторная сверка и пробное применение…','Checking again and starting trials…'));
+   try{
+    for(const row of pair){
+     const id=await sitePlan(row,false);
+     if(!id)continue;
+     row.status=t('Применение','Applying');
+     const task=await request('/api/actions/apply',{plan_id:id});
+     if(!/^[a-f0-9]{24}$/.test(task?.id))throw Error(incomplete);
+     const start=Date.now();let job;
+     do{
+      if(job)await new Promise(r=>setTimeout(r,900));
+      if(Date.now()-start>60000)throw Error(uncertain);
+      job=await request('/api/jobs/'+task.id);
+      if(job?.id!==task.id)throw Error(incomplete);
+     }while(job.state==='running');
+     const pending=job.result?.pending;
+     if(job.state!=='done'||job.result?.ok!==true||!trialOK(pending))throw Error(uncertain);
+     row.trial=pending.id;row.deadline=start+1000*pending.seconds;
+     row.status=t('Пробный режим','Trial active');
+    }
+    await checkSites();
+    phase='site-trial';
+    showSites(t('Проверьте связь с обеих площадок. До автоматического возврата','Check connectivity at both sites. Automatic rollback in'),
+     button('site-keep',t('Подтвердить обе стороны','Confirm both sites'),true)+button('site-undo',t('Отменить','Undo')),true);
+    const deadline=Math.min(...pair.filter(r=>r.trial).map(r=>r.deadline));
+    const tick=()=>{
+     if(!active())return clearInterval(clock);
+     const left=Math.max(0,Math.ceil((deadline-Date.now())/1000));
+     root.querySelector('[data-site-clock]').textContent=left+t(' с',' s');
+     if(left<1)void finishSites(false);
+    };
+    bind('site-keep',()=>finishSites(true));bind('site-undo',()=>finishSites(false));
+    clock=setInterval(tick,500);tick();
+   }catch(e){if(active())await finishSites(false,e)}
+  }
+  async function finishSites(keep,error){
+   if(!active()||!['site-trial','site-apply'].includes(phase))return;
+   phase='site-finishing';clearInterval(clock);showSites(t('Сверяю результат…','Verifying result…'));
+   if(keep)try{await checkSites()}catch(e){error=e;keep=false}
+   for(const row of pair){
+    if(!active()||!row.trial)continue;
+    current=row;
+    try{
+     if(keep&&Date.now()+2000>=row.deadline){keep=false;error=Error(uncertain)}
+     const answer=await request('/api/fleet-decision',{...scope(row),id:row.trial,decision:keep?'confirm':'undo'});
+     if(answer?.ok!==true)throw Error(uncertain);
+     const v=await read(row);
+     if(v.pending)throw Error(uncertain);
+     verifySite(row,v,!keep);
+     row.status=keep?t('Сохранено','Saved'):t('Возвращено','Reverted');
+    }catch(e){row.status=uncertain;error=e;keep=false}
+   }
+   siteDone(error?error.message+' '+uncertain:keep?t('Параметры сверены. Проверьте одобрения, доступ клиентов и обратный маршрут.','Settings verified. Check subnet approvals, client access and return routing.'):t('Пробные изменения отменены.','Trial changes reverted.'),!!error);
+  }
+
   function syncLabel(){
    return syncFrom?'<p class="note" data-sync-source>'+t('Синхронизация с роутером','Synchronizing from')+' <bdi>'+E(label(syncFrom.node))+'</bdi>. '+
     t('Разовая синхронизация четырёх параметров. Перед каждым применением панель заново сверит источник.','One-time sync of four settings. The source will be checked again before each change.')+'</p>':'';
@@ -116,6 +270,10 @@ const fleetBatch=(()=>{
     '<div class="form-actions">'+button('review',t('Проверить изменения','Review changes'),true)+'</div>':
     '<p class="note">'+t('Нет доступных роутеров. На нужном роутере откройте «Доступ к роутеру» и проверьте роль этой панели.','No eligible routers. Open Router access on the destination and check the role granted to this panel.')+'</p>')+'</section>';
    if(!nodes.length)return;
+   if(sources.length>=2){
+    root.querySelector('.fleet-control').insertAdjacentHTML('afterbegin','<div class="form-actions">'+button('sites',t('Связь двух сетей · Site-to-Site','Connect two sites · Site-to-Site'))+'</div>');
+    bind('sites',siteForm);
+   }
    decorateFields(root);
    const source=root.querySelector('[data-template-source]');
    const note=root.querySelector('[data-template-note]');

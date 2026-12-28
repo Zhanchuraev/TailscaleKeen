@@ -47,7 +47,7 @@ const pathChoicePanel=(()=>{
   try{
    const res=await post(body);
    if(!valid(s))return;
-   if(['preview','preview_lan'].includes(body.action))s.preview={...res,...body};
+   if(['preview','preview_lan','preview_group'].includes(body.action))s.preview={...res,...body};
    else{
     s.edit=s.preview=null;
     s.value=body.action==='view'?res:await post({action:'view'});
@@ -57,7 +57,7 @@ const pathChoicePanel=(()=>{
    render(s);
   }catch(err){
    if(!valid(s))return;
-   if(['preview','preview_lan'].includes(body.action)&&s.edit){render(s);$('[data-path-error]',s.root).textContent=reason(err.message)}
+   if(['preview','preview_lan','preview_group'].includes(body.action)&&s.edit){render(s);$('[data-path-error]',s.root).textContent=reason(err.message)}
    else{
     clearInterval(s.clock);
     s.root.innerHTML=`<p role="alert">${E(reason(err.message))}</p><button class="secondary" data-path-retry>${refresh}</button>`;
@@ -74,11 +74,12 @@ const pathChoicePanel=(()=>{
   if(!row)return '';
   const back=`<button class="secondary" type="button" data-path-back>${cancel}</button>`;
   if(p)return `<div class="rec-pane"><h2>${E(p.prefix)} · ${label(p.mode)}</h2>
-    ${p.routes?p.routes.map(r=>`<p>${E(r.ip)} (${E(r.bridge)}) → <strong>${E(r.after||auto)}</strong> → ${E(p.target)}<br><span class="small muted">${t('Сейчас','Currently')} · ${E(r.before)}${p.failover?' · '+t('Резерв','Standby')+' · '+E(p.backup):''}</span></p>`).join(''):`<p>${E(p.target)} · ${E(p.before)} → ${E(p.after||auto)}</p>`}
+    ${p.group?`<p>${p.mode==='auto'?t('Отключить наследование','Stop inheritance'):t('Наследование для текущих и будущих участников','Inherit for current and future members')} · <strong>${E(p.group)}</strong></p>`:''}
+   ${p.routes?p.routes.map(r=>`<p>${E(r.ip)} (${E(r.bridge)}) → <strong>${E(r.after||auto)}</strong> → ${E(p.target)}<br><span class="small muted">${t('Сейчас','Currently')} · ${E(r.before)}${p.failover?' · '+t('Резерв','Standby')+' · '+E(p.backup):''}</span></p>`).join(''):`<p>${E(p.target)} · ${E(p.before)} → ${E(p.after||auto)}</p>`}
     ${p.routes?`<p class="muted">${t('Проверка ping идёт с роутера. Для ZeroTier нужны работающий доступ из LAN и обратный маршрут или NAT.','Ping runs on the router. ZeroTier needs working LAN forwarding and a return route or NAT.')}</p>`:''}
     <p>${t('Если узел перестанет отвечать или вы не подтвердите выбор за 45 секунд, панель вернёт прежний приоритет.','The panel restores the previous preference if the host stops replying or you do not confirm within 45 seconds.')}</p>
     <div class="actions"><button data-path-try>${t('Проверить на роутере','Try on router')}</button>${back}</div></div>`;
-  const opts=['ts','zt','auto'].filter(m=>s.lan?m!=='auto'||s.clients.some(c=>s.saved[c.key]):m!==(row.mode||'auto'));
+  const opts=['ts','zt','auto'].filter(m=>s.lan?m!=='auto'||s.clients.some(c=>s.saved[c.key])||(s.value.groups||[]).some(g=>g.prefix===row.ts):m!==(row.mode||'auto'));
   return `<form id="path-edit" class="rec-pane"><h2>${E(row.ts)}</h2>
    ${s.lan?clientPicker(s):''}
    <label>${t('Приоритет','Preference')}<select name="mode">${opts.map(m=>`<option value="${m}" ${m===s.mode?'selected':''}>${label(m)}</option>`).join('')}</select></label>
@@ -94,14 +95,15 @@ const pathChoicePanel=(()=>{
    <div class="actions"><button type="button" class="text-link" data-path-group="">${t('Выбрать всех','Select all')}</button>
    ${groups.map(g=>`<button type="button" class="text-link" data-path-group="${E(g)}">${E(g)}</button>`).join('')}</div>
    ${s.clients.map(c=>`<label class="check-row"><input type="checkbox" name="client" value="${E(c.key)}" ${s.selected.includes(c.key)?'checked':''}><span>${E(c.ip)} · ${E(c.bridge)} · ${label(s.saved[c.key]?.mode)}<br><span class="small muted">${E(c.mac)} ${E(c.group||'')}</span></span></label>`).join('')}
-   <p class="muted">${t('Изменения затронут только отмеченные устройства. Состав группы фиксируется при сохранении.','Only selected clients change. Group membership is captured when saving.')}</p>`;
+   ${groups.length?`<label>${t('Применять правило','Apply preference')}<select name="inherit"><option value="">${t('Только отмеченным клиентам','Selected clients only')}</option>${groups.map(g=>`<option value="${E(g)}" ${g===s.group?'selected':''}>${t('Группа','Group')} · ${E(g)}</option>`).join('')}</select></label>
+   <p class="muted">${t('Группа включает и будущих участников с доступом к подсети. Индивидуальные правила важнее. Привязка по имени группы.','Includes future members with subnet access. Individual preferences take priority. Groups match by name.')}</p>`:''}`;
  }
  function clientRules(v){
   const rules=v.client_rules||[];
   const state=ok=>ok?t('доступен','up'):t('нет ответа','no reply');
   return `<h2>${t('Клиенты LAN','LAN clients')} · ${rules.length}</h2>
    ${rules.length?`<div class="table-wrap"><table class="table"><thead><tr><th>${t('Клиент','Client')}</th><th>${t('Текущий путь','Current path')}</th><th>${t('Основной путь','Primary path')}</th><th>${t('Резерв','Standby')}</th></tr></thead><tbody>
-   ${rules.map(r=>`<tr><td>${E(r.ip)} · ${E(r.bridge)}<div class="small muted">${E(r.mac)}</div></td><td>${r.active?label(r.active):t('Приостановлен','Suspended')} → ${E(r.prefix)}<div class="small muted">${t('Узел проверки','Test host')} · ${E(r.target)}</div></td><td>${label(r.mode)}${r.failover&&r.checked?' · '+state(r.primary_up):''}</td><td>${r.failover?label(r.mode==='ts'?'zt':'ts')+(r.checked?' · '+state(r.backup_up):''):'—'}</td></tr>`).join('')}
+   ${rules.map(r=>`<tr><td>${E(r.ip)} · ${E(r.bridge)}<div class="small muted">${E(r.mac)} ${r.inherited?t('· Группа','· Group'):''}</div></td><td>${r.active?label(r.active):t('Приостановлен','Suspended')} → ${E(r.prefix)}<div class="small muted">${t('Узел проверки','Test host')} · ${E(r.target)}</div></td><td>${label(r.mode)}${r.failover&&r.checked?' · '+state(r.primary_up):''}</td><td>${r.failover?label(r.mode==='ts'?'zt':'ts')+(r.checked?' · '+state(r.backup_up):''):'—'}</td></tr>`).join('')}
    </tbody></table></div>`:''}
    <p class="muted">${t('Для выбора клиентов разрешите им эту подсеть в разделе','Grant clients access to this subnet under')} <a href="#lan-access">${t('Доступ устройств','Device access')}</a>.</p>`;
  }
@@ -121,6 +123,7 @@ const pathChoicePanel=(()=>{
    ${items?`<div class="table-wrap"><table class="table"><thead><tr><th>Tailscale</th><th>ZeroTier</th><th>${t('Приоритет роутера','Router preference')}</th><th></th></tr></thead><tbody>${items}</tbody></table></div>`:`<p class="empty">${t('Пересечений не найдено','No overlapping routes found')}</p>`}
    ${!busy&&rows.length>size?`<div class="actions"><button class="secondary" data-path-prev ${!s.offset?'disabled':''}>${t('Назад','Previous')}</button> ${s.offset+1}–${Math.min(rows.length,s.offset+size)} <button class="secondary" data-path-next ${s.offset+size>=rows.length?'disabled':''}>${t('Далее','Next')}</button></div>`:''}
    <p class="muted">${t('Для выбора нужны одинаковые частные IPv4-подсети от /16 до /32 без пересечений с локальной сетью. Сохранено','Choose identical private IPv4 prefixes from /16 to /32 without local network overlap. Saved')} ${E(v.saved)} / ${E(v.limit)}. ${v.ipv6?'':t('IPv6 не проверен.','IPv6 was not checked.')}</p>
+   ${!busy?(v.groups||[]).map(g=>`<div class="actions"><strong>${E(g.group)}</strong> · ${E(g.prefix)} · ${label(g.mode)} · ${E(g.members)} ${g.inactive?`<button class="text-link" data-path-drop="${E(g.key)}">${t('Удалить неактивное правило','Remove inactive rule')}</button>`:`<button class="text-link" data-path-modify="${E(g.key)}">${t('Изменить правило группы','Edit group rule')}</button>`}</div>`).join(''):''}
    ${!busy?clientRules(v):''}
    ${Object.entries(v.inactive||{}).map(([key,m])=>`<div class="actions">${E(key)} · ${label(m)} · ${t('Путь недоступен','Path unavailable')} ${busy?'':`<button class="text-link" data-path-forget="${E(key)}">${t('Удалить приоритет','Forget preference')}</button>`}</div>`).join('')}`;
   decorateFields(root);
@@ -137,15 +140,27 @@ const pathChoicePanel=(()=>{
    $('#path-edit input',root).focus();
   });
   click('lan',b=>{
-   s.edit=rows[Number(b.dataset.pathLan)];s.lan=true;
+   s.edit=rows[Number(b.dataset.pathLan)];s.lan=true;s.group='';
    s.clients=v.clients[s.edit.ts];s.saved=Object.fromEntries((v.client_rules||[]).map(r=>[r.key,r]));
    s.selected=s.clients.length===1?[s.clients[0].key]:[];
    const current=s.saved[s.selected[0]];
    s.ip=current?.target||'';s.mode=current?.mode||'ts';s.failover=current?.failover||false;
    render(s);$('#path-edit input',root).focus();
   });
+  click('drop',b=>{
+   const key=b.dataset.pathDrop;
+   if(window.confirm(t('Удалить привязку группы?','Remove group preference?')))void send(s,{action:'forget_group',key,revision:v.revision});
+  });
+  click('modify',b=>{
+   const g=v.groups.find(g=>g.key===b.dataset.pathModify);
+   s.edit=rows.find(row=>row.ts===g.prefix&&row.zt===g.prefix);
+   if(!s.edit)return;
+   s.group=g.group;s.selected=[];s.lan=true;s.clients=v.clients[g.prefix];s.saved=Object.fromEntries((v.client_rules||[]).map(r=>[r.key,r]));
+   s.ip=g.target;s.mode=g.mode;s.failover=g.failover;render(s);$('#path-edit',root).scrollIntoView();
+  });
   click('group',b=>{
    const name=b.dataset.pathGroup;
+   const inherit=$('[name=inherit]',root);if(inherit){inherit.value='';inherit.dispatchEvent(new Event('change',{bubbles:true}))}
    $$('input[name=client]',root).forEach((el,i)=>el.checked=!name||s.clients[i].group===name);
   });
   click('back',()=>{s.preview=s.edit=null;render(s)});
@@ -166,6 +181,17 @@ const pathChoicePanel=(()=>{
     f.elements.failover.disabled=auto;
     if(auto)f.elements.failover.checked=false;
    };
+   const inherit=f.elements.inherit;
+   if(inherit){
+    const select=()=>{
+     s.group=inherit.value;
+     $$('input[name=client]',root).forEach((el,i)=>{
+      el.disabled=!!s.group;
+      if(s.group)el.checked=s.clients[i].group===s.group&&(!s.saved[el.value]||s.saved[el.value].inherited);
+     });
+    };
+    inherit.addEventListener('change',select);select();
+   }
    f.elements.mode.addEventListener('change',sync);sync();
   }
   if(f)f.onsubmit=e=>{
@@ -173,10 +199,15 @@ const pathChoicePanel=(()=>{
    const body={action:'preview',prefix:s.edit.ts,mode:s.mode,target:s.ip,revision:v.revision};
    if(s.lan){
     s.selected=$$('input[name=client]:checked',root).map(el=>el.value);s.failover=f.elements.failover.checked;
-    if(!s.selected.length||s.mode==='auto'&&s.selected.some(k=>!s.saved[k])){
+    if(s.group){
+     if(!s.selected.length||s.mode==='auto'&&!(v.groups||[]).some(g=>g.prefix===body.prefix&&g.group===s.group)){
+      $('[data-path-error]',root).textContent=t('Нет подходящих участников или группового правила для сброса.','No eligible members or group rule to reset.');return;
+     }
+     Object.assign(body,{action:'preview_group',group:s.group,failover:s.failover});
+    }else if(!s.selected.length||s.mode==='auto'&&s.selected.some(k=>!s.saved[k]||s.saved[k].inherited)){
      $('[data-path-error]',root).textContent=t('Выберите клиентов. Для сброса отметьте только клиентов с сохранённым приоритетом.','Select clients. To reset, select only clients with saved preferences.');return;
     }
-    Object.assign(body,{action:'preview_lan',clients:s.selected,failover:s.failover});
+    if(!s.group)Object.assign(body,{action:'preview_lan',clients:s.selected,failover:s.failover});
    }
    void send(s,body);
   };

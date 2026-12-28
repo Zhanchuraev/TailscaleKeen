@@ -14,6 +14,7 @@ async function api(url,body,signal){
  let d;try{d=await r.json()}catch{throw Error(uiText("Роутер вернул неполный ответ. Проверьте соединение."))}
  if(!r.ok){if(r.status===401&&!url.endsWith('/login')&&!credentialsBusy&&session.authenticated){session.authenticated=false;void boot()}const error=Error(panelMessage(d.error)||uiText("Не удалось выполнить запрос"));error.status=r.status;error.otp=d.otp_required===true;
   if(url==='/api/actions/plan'&&r.status===409&&body?.action==='public_routes')error.routeConflict=d.route_conflict;
+  if(url==='/api/actions/plan'&&body?.action==='fleet-control'&&body?.params?.action==='site'&&r.status===409)error.siteReady=d.error==='Обе настройки и объявление этой площадки уже действуют.';
   throw error}
  return d
 }

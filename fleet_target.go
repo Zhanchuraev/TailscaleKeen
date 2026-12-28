@@ -168,7 +168,7 @@ func (s *Service) executeFleetTicket(snap M, t *fleetTicket) (*fleetControlRespo
 		trial = &fleetTrial{ID: t.id, Owner: t.source, Realm: realm, Action: t.action, Undo: t.undo}
 		// Keep the trial readable by older panels. The inverse remains an
 		// ordinary network action with the same crash-recovery semantics.
-		if t.action == "revert" || t.action == "group" {
+		if t.action == "revert" || t.action == "group" || t.action == "site" {
 			trial.Action = gs(t.undo, "kind")
 		}
 		// A crash before successful completion has no grace period.

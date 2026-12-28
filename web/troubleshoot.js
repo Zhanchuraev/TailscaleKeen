@@ -165,6 +165,33 @@ const troublePanel=(function(){
    ${slow.length?`<p class="note warn">${t('Долгое ожидание','Slow stages')} · ${slow.map(([,label])=>label).join(', ')}</p>`:''}
    <p class="muted small">${t('Интерфейс определён по исходному адресу. Прозрачный прокси может изменить дальнейший путь. Задержка ответа не измеряет скорость загрузки.','The source address identifies the interface. A transparent proxy may change the onward path. Response time does not measure download speed.')}</p></div>`;
  }
+ function disconnectEvidence(events){
+  if(!Array.isArray(events))return '';
+  const reason={
+   stopped:t('Клиенту задана остановка. Проверьте управление службой.','The client was instructed to stop. Check service controls.'),
+   login:t('Нужны вход или одобрение устройства. Проверьте авторизацию.','Sign-in or device approval required. Check authentication.'),
+   expired:t('Ключ истёк. Проверьте срок действия и часы роутера.','Key expired. Check its expiry and the router clock.'),
+   process:t('Сменился процесс tailscaled. Проверьте журнал перезапусков.','The tailscaled process changed. Check restart logs.'),
+   starting:t('Клиент запускался. Проверьте журнал службы.','The client was starting. Check service logs.'),
+   uplink:t('Одновременно отключились внешние интерфейсы. Проверьте WAN и резервирование.','Uplinks disconnected at the same time. Check WAN and failover.'),
+   dns:t('В предупреждении клиента указан DNS. Проверьте разрешение имён.','The client mentioned DNS in a warning. Check name resolution.'),
+   derp:t('В предупреждении клиента указан DERP. Проверьте доступ к ретрансляторам.','The client mentioned DERP in a warning. Check relay reachability.'),
+   ram:t('Мало свободной памяти. Проверьте системный журнал и процессы.','Low available memory. Check system logs and processes.'),
+   cpu:t('Высокая загрузка CPU. Сверьте фоновые задачи.','High CPU usage. Review background work.'),
+   temperature:t('Высокая температура. Проверьте охлаждение.','High temperature. Check cooling.'),
+   unknown:t('Причина неизвестна. Сверьте журнал клиента и роутера в это время.','Cause unknown. Compare client and router logs at this time.')
+  };
+  return `<section data-disconnects><h3>${t('Возможные причины обрыва','Possible causes of disconnection')}</h3>
+   <p class="muted small">${t('До 32 переходов этого роутера в офлайн за выбранный период с запуска панели. Признаки в ту же минуту помогают проверке, но не доказывают причину. Пропуски не считаются обрывом.','Up to 32 offline transitions for this router in the selected period since startup. Same-minute signals are clues only. Gaps do not count as outages.')}</p>
+   ${events.length?events.map((event,i)=>{
+    const outcome=event.recovered?t('Восстановлено','Recovered')+' · '+date(event.recovered):event.interrupted?t('Наблюдение прервано','Observation interrupted'):t('Восстановление не подтверждено','Recovery unconfirmed');
+    return `<details ${i?'':'open'}><summary>${E(date(event.at))} · ${E(outcome)}</summary>
+     <ul>${event.signs.map(k=>{
+      const metric=k==='uplink'?Number(event.wan_lost):k==='cpu'||k==='ram'?(Number(event[k])/100).toLocaleString(panelLanguage)+' %':k==='temperature'?(Number(event.temperature)/10).toLocaleString(panelLanguage)+' °C':'';
+      return `<li>${metric?E(metric)+' · ':''}${E(Object.hasOwn(reason,k)?reason[k]:reason.unknown)}</li>`;
+     }).join('')}</ul></details>`;
+   }).join(''):t('Нет переходов с соседними замерами.','No transitions between adjacent samples.')}</section>`;
+ }
  function continuity(x){
   const u=x.outages,j=x.continuity,a=x.archive;
   if(!j||!u)return '';
@@ -191,6 +218,7 @@ const troublePanel=(function(){
   const providers=j.providers.map(r=>'<li>'+E(r.name)+' · '+t('Подключено','Connected')+' '+r.connected+' / '+r.samples+' · '+t('Обрывы','Drops')+' '+r.drops+(r.changed?' · '+t('Смена состояния','State changed')+' '+E(date(r.changed)):'')+history(r.rate)+'</li>').join('');
   const events=j.changes.map(r=>'<li>'+E(date(r.at))+' · '+E(r.name)+' · '+path(r.from)+' → '+path(r.to)+'</li>').join('');
   return '<section data-continuity><h3>'+t('Связь Tailscale','Tailscale connectivity')+'</h3><ul>'+lines.map(s=>'<li>'+E(s)+'</li>').join('')+'</ul>'+
+   disconnectEvidence(x.disconnects)+
    '<h3>'+t('Внешние подключения','Uplinks')+'</h3><p class="muted small">'+t('Состояние интерфейсов по данным роутера с запуска панели. Доступность интернета проверьте запросом к сайту.','Interface state reported by the router since panel startup. Check internet reachability with a website test.')+'</p>'+
    (providers?'<ul>'+providers+'</ul>':t('Нет данных','No data'))+
    '<h3>'+t('Смена пути к узлам','Peer path changes')+' · '+j.changes.length+'</h3><p class="muted small">'+t('До 96 переходов между соседними минутными замерами активной связи с запуска панели.','Up to 96 changes between consecutive active samples one minute apart since startup.')+'</p>'+(events?'<ul>'+events+'</ul>':'')+'</section>';

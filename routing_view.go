@@ -134,6 +134,7 @@ const routingHTML = `
  <form id="routing-site" autocomplete="off" aria-labelledby="routing-site-title">
   <h2 id="routing-site-title" tabindex="-1">{{.Text "Связь сетей · Site-to-Site" "Connect networks · Site-to-Site"}}</h2>
   <p>{{.Text "Укажите две непересекающиеся подсети IPv4. Панель подготовит настройки только для этого роутера." "Enter two non-overlapping IPv4 subnets. The panel prepares changes for this router only."}}</p>
+  <p><a href="#fleet">{{.Text "Обе площадки → Мои роутеры → Групповая настройка → Site-to-Site" "Both sites → My routers → Group settings → Site-to-Site"}}</a></p>
   <input type="hidden" name="mode" value="site" hidden>
   <label>{{.Text "Локальная подсеть IPv4" "Local IPv4 subnet"}}<input type="text" name="local" required list="routing-lan" spellcheck="false" maxlength="64" placeholder="192.168.10.0/24" value="{{if eq .Mode "site"}}{{.Local}}{{end}}"></label>
   <label>{{.Text "Удалённая подсеть IPv4" "Remote IPv4 subnet"}}<input type="text" name="remote" required spellcheck="false" maxlength="64" placeholder="192.168.20.0/24" value="{{.Remote}}"></label>

@@ -1,4 +1,4 @@
-// The local client is the only vantage point. Never infer links between remote peers.
+// Each tree has exactly one observer. Never infer a third link from two spokes.
 const topologyPanel=(()=>{
  const t=(ru,en)=>panelLanguage==='en'?en:ru;
  const title=p=>p?.HostName||p?.DNSName||p?.TailscaleIPs?.[0]||'—';
@@ -6,7 +6,9 @@ const topologyPanel=(()=>{
  const key=p=>String(p.ID);
  const size=8;
  let epoch='',samples=new Map(),request=null,selected='',offset=0,measurement='',root=null;
+ let remoteRequest=null,remoteTimer,remoteRealm='',remoteData=null,remoteOffset=0;
  function reset(){
+  clearRemote();
   request?.abort();request=null;root=null;samples.clear();epoch=selected=measurement='';offset=0;
  }
  function view(){
@@ -32,7 +34,89 @@ const topologyPanel=(()=>{
     <button type="button" id="topo-ping">${t('Проверить задержку','Check latency')}</button></div>
     <p role="status" id="topo-result"></p>
    </div>
+   ${session.role==='viewer'?'':`<section id="topo-remote">
+    <h2>${t('Связи других роутеров','Connections from other routers')}</h2>
+    <p class="muted small">${t('На удалённом роутере разрешите этому узлу управление и «Связи на карте». По запросу показываются только общие устройства. Указан путь со стороны выбранного роутера, без проверки обратного направления.','On the remote router, grant this node admin and Map connections permissions. Only shared devices appear on request. Paths are observed by the selected router. The reverse direction is unverified.')}</p>
+    <div class="topo-filters">
+     <button id="topo-find" type="button">${t('Найти панели','Find panels')}</button>
+     <select id="topo-source" hidden aria-label="${t('Удалённый роутер','Remote router')}"></select>
+     <button id="topo-read" type="button" hidden>${t('Показать связи','Show connections')}</button>
+    </div>
+    <p id="topo-feedback" role="status"></p>
+    <div id="topo-observed" hidden>
+     <input id="topo-query" class="search" type="search" maxlength="160" placeholder="${t('Имя или IP-адрес','Name or IP address')}" aria-label="${uiText('Поиск')}">
+     <div id="topo-links"></div>
+     <div class="actions" id="topo-move"><button id="topo-before" type="button">${t('Назад','Back')}</button>
+      <span id="topo-total"></span><button id="topo-after" type="button">${t('Далее','Next')}</button></div>
+    </div>
+   </section>`}
   </section>`;
+ }
+ const remotePeer=id=>data.tailscale.peers.find(p=>key(p)===id&&p.Online&&!p.Expired);
+ function clearRemote(keep=false,message=''){
+  remoteRequest?.abort();remoteRequest=null;remoteData=null;remoteOffset=0;clearTimeout(remoteTimer);
+  if(!keep)remoteRealm='';
+  if(!root?.isConnected||!$('#topo-remote'))return;
+  if(!keep){
+   $('#topo-source').replaceChildren();$('#topo-source').hidden=$('#topo-read').hidden=true;
+  }
+  $('#topo-find').disabled=!data.tailscale.online||!epoch;
+  $('#topo-source').disabled=$('#topo-read').disabled=false;
+  $('#topo-feedback').textContent=message;
+  $('#topo-observed').hidden=true;$('#topo-links').replaceChildren();$('#topo-query').value='';
+ }
+ async function readRemote(find){
+  if(remoteRequest||!epoch||!data.tailscale.online)return;
+  const source=$('#topo-source').value;
+  clearRemote(!find);
+  if(!find&&(!remoteRealm||!remotePeer(source)))return clearRemote(false,t('Обновите список панелей.','Refresh the panel list.'));
+  const ctrl=remoteRequest=new AbortController(),timer=setTimeout(()=>ctrl.abort(),find?45000:20000);
+  $('#topo-find').disabled=$('#topo-source').disabled=$('#topo-read').disabled=true;
+  $('#topo-feedback').textContent=t('Получение данных…','Requesting data…');
+  try{
+   const v=find?await api('/api/fleet',undefined,ctrl.signal):await api('/api/fleet-extra',{source,realm:remoteRealm,kind:'topology',params:{action:'paths'}},ctrl.signal);
+   if(ctrl!==remoteRequest||!root?.isConnected)return;
+   if(find){
+    if(!v.ready||!v.realm||v.self?.id!==key(data.tailscale.self))throw Error();
+    const sources=v.peers.filter(r=>r.status==='ready'&&r.online&&r.role==='admin'&&r.extras?.topology===true&&remotePeer(r.id));
+    const limited=v.truncated?t(' Проверена только часть роутеров.',' Only a subset of routers was checked.'):'';
+    if(!sources.length)return clearRemote(false,t('Нет доступных источников. Проверьте права, версию и состояние удалённых панелей.','No available sources. Check permissions, versions and remote panel status.')+limited);
+    remoteRealm=v.realm;
+    for(const r of sources)$('#topo-source').add(new Option(title(remotePeer(r.id))+' · '+ip(remotePeer(r.id)),r.id));
+    $('#topo-source').hidden=$('#topo-read').hidden=false;
+    $('#topo-feedback').textContent=t('Доступные панели','Available panels')+' · '+sources.length+limited;
+   }else{
+    if(v.epoch!==epoch||v.from!==source||!remotePeer(source)||!Array.isArray(v.rows)||!v.at)throw Error();
+    remoteData=v;
+    $('#topo-observed').hidden=false;
+    $('#topo-feedback').textContent=new Date(v.at*1000).toLocaleTimeString()+' · '+(v.partial?t('Неполный снимок','Partial snapshot'):t('Снимок на минуту','Snapshot valid for one minute'));
+    drawRemote();
+    remoteTimer=setTimeout(()=>clearRemote(true,t('Снимок устарел. Повторите запрос.','Snapshot expired. Request again.')),60000);
+   }
+  }catch{if(remoteRequest===ctrl)clearRemote(false,t('Данные недоступны. Проверьте доступ и повторите поиск.','Data unavailable. Check access and find panels again.'))}
+  finally{
+   clearTimeout(timer);
+   if(remoteRequest===ctrl){remoteRequest=null;$('#topo-find').disabled=$('#topo-source').disabled=$('#topo-read').disabled=false}
+  }
+ }
+ function drawRemote(){
+  if(!remoteData)return;
+  const source=remotePeer(remoteData.from),visible=new Map(data.tailscale.peers.map(p=>[key(p),p]));
+  if(!source)return clearRemote(false,t('Роутер недоступен.','Router unavailable.'));
+  const labels={direct:t('Напрямую','Direct'),derp:'DERP',relay:'Peer Relay',idle:t('Без обмена','Idle'),unknown:t('Путь неизвестен','Unknown path'),offline:t('Не в сети','Offline'),expired:t('Ключ истёк','Key expired')};
+  const filter=$('#topo-query').value.trim().toLowerCase();
+  const rows=remoteData.rows.filter(r=>visible.has(r.id)&&r.id!==remoteData.from&&Object.hasOwn(labels,r.state)&&
+   (title(visible.get(r.id))+' '+(visible.get(r.id).TailscaleIPs||[]).join(' ')).toLowerCase().includes(filter));
+  remoteOffset=Math.min(remoteOffset,Math.max(0,Math.floor((rows.length-1)/size)*size));
+  const page=rows.slice(remoteOffset,remoteOffset+size);
+  $('#topo-links').innerHTML=`<div class="topo-hub"><bdi>${E(title(source))}</bdi> · ${E(ip(source))}</div>`+
+   (page.length?`<div class="topo-tree">${page.map(({id,state})=>`<div class="topo-leaf topo-${state==='expired'?'offline':state}">
+     <span class="topo-wire" aria-hidden="true"></span><div class="topo-observation"><bdi>${E(title(visible.get(id)))}</bdi><small>${E(ip(visible.get(id)))}</small><span class="topo-path">${labels[state]}</span></div></div>`).join('')}</div>
+     <p class="muted small">${t('Пунктир означает, что активный путь не подтверждён.','A dashed line means there is no confirmed active path.')}</p>`:
+     `<p>${t('Нет совпадающих устройств.','No matching devices.')}</p>`);
+  $('#topo-move').hidden=rows.length<=size;
+  $('#topo-before').disabled=!remoteOffset;$('#topo-after').disabled=remoteOffset+size>=rows.length;
+  $('#topo-total').textContent=`${remoteOffset+1}–${remoteOffset+page.length} / ${rows.length}`;
  }
  const current=()=>data.tailscale.peers.find(p=>key(p)===selected);
  function select(id){
@@ -44,7 +128,9 @@ const topologyPanel=(()=>{
   const ts=data.tailscale,now=performance.now();
   if(epoch!==ts.monitor_epoch||!ts.online){
    select('');samples.clear();epoch=ts.monitor_epoch;offset=0;
+   clearRemote();
   }
+  drawRemote();
   const next=new Map();
   if(ts.online)for(const p of ts.peers){
    const prev=samples.get(key(p)),elapsed=prev?(now-prev.now)/1000:0;
@@ -114,6 +200,14 @@ const topologyPanel=(()=>{
  }
  function bind(){
   root=$('#topo');
+  if($('#topo-remote')){
+   $('#topo-find').onclick=()=>readRemote(true);
+   $('#topo-read').onclick=()=>readRemote(false);
+   $('#topo-source').onchange=()=>clearRemote(true);
+   $('#topo-query').oninput=()=>{remoteOffset=0;drawRemote()};
+   $('#topo-before').onclick=()=>{remoteOffset-=size;drawRemote()};
+   $('#topo-after').onclick=()=>{remoteOffset+=size;drawRemote()};
+  }
   $('#topo-tree').onclick=e=>{
    const b=e.target.closest('[data-topo-id]');if(!b)return;
    select(b.dataset.topoId);draw();

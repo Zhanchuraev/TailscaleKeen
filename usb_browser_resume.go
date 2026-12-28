@@ -9,12 +9,16 @@ import (
 	"strconv"
 )
 
-// A browser transfer is tied to one login, immutable File object and target.
-// A random nonce stays in the live dialog, never in the query, URL or logs.
-// After closing it, only explicit removal of the hidden partial is offered.
+// The original mode remains tied to one login and its random nonce.
+// The opt-in persistent mode binds the owner and selected file digest.
 type usbBrowserUpload struct {
 	offset int64
 	stream io.ReadCloser
+	digest string
+}
+
+func usbSavedUploadScope(session *Session, token string, size int64) string {
+	return policyRevision(M{"user": session.user, "sha256": token, "size": size, "kind": "browser-upload-v2"})
 }
 
 func usbUploadScope(session *Session, token string, size int64) string {
@@ -29,7 +33,8 @@ func validUSBUpload(session *Session, v usbVolume, dir, name, token string, size
 func (a *App) uploadOffset(session *Session, v usbVolume, p M) (M, error) {
 	dir, name, token := gs(p, "path"), gs(p, "name"), gs(p, "token")
 	size, ok := nativeInteger(p["size"], 1, int(dropMax))
-	if len(p) != 6 || !ok || !validUSBUpload(session, v, dir, name, token, int64(size)) {
+	saved := p["persist"] == true
+	if !saved && len(p) != 6 || saved && (session.user == "" || len(p) != 9 || !usbIdentity.MatchString(gs(p, "id")) || !usbIdentity.MatchString(gs(p, "stamp"))) || !ok || !validUSBUpload(session, v, dir, name, token, int64(size)) {
 		return nil, E("usb_invalid")
 	}
 	if a.svc.dropSaving.Load() {
@@ -40,13 +45,19 @@ func (a *App) uploadOffset(session *Session, v usbVolume, p M) (M, error) {
 		return nil, E("usb_exists", 409)
 	}
 	realm := usbUploadScope(session, token, int64(size))
+	if saved {
+		realm = usbSavedUploadScope(session, token, int64(size))
+	}
 	key := usbCheckpointPath(a.svc.state, session.user, realm, v.ID, dir, name, nil)
 	meta := readJSON(key)
+	if saved && !usbSavedUploadMatches(v, dir, key, session.user, p, meta) {
+		return nil, E("usb_upload_mismatch", 409)
+	}
 	if len(meta) == 0 {
 		return M{"offset": 0}, nil
 	}
 	offset, ok := nativeInteger(meta["offset"], 0, size-1)
-	if !ok || gs(meta, "kind") != "browser" {
+	if !ok || gs(meta, "kind") != "browser" && !saved {
 		return nil, E("usb_checkpoint", 409)
 	}
 	return M{"offset": offset}, nil
@@ -63,11 +74,19 @@ func (a *App) uploadChunk(ctx context.Context, r *http.Request, v usbVolume, p M
 		return E("usb_invalid")
 	}
 	realm := usbUploadScope(session, token, total)
+	var digest string
+	if values := r.Header.Values("X-USB-Persist"); len(values) > 0 {
+		if len(values) != 1 || values[0] != "sha256" || session.user == "" {
+			return E("usb_invalid")
+		}
+		realm = usbSavedUploadScope(session, token, total)
+		digest = token
+	}
 	ctx, cancel := context.WithDeadline(ctx, session.expires)
 	defer cancel()
 	stop := context.AfterFunc(session.lifetime, cancel)
 	defer stop()
 	job := &usbFetchJob{total: total, received: offset, phase: "running"}
-	body := &usbFetchBody{ctx: ctx, job: job, tag: realm, incoming: &usbBrowserUpload{offset, r.Body}}
+	body := &usbFetchBody{ctx: ctx, job: job, tag: realm, incoming: &usbBrowserUpload{offset, r.Body, digest}}
 	return a.usbResumeFile(v, dir, name, session.user, realm, nil, body)
 }

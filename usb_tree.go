@@ -157,6 +157,11 @@ func (w *usbTreeWriter) add(name string, dir bool, size int64, open func() (io.R
 // Lock only the final rename. No network I/O while the share registry or
 // the account profile is held; both are rechecked before publication.
 func (a *App) usbOutput(ctx context.Context, v usbVolume, dest string, run func(*os.File, func(func() error) error) error) error {
+	return a.usbOutputMode(ctx, v, dest, false, run)
+}
+
+// Only an explicitly reviewed mirror can exchange an existing directory.
+func (a *App) usbOutputMode(ctx context.Context, v usbVolume, dest string, exchange bool, run func(*os.File, func(func() error) error) error) error {
 	s := a.svc
 	if !s.dropSaving.CompareAndSwap(false, true) {
 		return E(dropUSBBusy, 429)
@@ -182,10 +187,15 @@ func (a *App) usbOutput(ctx context.Context, v usbVolume, dest string, run func(
 	}
 	fd, err := syscall.Openat(int(parent.Fd()), path.Base(dest), usbOPath|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
 	if err == nil {
+		st, safe := v.safeFD(fd)
 		syscall.Close(fd)
-		return E("usb_exists", 409)
-	}
-	if err != syscall.ENOENT {
+		if !exchange {
+			return E("usb_exists", 409)
+		}
+		if !safe || st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+			return E("usb_changed", 409)
+		}
+	} else if exchange || err != syscall.ENOENT {
 		return dropUSBError(err)
 	}
 	if e = dropUSBCheckSpace(parent, 0, v.Base != ""); e != nil {

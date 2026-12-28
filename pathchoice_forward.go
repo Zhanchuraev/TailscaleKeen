@@ -35,7 +35,7 @@ func (cfg *choiceState) handoffs(c M) []string {
 		v.paths[dst] = choicePaths{}
 	}
 	grants := v.clientGrants()
-	clients := cfg.clients()
+	clients := cfg.effective(&v)
 	var rules []string
 	for _, key := range netSorted(zt) {
 		dst, ip, br := choiceParts(key)

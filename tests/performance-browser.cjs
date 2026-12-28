@@ -40,7 +40,10 @@ async function monitor(t,width,lang){
    resources:{...resources,CPU:i===2?-1:resources.CPU,Temp:i===0?-25:635,ClientCPU:-1}
   }));
   state.reads++;
-  return route.fulfill({json:{period,epoch,server_time:now,step,points,archive:state.archive,paths:[],alerts:[],events:[],target:''}});
+  const memory_watch=period==='day'?{state:'load',field:'traffic',at:now}:{state:'compared',at:now,processes:[
+   {process:'panel',medians:[10240,14336,19456,22528],suspect:true},{process:'client',medians:[12288,12288,12288,12288],suspect:false}
+  ]};
+  return route.fulfill({json:{period,epoch,server_time:now,step,points,archive:state.archive,paths:[],alerts:[],events:[],target:'',memory_watch}});
  });
  await page.route('**/api/monitor/archive',async route=>{
   const r=route.request(),body=r.postDataJSON();
@@ -70,6 +73,8 @@ for(const [width,lang] of cases){
  test('resource charts, gaps and opt-in archive '+lang+' '+width,async t=>{
   const {page,state}=await monitor(t,width,lang);
   const charts=page.locator('.perf-charts figure'),toggle=page.locator('#mon-archive');
+  assert.match(await page.innerText('[data-memory-watch] .mon-attention'),/TailscaleKeen.*10 → 14 → 19 → 22/);
+  assert.match(await page.innerText('[data-memory-watch]'),lang==='ru'?/Порог роста не достигнут/:/Below the growth threshold/);
   assert.equal(await charts.count(),5);
   assert.match(await charts.nth(0).innerText(),/97[.,]5%/);
   assert.match(await charts.nth(2).innerText(),/-2[.,]5 °C/);
@@ -105,6 +110,8 @@ for(const [width,lang] of cases){
   assert.equal(await single.evaluate(el=>getComputedStyle(el).strokeLinecap),'round','an isolated zero-length path needs round caps');
   assert.match(await single.getAttribute('d'),/^M[0-9. ]+h0$/);
   assert.equal(await page.locator('[data-perf-note]').count(),0,'stale CPU must not raise a current alarm');
+  assert.match(await page.innerText('[data-memory-watch]'),lang==='ru'?/Нагрузка различается.*скорость трафика/:/Load differs.*traffic rate/);
+  assert.equal(await page.locator('[data-memory-watch] .mon-attention').count(),0,'changed load must suspend memory warnings');
   await page.click('[data-period=week]');
   await toggle.waitFor();
   assert.equal(await charts.locator('svg').count(),0);

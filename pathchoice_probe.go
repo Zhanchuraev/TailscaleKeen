@@ -26,13 +26,14 @@ func (s *Service) reconcileBackups(ctx context.Context, cfg *choiceState, v *cho
 	old := maps.Clone(cfg.Owned)
 	err := s.reconcileChoices(ctx, cfg, v)
 	changed := 0
+	clients := cfg.effective(v)
 	for key, mode := range v.overrides {
 		if mode == "" || mode == old[key] || cfg.Owned[key] != mode {
 			continue
 		}
 		changed++
 		prefix, _, _ := choiceParts(key)
-		if err == nil && choiceForwardDevice(ctx, s.pathChoice.runner(), key, cfg.LAN[key].Target) != v.paths[prefix].device(mode) {
+		if err == nil && choiceForwardDevice(ctx, s.pathChoice.runner(), key, clients[key].Target) != v.paths[prefix].device(mode) {
 			err = E("path_rule", 409)
 		}
 	}
@@ -55,7 +56,7 @@ func (p *pathChoiceRuntime) checkBackups(ctx context.Context, run choiceCommand,
 		h   choiceHealth
 	}
 	jobs := map[choiceProbe][]string{}
-	for key, c := range cfg.LAN {
+	for key, c := range cfg.effective(v) {
 		if !c.Failover || v.clientGrants()[key] != c.MAC {
 			continue
 		}

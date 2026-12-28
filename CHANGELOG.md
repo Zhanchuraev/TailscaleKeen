@@ -1,5 +1,19 @@
 # Изменения
 
+## 8.4.0
+
+**Русский**
+
+- **Маршрутизация**. Мастер Site-to-Site показывает изменения на двух роутерах и даёт до двух минут на проверку. Приоритет Tailscale или ZeroTier можно назначить группе допущенных клиентов. Для одного списка можно сравнить до восьми источников. [Настройка и откат](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.4.0/docs/routing-82.ru.md)
+- **Мониторинг**. Панель показывает рост потребления памяти, когда устройства появлялись в сети и пропадали, и какие события совпали с обрывом связи. На карте можно посмотреть соединения с точки зрения другого роутера, если он выдал отдельное разрешение. [Как читать результаты](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.4.0/docs/monitor-83.ru.md)
+- **Файлы на USB**. Прерванную загрузку можно продолжить после закрытия браузера. Сохранённые задания можно выбрать и запустить после перезапуска панели. Для зеркальной копии сначала проверьте список замен и удалений. Предыдущая папка останется в корзине. [Условия восстановления и зеркалирования](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.4.0/docs/files-84.ru.md)
+
+**English**
+
+- **Routing**. Review and trial a Site-to-Site setup on both routers for up to two minutes. Apply Tailscale or ZeroTier preferences to groups of authorized clients. Compare up to eight sources per list. [Setup and rollback](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.4.0/docs/routing-82.md)
+- **Monitoring**. Review process memory trends, device presence history and events around a disconnect. An optional, separate permission allows the network map to show another router's perspective. [Reading the results](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.4.0/docs/monitor-83.md)
+- **USB files**. Resume an upload after closing the browser or select saved jobs to restart after a panel reboot. Preview replacements and deletions before mirroring a folder. The previous destination stays in the trash. [Requirements and recovery](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.4.0/docs/files-84.md)
+
 ## 8.1.0
 
 **Русский**

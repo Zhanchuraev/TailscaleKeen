@@ -8,6 +8,137 @@ const folder={name:'Документы',dir:true,size:0,stamp:'c'.repeat(64)};
 const file={name:'Notes #1 <em>&.txt',dir:false,size:12,modified:1777777777,stamp:'d'.repeat(64)};
 const fm=key=>'#usb-manager [data-fm='+key+']';
 const submit='#usb-manager dialog button[type=submit]';
+
+test('USB upload · reselect the same file after reopening and upload only verified suffix',async t=>{
+ const {page}=await open(t);
+ const sent=[],offset=2**20,buffer=Buffer.alloc(offset+59,27);
+ const original={name:'one.bin',mimeType:'application/octet-stream',buffer};
+ const token=require('node:crypto').createHash('sha256').update(buffer).digest('hex');
+ await page.route('**/api/usb-upload?*',r=>{
+  const req=r.request(),hdr=req.headers();
+  assert.ok(!req.url().includes(token));
+  assert.equal(hdr['x-usb-transfer'],token);
+  assert.equal(hdr['x-usb-persist'],'sha256');
+  sent.push([hdr['x-usb-offset'],req.postDataBuffer()?.length]);
+  if(sent.length===1)return r.abort();
+  return r.fulfill({json:{ok:true}});
+ });
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(q.action==='trash-list')return r.fulfill({json:{entries:[],partials:[{id:'cp',stamp:revision,name:original.name,size:offset,total:buffer.length,offset,kind:'browser',partial:true}]}});
+  if(q.action!=='upload-state')return r.fallback();
+  assert.equal(q.persist,true);
+  assert.equal(q.id,'cp');
+  assert.equal(q.stamp,revision);
+  if(q.token!==token)return r.fulfill({status:409,json:{error:'usb_upload_mismatch'}});
+  return r.fulfill({json:{offset}});
+ });
+ await page.setInputFiles(fm('file'),original);
+ await page.check(fm('upload-keep'));
+ await page.check(fm('upload-persist'));
+ assert(!await page.isChecked(fm('upload-keep')));
+ await page.click(submit);
+ await page.waitForSelector(fm('status'));
+ assert.deepEqual(sent,[['0',buffer.length]]);
+ assert(!JSON.stringify(await page.context().storageState()).includes(token));
+ await page.reload();
+ await page.click('[data-file-tab=usb]');
+ await page.click(fm('bin'));
+ await page.setInputFiles(fm('resume-file'),{...original,buffer:Buffer.alloc(buffer.length,26)});
+ await page.click(fm('resume-partial'));
+ await page.locator('#usb-manager dialog [role=alert]').filter({hasText:'SHA-256'}).waitFor();
+ assert.equal(sent.length,1);
+ await page.setInputFiles(fm('resume-file'),original);
+ await page.click(fm('resume-partial'));
+ await page.waitForSelector(fm('status'));
+ assert.deepEqual(sent,[['0',buffer.length],[String(offset),59]]);
+});
+
+test('USB saved queue · opt in, inspect missing destinations, confirm original URL, forget selected only',async t=>{
+ const {page,s}=await open(t);
+ const url='https://example.net/data.zip?key=example';
+ const items=[{id:'item',kind:'https',path:'',volume,label:drive.name,name:'data.zip',restart:true},
+  {id:'missing',kind:'archive',volume,path:'old',name:'old.zip',blocked:'disk'}];
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(q.action==='queue-list')return r.fulfill({json:{revision,items}});
+  if(q.action==='list')return r.fallback();
+  s.writes.push(q);
+  if(q.action==='queue-forget'){items.pop();return r.fulfill({json:{ok:true}})}
+  return r.fulfill({json:{id:'result',kind:'https',phase:'done',total:12,received:12}});
+ });
+ await page.click(fm('fetch-url'));
+ await page.fill(fm('url'),url);
+ await page.check(fm('save-queue'));
+ await page.check(fm('restart'));
+ await page.click(submit);
+ await page.waitForSelector(fm('clear'));
+ assert.deepEqual(s.writes,[{action:'fetch',volume,path:'',name:'data.zip',confirm:true,url,restart:true,save_queue:true}]);
+ await page.click(fm('queue-recover'));
+ await page.locator(fm('queue-select')).last().check();
+ assert(await page.isDisabled(fm('queue-run')));
+ assert.match(await page.textContent('#usb-manager dialog'),/Reconnect/);
+ page.once('dialog',d=>d.accept());
+ await page.click(fm('queue-forget'));
+ await page.waitForFunction(sel=>document.querySelectorAll(sel).length===1,fm('queue-select'));
+ assert.deepEqual(s.writes[1],{action:'queue-forget',ids:['missing'],revision,confirm:true});
+ await page.check(fm('queue-select'));
+ assert(await page.isDisabled(fm('queue-run')));
+ await page.fill(fm('queue-url'),url);
+ page.once('dialog',d=>d.dismiss());
+ await page.click(fm('queue-run'));
+ assert.equal(s.writes.length,2);
+ page.once('dialog',d=>d.accept());
+ await page.click(fm('queue-run'));
+ await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
+ assert.deepEqual(s.writes[2],{action:'queue-run',ids:['item'],revision,confirm:true,urls:{item:url}});
+ assert(!JSON.stringify(await page.context().storageState()).includes(url));
+});
+
+test('USB зеркало · только вложенная папка, полный просмотр и подтверждение удаления',async t=>{
+ const {page,s}=await open(t,'ru');
+ const source='router1',realm='b'.repeat(64);
+ await page.route('**/api/fleet',r=>r.fulfill({json:{ready:true,realm,self:{id:'self'},peers:[{id:source,name:'Remote',status:'ready',online:true,extras:{files:true}}]}}));
+ await page.route('**/api/fleet-extra',r=>{
+  const q=r.request().postDataJSON();
+  return r.fulfill({json:{volumes:[drive],path:q.params.path,directory_stamp:folder.stamp,entries:q.params.path?[]:[folder]}});
+ });
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(q.action==='mirror-preview'){
+   assert.deepEqual(q,{action:'mirror-preview',path:folder.name,volume,stamp:folder.stamp,source:{realm,peer:source,path:folder.name,volume}});
+   return r.fulfill({json:{id:'review',bytes:8,changes:[{op:'add',name:'<em>new',size:4},{op:'delete',name:'extra',old:1},{op:'replace',name:'changed',size:4,old:6}],removed:1}});
+  }
+  if(q.action!=='mirror-apply')return r.fallback();
+  s.writes.push(q);
+  return r.fulfill({json:{id:'run',kind:'mirror',phase:'done',total:8,received:8}});
+ });
+ const browse=async()=>{
+  await page.click(fm('fetch-peer'));await page.selectOption(fm('router'),source);
+  await page.click(fm('peer-drive'));await page.click(fm('peer-file'));
+  await page.waitForSelector(fm('plan-source'));
+ };
+ await browse();
+ assert(!await page.isVisible(fm('mirror-preview')));
+ await page.click(fm('cancel'));
+ await page.click(fm('open'));await page.waitForSelector(fm('up'));
+ await browse();
+ await page.click(fm('mirror-preview'));
+ await page.waitForSelector(fm('mirror-deletions'));
+ const review=await page.textContent(fm('review-rows'));
+ for(const text of ['<em>new','extra','changed','Удалить','Заменить','Добавить'])assert(review.includes(text));
+ assert.equal(await page.locator('#usb-manager dialog em').count(),0);
+ assert(await page.isDisabled(fm('mirror-apply')));
+ await page.check(fm('mirror-deletions'));
+ page.once('dialog',d=>d.dismiss());
+ await page.click(fm('mirror-apply'));
+ assert.deepEqual(s.writes,[]);
+ page.once('dialog',d=>d.accept());
+ await page.click(fm('mirror-apply'));
+ await page.waitForSelector(fm('clear'));
+ assert.deepEqual(s.writes,[{action:'mirror-apply',path:folder.name,volume,id:'review',removed:1,confirm:true}]);
+});
+
 test('USB encrypted archive can be restored locally without a schedule',async t=>{
  const name='tsk-usb-'+'a'.repeat(32)+'.tskf';
  const {page,s}=await open(t,'ru',{files:[{...file,name}]});

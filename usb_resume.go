@@ -140,7 +140,7 @@ func (a *App) usbResumeFile(v usbVolume, dir, name, user, realm string, p M, bod
 			_ = os.Remove(key)
 		}()
 		if incoming := body.incoming; incoming != nil {
-			if incoming.offset != offset || prior && gs(meta, "kind") != "browser" {
+			if incoming.offset != offset || prior && (incoming.digest == "" && gs(meta, "kind") != "browser" || incoming.digest != "" && !strings.HasPrefix(gs(meta, "hint"), "browser-v2:")) {
 				return E("usb_checkpoint", 409)
 			}
 			body.stream = incoming.stream
@@ -157,6 +157,12 @@ func (a *App) usbResumeFile(v usbVolume, dir, name, user, realm string, p M, bod
 		hint := "browser"
 		if body.incoming == nil {
 			hint, _ = sealAdminToken(a.svc.state, usbHintScope(key, realm), string(jsonBytes(M{"name": name, "total": total, "peer": p["peer"]})))
+		} else if body.incoming.digest != "" {
+			sealed, err := sealAdminToken(a.svc.state, usbHintScope(key, "browser-v2"), string(jsonBytes(M{"name": name, "total": total})))
+			if err != nil {
+				return E("usb_checkpoint", 409)
+			}
+			hint = "browser-v2:" + sealed
 		}
 		if prior {
 			if gs(meta, "source") != revision || offset >= total {
@@ -223,6 +229,9 @@ func (a *App) usbResumeFile(v usbVolume, dir, name, user, realm string, p M, bod
 		}
 		if !body.complete || offset != total || staged.file.Sync() != nil {
 			return E(dropUSBFailed, 503)
+		}
+		if body.incoming != nil && body.incoming.digest != "" && body.incoming.digest != hex.EncodeToString(sum.Sum(nil)) {
+			return E("usb_upload_mismatch", 409)
 		}
 		return commit(func() error {
 			if e := staged.commit(name, total); e != nil {
@@ -307,7 +316,12 @@ func (a *App) usbCheckpointTrash(ctx context.Context, v usbVolume, user, dir str
 			if plan, ok := strings.CutPrefix(gs(meta, "kind"), "plan-"); ok && usbTrashKey.MatchString(plan) {
 				row["plan"] = plan[:8]
 			}
-			if gs(meta, "hint") != "" {
+			if sealed, saved := strings.CutPrefix(gs(meta, "hint"), "browser-v2:"); saved {
+				row["browser"] = true
+				if h := a.usbHint(key, "browser-v2", M{"hint": sealed}); h != nil {
+					row["name"], row["total"], row["offset"], row["kind"] = h["name"], h["total"], meta["offset"], "browser"
+				}
+			} else if gs(meta, "hint") != "" {
 				if !checked {
 					realm = a.svc.usbRealm()
 					checked = true
@@ -330,6 +344,25 @@ func (a *App) usbCheckpointTrash(ctx context.Context, v usbVolume, user, dir str
 		return nil, E("usb_changed", 409)
 	}
 	return rows, nil
+}
+
+func usbSavedUploadMatches(v usbVolume, dir, key, user string, p, meta M) bool {
+	if filepath.Base(key) != usbCheckpointPrefix(user, v.ID, dir)+gs(p, "id")+".private.json" || !strings.HasPrefix(gs(meta, "hint"), "browser-v2:") || !usbPartialName.MatchString(gs(meta, "temp")) {
+		return false
+	}
+	parent, e := v.open(dir)
+	if e != nil {
+		return false
+	}
+	defer parent.Close()
+	tmp := gs(meta, "temp")
+	fd, e := syscall.Openat(int(parent.Fd()), tmp, usbOPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if e != nil {
+		return false
+	}
+	defer syscall.Close(fd)
+	st, ok := v.safeFD(fd)
+	return ok && st.Mode&syscall.S_IFMT == syscall.S_IFREG && v.managerStamp(tmp, st) == gs(p, "stamp") && gs(meta, "identity") == usbCheckpointInode(st)
 }
 
 func usbHintScope(key, realm string) []byte {

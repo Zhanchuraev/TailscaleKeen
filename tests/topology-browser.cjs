@@ -10,7 +10,7 @@ after(async()=>{await browser?.close()});
 async function fixture(t,width,lang){
  const p=await browser.newPage({viewport:{width,height:900},colorScheme:lang==='ru'?'dark':'light'});
  p.setDefaultTimeout(5000);
- const state={epoch:'one',calls:[],errors:[],mode:'ok'};
+ const state={epoch:'one',calls:[],remote:[],errors:[],mode:'ok'};
  t.after(async()=>{await p.context().close();assert.deepEqual(state.errors,[])});
  p.on('pageerror',err=>state.errors.push(err.message));
  const peers=['100.64.1.1','100.64.1.2','127.0.0.1','100.64.1.4','100.64.1.5'].map((ip,i)=>({ID:'p'+i,HostName:'Device <img> '+i,Online:i!==3,Expired:i===4,TailscaleIPs:[ip]}));
@@ -28,6 +28,19 @@ async function fixture(t,width,lang){
    case '/api/dashboard':return send({panel_version:'1.55.0',config:{port:8092,tun:'opkgtun0'},system:{},devices:{p0:{revision:"test"}},jobs:[],
     tailscale:{monitor_epoch:state.epoch,online:true,backend_state:'Running',prefs:{},self:{ID:'self',HostName:'Test',TailscaleIPs:['100.64.1.6']},peers}});
    case '/api/update-notices':return send({client:{status:'ok'},panel:{status:'ok'}});
+   case '/api/fleet':{
+    state.remote.push('find');
+    const row={online:true,status:'ready',role:'admin',extras:{topology:true}};
+    return send({self:{id:'self'},ready:true,realm:'network',peers:[{...row,id:'p0'},{...row,id:'p1',role:'view'},{...row,id:'p2',extras:undefined},{...row,id:'p3'},{...row,id:'p4'},{...row,id:'p5',status:'locked'},{...row,id:'p6',extras:{probe:true}}]});
+   }
+   case '/api/fleet-extra':{
+    assert.equal(q.method(),'POST');assert.equal(q.headers()['x-csrf-token'],'test');
+    state.remote.push(q.postDataJSON());
+    if(state.denied)return send({error:'denied'},403);
+    const rows=[{id:'p1',state:'direct'},{id:'p2',state:'idle'},{id:'secret',state:'direct'},{id:'p6',state:'bad'}];
+    for(let i=7;i<=17;i++)rows.push({id:'p'+i,state:'derp'});
+    return send({epoch:'one',from:'p0',at:1700000000,partial:true,rows});
+   }
    case '/api/monitor':return send({epoch:state.epoch,sample:{at:1,data:{metrics:{},routing:{routes:[],complete:true}}},history:{enabled:true,alerts:[]}});
    case '/api/monitor/path-diagnostics':{
     assert.equal(q.method(),'POST');assert.equal(q.headers()['x-csrf-token'],'test');
@@ -48,6 +61,38 @@ async function fixture(t,width,lang){
  await p.waitForSelector('[data-topo-id]');
  return {p,state};
 }
+for(const [width,lang] of [[320,'ru'],[390,'en']])test('Map only loads shared paths from an authorized observer '+lang,async t=>{
+ const {p,state}=await fixture(t,width,lang);
+ assert.deepEqual(state.remote,[]);
+ await p.click('#topo-find');
+ await p.waitForSelector('#topo-read');
+ assert.equal(await p.locator('#topo-source option').count(),1);
+ assert.equal(await p.inputValue('#topo-source'),'p0');
+ assert.deepEqual(state.remote,['find']);
+ await p.click('#topo-read');
+ await p.waitForSelector('#topo-links .topo-idle');
+ assert.deepEqual(state.remote,['find',{source:'p0',realm:'network',kind:'topology',params:{action:'paths'}}]);
+ assert.match(await p.innerText('#topo-feedback'),lang==='ru'?/Неполный/:/Partial/);
+ assert.equal(await p.locator('#topo-links img').count(),0);
+ assert.equal(await p.locator('#topo-links .topo-direct').count(),1);
+ assert.equal(await p.locator('#topo-links .topo-observation').count(),8);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await p.click('#topo-after');
+ assert.equal(await p.locator('#topo-links .topo-observation').count(),5);
+ await p.fill('#topo-query','100.64.1.2');
+ assert.equal(await p.locator('#topo-links .topo-direct').count(),1);
+ state.denied=true;
+ await p.click('#topo-read');
+ await p.locator('#topo-read').waitFor({state:'hidden'});
+ assert.equal(await p.locator('#topo-links .topo-observation').count(),0);
+ state.denied=false;
+ await p.click('#topo-find');
+ await p.click('#topo-read');
+ await p.waitForSelector('#topo-links .topo-idle');
+ await p.evaluate(()=>{data.tailscale.monitor_epoch='other';topologyPanel.tick()});
+ assert.equal(await p.locator('#topo-source option').count(),0);
+ assert.equal(await p.locator('#topo-links .topo-observation').count(),0);
+});
 for(const [width,lang] of [[320,'ru'],[390,'en'],[1440,'en']])test('Interactive network map '+width,async t=>{
  const {p,state}=await fixture(t,width,lang);
  assert.equal(state.calls.length,0);

@@ -101,6 +101,11 @@ func (t *dropUSBStaged) commit(name string, size int64) error {
 // Both directories must be pinned descriptors on the selected USB volume.
 // Never emulate RENAME_NOREPLACE with a check followed by plain rename.
 func usbRenameNew(oldDir int, oldName string, newDir int, newName string) error {
+	const renameNoReplace = 1
+	return usbRenameFlags(oldDir, oldName, newDir, newName, renameNoReplace)
+}
+
+func usbRenameFlags(oldDir int, oldName string, newDir int, newName string, flags uintptr) error {
 	from, err := syscall.BytePtrFromString(oldName)
 	if err != nil {
 		return err
@@ -119,8 +124,7 @@ func usbRenameNew(oldDir int, oldName string, newDir int, newName string) error 
 	default:
 		return syscall.ENOSYS
 	}
-	const renameNoReplace = 1
-	_, _, errno := syscall.Syscall6(renameat2, uintptr(oldDir), uintptr(unsafe.Pointer(from)), uintptr(newDir), uintptr(unsafe.Pointer(to)), renameNoReplace, 0)
+	_, _, errno := syscall.Syscall6(renameat2, uintptr(oldDir), uintptr(unsafe.Pointer(from)), uintptr(newDir), uintptr(unsafe.Pointer(to)), flags, 0)
 	if errno != 0 {
 		return errno
 	}

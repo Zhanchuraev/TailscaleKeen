@@ -17,6 +17,7 @@ import (
 // deadline. URLs, paths and external credentials are never saved in a job
 // snapshot, audit event, browser storage or the service configuration.
 type usbFetchState struct {
+	mirror  *usbMirrorReview
 	plans   usbPlanRuntime
 	mu      sync.Mutex
 	job     *usbFetchJob
@@ -24,6 +25,7 @@ type usbFetchState struct {
 	recent  []M
 }
 type usbFetchJob struct {
+	saved                     *usbQueueRef
 	mu                        sync.Mutex
 	id, owner, phase, failure string
 	kind                      string
@@ -88,6 +90,9 @@ func (f *usbFetchState) state(owner string, query M) (M, error) {
 			if q.id != gs(query, "pending") {
 				continue
 			}
+			if err := q.saved.update(gs(query, "action") == "fetch-remove", j.saved); err != nil {
+				return nil, err
+			}
 			if gs(query, "action") == "fetch-remove" {
 				q.release()
 				copy(f.waiting[i:], f.waiting[i+1:])
@@ -125,9 +130,16 @@ func (f *usbFetchState) state(owner string, query M) (M, error) {
 		if !j.active() || j.phase == "checking" {
 			return nil, E("usb_changed", 409)
 		}
+		if err := j.saved.update(true, nil); err != nil {
+			return nil, err
+		}
+		j.saved = nil
 		j.phase = "stopping"
 		j.cancel()
 	case "fetch-empty":
+		if err := usbForgetWaiting(f.waiting); err != nil {
+			return nil, err
+		}
 		for _, q := range f.waiting {
 			q.release()
 		}
@@ -391,7 +403,7 @@ func (a *App) enqueueUSB(session *Session, kind string, run func(context.Context
 	return a.enqueueUSBBatch(session, []*usbWork{{kind, run}})
 }
 
-func (a *App) enqueueUSBBatch(session *Session, tasks []*usbWork) (M, error) {
+func (a *App) enqueueUSBBatch(session *Session, tasks []*usbWork, journal ...*usbQueueAdmission) (M, error) {
 	if session.publicID == "" || session.lifetime == nil || len(tasks) == 0 || len(tasks) > 8 {
 		return nil, E("usb_invalid")
 	}
@@ -431,6 +443,14 @@ func (a *App) enqueueUSBBatch(session *Session, tasks []*usbWork) (M, error) {
 		}
 		jobs = append(jobs, job)
 	}
+	if len(journal) > 0 {
+		if err := journal[0].attach(f, jobs); err != nil {
+			for _, q := range jobs {
+				q.release()
+			}
+			return nil, err
+		}
+	}
 	if busy {
 		f.waiting = append(f.waiting, jobs...)
 		f.job.mu.Lock()
@@ -457,6 +477,10 @@ func (f *usbFetchState) drain(job *usbFetchJob) {
 		switch {
 		case err == nil:
 			job.phase = "done"
+			if job.saved.update(true, nil) != nil {
+				job.phase = "failed"
+				job.failure = "usb_pending"
+			}
 		case job.phase == "stopping":
 			job.phase = "stopped"
 		default:
@@ -464,7 +488,7 @@ func (f *usbFetchState) drain(job *usbFetchJob) {
 			job.failure = "usb_source"
 			if e, ok := asError(err); ok {
 				switch e.Msg {
-				case "usb_archive", "usb_conflict", "usb_changed", "usb_pending", "usb_exists", "usb_checkpoint", "usb_quota", "usb_busy", "usb_vps", "usb_vps_partial", "usb_pair", "usb_import":
+				case "usb_archive", "usb_conflict", "usb_changed", "usb_pending", "usb_exists", "usb_checkpoint", "usb_quota", "usb_busy", "usb_vps", "usb_vps_partial", "usb_pair", "usb_import", "usb_exchange", "usb_trash_full", "usb_mirror_plan", "usb_plan_state":
 					job.failure = e.Msg
 				case dropUSBExists:
 					job.failure = "usb_exists"
@@ -481,6 +505,7 @@ func (f *usbFetchState) drain(job *usbFetchJob) {
 				}
 			}
 		}
+		job.saved = nil
 		if len(f.waiting) == 0 {
 			job.mu.Unlock()
 			f.mu.Unlock()

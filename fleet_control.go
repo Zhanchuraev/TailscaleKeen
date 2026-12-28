@@ -45,7 +45,7 @@ type fleetControlResponse struct {
 
 func fleetNetworkAction(a string) bool {
 	switch a {
-	case "routes", "device", "list", "settings", "devices", "policy", "group", "revert":
+	case "site", "routes", "device", "list", "settings", "devices", "policy", "group", "revert":
 		return true
 	}
 	return false
@@ -92,7 +92,7 @@ func fleetChangesSafe(rows []M) bool {
 }
 func fleetControlError(msg string) bool {
 	switch msg {
-	case fleetStale, fleetBusy, fleetTrialWait, fleetRollbackFailed, fleetControlFailed, fleetDenied,
+	case fleetSiteReady, fleetSiteBlocked, fleetStale, fleetBusy, fleetTrialWait, fleetRollbackFailed, fleetControlFailed, fleetDenied,
 		fleetBackupWait, fleetBackupUnavailable, fleetRestartWait, fleetNetInvalid, fleetNetUnchanged, fleetNetExit, fleetNetRoutes:
 		return true
 	}

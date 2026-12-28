@@ -284,6 +284,9 @@
 #topo .topo-peer:is(:hover,[aria-pressed=true]) {background:var(--table-head);border-color:var(--blue)}
 .topo-peer small {font-size:12px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
 .topo-path {color:var(--lane);font-size:13px}
+.topo-observation {display:grid;min-width:0;flex:1;overflow-wrap:anywhere;line-height:1.55;border:1px solid var(--line);border-radius:4px;padding:10px 14px}
+.topo-observation small {color:var(--muted)}
+#topo-remote {margin-top:24px;padding-top:12px;border-top:1px solid var(--line)}
 #topo-detail {border-top:1px solid var(--line);padding-top:15px;overflow-wrap:anywhere}
 @media(max-width:1190px){#topo button.topo-peer {grid-template-columns:minmax(0,1fr)}}
 @media(max-width:640px){

@@ -6,6 +6,12 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 8.4.0
+
+- **Routing**. Review and trial a Site-to-Site setup on both routers for up to two minutes. Apply Tailscale or ZeroTier preferences to groups of authorized clients. Compare up to eight sources per list. [Setup and rollback](docs/routing-82.md)
+- **Monitoring**. Review process memory trends, device presence history and events around a disconnect. An optional, separate permission allows the network map to show another router's perspective. [Reading the results](docs/monitor-83.md)
+- **USB files**. Resume an upload after closing the browser or select saved jobs to restart after a panel reboot. Preview replacements and deletions before mirroring a folder. The previous destination stays in the trash. [Requirements and recovery](docs/files-84.md)
+
 ## TailscaleKeen 8.1.0
 
 - **Route publishing**. A policy conflict points to both original list entries. Select a list name to highlight its matching line. Under “DNS, site health and statistics” review list traffic for a day, a week or 30 days. [How sampling works](docs/lists-81.md)

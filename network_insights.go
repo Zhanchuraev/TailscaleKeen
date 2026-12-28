@@ -267,6 +267,7 @@ func (s *Service) networkInsights(ctx context.Context, q M) (M, error) {
 	v["continuity"] = h.links.view(resources["start"].(int64), now)
 	v["archive"] = h.archive.view()
 	v["outages"] = h.insightGaps(resources["start"].(int64), now)
+	v["disconnects"] = h.disconnects.view(resources["start"].(int64), now)
 	return v, nil
 }
 

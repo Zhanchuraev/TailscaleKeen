@@ -10,7 +10,7 @@ async function open(t,width,lang,role='owner'){
  await page.route('**/api/session',r=>r.fulfill({json:{configured:true,authenticated:true,user:'fixture',csrf:'fixture',version:'6.0.0',role}}));
  const calls=[],uploads=[],sync=[];
  const view={revision,settings:{enabled:false,journal:false,rules:[],clients:[],checks:[]},
-  clients:[lan,'192.168.10.6 02:00:00:00:00:06'],ports:[],primary:{[key]:'home'},pairs:{[key]:['office']},
+  clients:[lan,'192.168.10.6 02:00:00:00:00:06'],ports:[],primary:{[key]:'home'},pairs:{[key]:['office','office2','office3']},
   peers:{home:'Home <x>',office:'Office'},health:{[key]:{main:'failed',backup:'ok',switched:true}},
   totals:{'Video <x>':18},recent:[{at:1711111111,device:lan,host:'video.example.org',via:'home',list:'Video <x>',ok:true}]};
  await page.route('**/api/list-tools',r=>{
@@ -158,4 +158,20 @@ test('Geo import rejects mixed inputs, stages local binary as a disabled list an
  assert.equal(params.enabled,false);
  assert.deepEqual(params.catalog,[{kind:'list',enabled:false,policy:'',name:'Video',entries:['video.example.org','cdn.example.org']}]);
  assert.equal(state.applies.length,0);
+});
+
+test('extra list sources are opt-in and survive saving',async t=>{
+ const {page,calls}=await open(t,390,'en');
+ await page.click('#route-tools>summary');
+ await page.selectOption('[data-rt-alt-0]','office');
+ await page.fill('[data-rt-site-0]','example.org');
+ await page.check('[data-rt-peer-0-1]');
+ await page.check('[data-rt-peer-0-2]');
+ await page.click('[data-rt-compare-0]');
+ await page.waitForFunction(()=>document.querySelector('[data-rt-times-0]').textContent.includes('222'));
+ assert.deepEqual(calls.at(-1).others,['office2','office3']);
+ page.once('dialog',d=>d.accept());await page.click('[data-rt-save]');
+ await page.waitForFunction(()=>document.querySelector('[data-tools-status]').textContent.includes('Saved'));
+ assert.deepEqual(calls.find(c=>c.op==='save').settings.checks[0].others,['office2','office3']);
+ assert.ok(await page.isChecked('[data-rt-peer-0-1]'));
 });

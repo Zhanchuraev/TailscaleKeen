@@ -18,11 +18,12 @@ import (
 const securePort = "42587"
 
 type probeRule struct {
-	Key     string `json:"key"`
-	Host    string `json:"host"`
-	Primary string `json:"primary"`
-	Backup  string `json:"backup"`
-	Smart   bool   `json:"smart,omitempty"`
+	Key     string   `json:"key"`
+	Host    string   `json:"host"`
+	Primary string   `json:"primary"`
+	Backup  string   `json:"backup"`
+	Others  []string `json:"others,omitempty"`
+	Smart   bool     `json:"smart,omitempty"`
 }
 type resolverSettings struct {
 	Enabled bool        `json:"enabled"`
@@ -45,15 +46,18 @@ type toolRuntime struct {
 	wake            chan struct{}
 }
 type sourceHealth struct {
-	Main      string `json:"main"`
-	Next      string `json:"backup"`
-	Errors    int    `json:"errors"`
-	Success   int    `json:"success"`
-	Switched  bool   `json:"switched"`
-	Last      int64  `json:"last"`
-	PrimaryMS int64  `json:"primary_ms"`
-	BackupMS  int64  `json:"backup_ms"`
-	Lead      int    `json:"lead"`
+	Times      map[string]routeTiming `json:"times,omitempty"`
+	Selected   string                 `json:"selected,omitempty"`
+	Challenger string                 `json:"challenger,omitempty"`
+	Main       string                 `json:"main"`
+	Next       string                 `json:"backup"`
+	Errors     int                    `json:"errors"`
+	Success    int                    `json:"success"`
+	Switched   bool                   `json:"switched"`
+	Last       int64                  `json:"last"`
+	PrimaryMS  int64                  `json:"primary_ms"`
+	BackupMS   int64                  `json:"backup_ms"`
+	Lead       int                    `json:"lead"`
 }
 
 func (c resolverSettings) valid() bool {
@@ -78,7 +82,7 @@ func (c resolverSettings) valid() bool {
 		seen[client] = true
 	}
 	for _, r := range c.Checks {
-		if !validWebName(r.Host) || !peerfeed.ValidKey(r.Key) || seen[r.Key] || !lanPeerID.MatchString(r.Primary) || !lanPeerID.MatchString(r.Backup) || r.Primary == r.Backup {
+		if !validWebName(r.Host) || !peerfeed.ValidKey(r.Key) || seen[r.Key] || !lanPeerID.MatchString(r.Primary) || !r.allowed(nil) {
 			return false
 		}
 		seen[r.Key] = true
@@ -261,11 +265,21 @@ func (s *Service) listTools(ctx context.Context, p M) (M, error) {
 	case "compare":
 		k, host, id := gs(p, "key"), gs(p, "host"), gs(p, "backup")
 		primary := gs(gm(lan, "public_primary"), k)
-		if len(p) != 6 || primary == "" || !validWebName(host) || !slices.Contains(pairs[k], id) {
+		r := probeRule{Key: k, Primary: primary, Host: host, Backup: id}
+		if raw, exists := p["others"]; exists {
+			others, valid := lanGroupStrings(raw)
+			if !valid || len(p) != 7 {
+				return nil, E(dnsSettingsBad)
+			}
+			r.Others = others
+		} else if len(p) != 6 {
 			return nil, E(dnsSettingsBad)
 		}
-		a, b := compareRoutes(ctx, primary, id, host, func(ctx context.Context, id, host string) routeTiming { return s.timedSource(ctx, realm, id, host) })
-		return M{"primary": a, "backup": b}, nil
+		if !validWebName(host) || !r.eligible(pairs[k]) {
+			return nil, E(dnsSettingsBad)
+		}
+		times := r.measure(ctx, func(ctx context.Context, id, host string) routeTiming { return s.timedSource(ctx, realm, id, host) })
+		return M{"primary": times[primary], "backup": times[id], "times": times}, nil
 	case "clear":
 		if len(p) != 4 || !gb(p, "confirm") {
 			return nil, E(dnsSettingsBad)
@@ -286,7 +300,7 @@ func (s *Service) listTools(ctx context.Context, p M) (M, error) {
 			}
 		}
 		for _, r := range next.Checks {
-			if r.Primary != gs(gm(lan, "public_primary"), r.Key) || !slices.Contains(pairs[r.Key], r.Backup) {
+			if r.Primary != gs(gm(lan, "public_primary"), r.Key) || !r.eligible(pairs[r.Key]) {
 				return nil, E(fleetStale, 409)
 			}
 		}
@@ -427,7 +441,7 @@ func (s *Service) probeLists(ctx context.Context) {
 	}
 	for _, r := range c.Checks {
 		lan := s.lanCurrent()
-		if gs(lan, "peer_realm") != realm || gs(gm(lan, "public_primary"), r.Key) != r.Primary || !slices.Contains(checkPairs(lan)[r.Key], r.Backup) {
+		if gs(lan, "peer_realm") != realm || gs(gm(lan, "public_primary"), r.Key) != r.Primary || !r.eligible(checkPairs(lan)[r.Key]) {
 			continue
 		}
 		s.tools.mu.Lock()
@@ -436,11 +450,14 @@ func (s *Service) probeLists(ctx context.Context) {
 		if !valid || ctx.Err() != nil {
 			return
 		}
-		main, alt := compareRoutes(ctx, r.Primary, r.Backup, r.Host, probe)
+		times := r.measure(ctx, probe)
+		if ctx.Err() != nil {
+			return
+		}
 		s.tools.mu.Lock()
 		if s.tools.revision == rev && s.tools.realm == realm {
 			old := s.tools.health[r.Key]
-			h := timedHealth(old, main, alt, r.Smart, time.Now().Unix())
+			h := r.step(old, times, time.Now().Unix())
 			s.tools.health[r.Key] = h
 		}
 		s.tools.mu.Unlock()
@@ -463,8 +480,15 @@ func (s *Service) markStandby(c, routes M) {
 	}
 	for _, r := range cfg.Checks {
 		h := s.tools.health[r.Key]
-		if age := time.Since(time.Unix(h.Last, 0)); h.Switched && age >= 0 && age < 240*time.Second && gs(gm(c, "public_primary"), r.Key) == r.Primary && slices.ContainsFunc(strList(routes[listRouteKey(r.Backup, r.Key)]), namedPublicRoute) {
-			routes["!standby:"+r.Key] = []string{r.Backup}
+		id := r.Backup
+		if len(r.Others) > 0 {
+			id = h.Selected
+			if !slices.Contains(r.sources()[1:], id) {
+				continue
+			}
+		}
+		if age := time.Since(time.Unix(h.Last, 0)); h.Switched && age >= 0 && age < 240*time.Second && gs(gm(c, "public_primary"), r.Key) == r.Primary && slices.ContainsFunc(strList(routes[listRouteKey(id, r.Key)]), namedPublicRoute) {
+			routes["!standby:"+r.Key] = []string{id}
 		}
 	}
 }

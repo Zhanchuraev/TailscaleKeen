@@ -653,10 +653,16 @@ test('Additional permissions are independent of admin, require USB for links and
  await box('files').uncheck();
  assert.equal(await box('publish').isChecked(),false);
  await box('services').check();
+ await box('topology').check();
+ await row.locator('select').selectOption('view');
+ assert.equal(await box('topology').isDisabled(),true);
+ assert.equal(await box('topology').isChecked(),false);
+ await row.locator('select').selectOption('admin');
+ await box('topology').check();
  await fits(page);
  await page.click(review);
  await page.waitForSelector('#confirm[open]');
- assert.deepEqual(plans,[{action:'fleet-access',params:{revision:'rev1',grants:[{id:'peer1',role:'admin',extras:{services:true}}]}}]);
+ assert.deepEqual(plans,[{action:'fleet-access',params:{revision:'rev1',grants:[{id:'peer1',role:'admin',extras:{services:true,topology:true}}]}}]);
 });
 test('Router journal collects only compatible admin sources, filters events and contains no live markup',async t=>{
  const remote={...office,role:'admin',extras:{}};

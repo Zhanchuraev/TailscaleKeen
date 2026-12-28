@@ -89,7 +89,7 @@ async function fixture(t,width,lang){
     }));
     await fixture.hold?.[period];
     return send({period,epoch,server_time:now,step,points:fixture.empty?[]:points,
-     target:fixture.target||'',...fixture.multi,alerts:fixture.alerts||[],events:fixture.events||[],
+     target:fixture.target||'',...fixture.multi,alerts:fixture.alerts||[],events:fixture.events||[],presence:fixture.presence,
      paths:fixture.preview?[{path:'direct',rx:3960000000,tx:800000000},{path:'derp',rx:214000000,tx:52000000},{path:'relay',rx:28300000,tx:6100000}]:
       [{path:'direct',rx:1250000,tx:300000},{path:'derp',rx:null,tx:null}],token_enabled:!!fixture.token});
    }
@@ -440,6 +440,31 @@ for(const [width,lang] of [[320,'ru'],[390,'en'],[1490,'ru']]){
   assert.equal(state.target,'');
  });
 }
+
+for(const [width,lang] of [[320,'ru'],[390,'en']])test('Visibility log separates disappearance from offline, filters by node '+lang,async t=>{
+ const {page,fixture:state}=await fixture(t,width,lang);
+ const at=Math.floor(Date.now()/1000)-245;
+ state.events=[{at,kind:'rss_growth',subject:'tailscaled',state:'problem',duration:245}];
+ state.presence={state:'incomplete',start:at-3600,last:at,gaps:1,omitted:2,rows:Array.from({length:24},(_,i)=>({
+  at:at-60*i,kind:i===1?'hidden':'offline',node:'abc-'+i,name:'Node <img> '+i,before:'online',after:i===1?'absent':'offline',seconds:120
+ }))};
+ await page.click('[data-mon=events]');
+ await page.waitForSelector('#presence-list .mon-event');
+ assert.equal(await page.locator('#presence-list .mon-event').count(),20);
+ assert.match(await page.innerText('#presence-coverage'),lang==='ru'?/Неполный список/:/Incomplete peer list/);
+ assert.match(await page.innerText('#mon-body'),lang==='ru'?/рост памяти/:/memory growth/);
+ assert.equal(await page.locator('#presence-list img').count(),0);
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await page.click('#presence-next');
+ assert.equal(await page.locator('#presence-list .mon-event').count(),4);
+ await page.selectOption('#presence-kind','hidden');
+ assert.equal(await page.locator('#presence-list .mon-event').count(),1);
+ assert.match(await page.innerText('#presence-list'),lang==='ru'?/Исчезло из списка/:/Left peer list/);
+ await page.fill('#presence-query','abc-4');
+ assert.equal(await page.locator('#presence-list .mon-event').count(),0);
+ await page.selectOption('#presence-kind','offline');
+ assert.match(await page.innerText('#presence-list'),/abc-4/);
+});
 
 test('history rejects old period and network, preserves failed selection',async t=>{
  const {page,fixture:state}=await fixture(t,1024,'en');

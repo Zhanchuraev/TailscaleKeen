@@ -87,3 +87,11 @@
 #usb-manager .fm-version .actions {margin:2px 0}
 #usb-manager [data-fm=plan-source] {height:auto;min-height:40px;white-space:normal}
 #usb-manager .fm-toolbar [data-fm=plans] {height:auto;min-height:40px;white-space:normal;max-width:100%}
+#usb-manager :is([data-fm=queue-recover],[data-fm=mirror-preview],.fm-review button) {height:auto;min-height:40px;white-space:normal;max-width:100%}
+#usb-manager .fm-review {overflow-wrap:anywhere;line-height:1.45}
+#usb-manager .fm-review section {border-block-start:1px solid var(--line);padding-block:10px}
+#usb-manager .fm-review h3 {margin:0 0 6px}
+#usb-manager .fm-review .fm-resume {display:flex;align-items:flex-start;gap:8px}
+#usb-manager .fm-review .fm-resume input {width:18px;height:18px;flex-shrink:0}
+#usb-manager :is([data-fm=queue-url],[data-fm=resume-file]) {width:100%;max-width:100%;min-width:0}
+#usb-manager .fm-review [hidden] {display:none}

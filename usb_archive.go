@@ -12,6 +12,14 @@ import (
 )
 
 func (a *App) startUSBArchive(session *Session, v usbVolume, p M) (M, error) {
+	work, err := a.prepareUSBArchive(v, p)
+	if err != nil {
+		return nil, err
+	}
+	return a.enqueueUSB(session, work.kind, work.run)
+}
+
+func (a *App) prepareUSBArchive(v usbVolume, p M) (*usbWork, error) {
 	src, stamp, name := gs(p, "path"), gs(p, "stamp"), gs(p, "name")
 	pack := gs(p, "action") == "archive"
 	if len(p) != 6 || p["confirm"] != true || src == v.Base || !usbIdentity.MatchString(stamp) || !usbComponent(name) || pack && !strings.EqualFold(path.Ext(name), ".zip") || !pack && !strings.EqualFold(path.Ext(src), ".zip") {
@@ -21,7 +29,7 @@ func (a *App) startUSBArchive(session *Session, v usbVolume, p M) (M, error) {
 	if !v.allows(dest) || !dropName(name) || pathIntersects(src, dest) {
 		return nil, E("usb_invalid")
 	}
-	return a.enqueueUSB(session, gs(p, "action"), func(ctx context.Context, j *usbFetchJob) error {
+	return &usbWork{gs(p, "action"), func(ctx context.Context, j *usbFetchJob) error {
 		j.mu.Lock()
 		if j.phase == "connecting" {
 			j.phase = "running"
@@ -31,7 +39,7 @@ func (a *App) startUSBArchive(session *Session, v usbVolume, p M) (M, error) {
 			return a.usbZip(ctx, v, src, stamp, dest)
 		}
 		return a.usbUnzip(ctx, v, src, stamp, dest)
-	})
+	}}, nil
 }
 
 // Regular ZIP only. Check bounds *before* archive/zip reads an untrusted

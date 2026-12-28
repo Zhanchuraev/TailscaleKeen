@@ -25,6 +25,9 @@ type monitorPoint struct {
 	online, total, routes int
 }
 type monitorHistory struct {
+	memory        memoryWatch
+	presence      presenceLog
+	disconnects   disconnectLog
 	lists         listTrafficLog
 	links         linkJournal
 	devices       deviceLedger
@@ -89,6 +92,9 @@ func (h *monitorHistory) add(at time.Time, p monitorPoint, counts monitorCounter
 		}
 		h.events = monitorEvents{}
 		h.links = linkJournal{}
+		h.memory = memoryWatch{}
+		h.presence = presenceLog{}
+		h.disconnects = disconnectLog{}
 	}
 	for i, n := range counts {
 		p.delta[i] = -1

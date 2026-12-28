@@ -279,6 +279,7 @@ const panelMonitor=(()=>{
   snapshot:t('Связь с клиентом Tailscale','Tailscale client status'),
   self:t('Подключение роутера к Tailscale','Router connection to Tailscale'),
   probe:t('Повторные потери связи при проверке','Repeated unanswered probes'),
+  rss_growth:t('Устойчивый рост памяти процесса','Sustained process memory growth'),
   peer:t('Доступность устройства','Device availability'),
   route:t('Основной маршрут','Primary route'),
   ha_route:t('Путь через выбранную пару недоступен','No route via selected pair'),
@@ -310,7 +311,7 @@ const panelMonitor=(()=>{
   const alerts=historyAlerts(),log=historyData?.events||[],health=panelRecovery.alerts(data.recovery);
   function row(event){
    const ok=event.state==='recovered';
-   const label=event.state==='changed'?t('Переключение','Switched'):ok?t('Восстановлено','Resolved'):event.kind==='key_soon'?t('Предупреждение','Warning'):
+   const label=event.state==='changed'?t('Переключение','Switched'):ok?t('Восстановлено','Resolved'):['key_soon','rss_growth'].includes(event.kind)?t('Предупреждение','Warning'):
     event.kind==='key_expired'?t('Ключ истёк','Key expired'):event.kind==='peer'||event.kind==='self'?t('Не в сети','Offline'):
     event.kind==='route'?t('Маршрут потерян','Route lost'):t('Сбой','Problem');
    return '<div class="mon-event" role="listitem"><time>'+date(event.at)+'</time><span>'+E(incidentName(event))+'</span>'+
@@ -326,7 +327,47 @@ const panelMonitor=(()=>{
  }
  const periods={hour:3600,day:86400,week:604800};
  let period='hour',historyData=null,historySeq=0,historyBusy=false,historyFailed=false,historyAt=-Infinity;
- let targetDraft=null,targetBusy=false;
+ let targetDraft=null,targetBusy=false,presenceOffset=0;
+ const visibilityLabels=()=>({appeared:t('Появилось','Appeared'),hidden:t('Исчезло из списка','Left peer list'),online:t('В сети','Online'),offline:t('Не в сети','Offline'),expired:t('Ключ истёк','Key expired'),unknown:t('Состояние неизвестно','Status unknown')});
+ function presenceFrame(){
+  const kinds=visibilityLabels();
+  return `<section id="mon-presence" hidden><h2>${t('История видимости устройств','Device visibility history')}</h2>
+   <p class="mon-note">${t('Два последовательных минутных замера подтверждают изменение. Указано время первого из них и длительность предыдущего наблюдаемого состояния. Исчезновение из списка возможно при смене прав видимости. Эти события не подтверждают вход или выход из аккаунта.','Changes require two consecutive minute samples. Times show the first of the two and the previous observed duration. Permissions can hide devices. These events cannot confirm account sign-in or sign-out.')}</p>
+   <p class="mon-note" id="presence-coverage"></p>
+   <div class="topo-filters">
+    <input id="presence-query" type="search" class="search" maxlength="160" placeholder="${t('Имя или код узла','Name or node code')}" aria-label="${uiText('Поиск')}">
+    <select id="presence-kind" aria-label="${t('Изменение видимости','Visibility change')}"><option value="">${t('Все изменения','All changes')}</option>
+     ${['appeared','hidden','online','offline','expired'].map(k=>`<option value="${k}">${kinds[k]}</option>`).join('')}</select>
+   </div>
+   <div id="presence-list" role="list"></div>
+   <div id="presence-actions" class="actions"><button type="button" id="presence-back">${t('Назад','Back')}</button>
+    <span id="presence-total"></span><button type="button" id="presence-next">${t('Далее','Next')}</button></div></section>`;
+ }
+ function paintPresence(){
+  const p=historyData?.presence,section=$('#mon-presence');
+  if(!section)return;
+  section.hidden=!p;
+  if(!p)return;
+  const size=20,kinds=visibilityLabels(),q=$('#presence-query').value.toLowerCase().trim(),kind=$('#presence-kind').value;
+  const rows=p.rows.filter(r=>(!kind||r.kind===kind)&&(r.name+' '+r.node).toLowerCase().includes(q));
+  presenceOffset=Math.min(presenceOffset,Math.max(0,Math.floor((rows.length-1)/size)*size));
+  const shown=rows.slice(presenceOffset,presenceOffset+size);
+  const state={offline:t('Роутер не в сети','Router offline'),incomplete:t('Неполный список устройств','Incomplete peer list'),missing:t('Нет свежих данных','No fresh data')};
+  $('#presence-coverage').textContent=[t('До 512 событий за 7 дней в памяти панели','Up to 512 events over 7 days in panel memory'),
+   p.start&&p.last?date(Math.max(p.start,historyData.server_time-604800))+' — '+date(p.last):'',
+   p.gaps?t('Перерывы наблюдения','Observation gaps')+' · '+p.gaps:'',
+   p.gaps&&p.baseline?t('Непрерывно с ','Continuous since ')+date(p.baseline):'',
+   p.omitted?t('Вытеснено записей','Evicted records')+' · '+p.omitted:'',state[p.state]].filter(Boolean).join(' · ');
+  replace($('#presence-list'),shown.length?shown.map(r=>`<div class="mon-event" role="listitem"><time>${date(r.at)}</time>
+   <span><bdi>${E(r.name)}</bdi> · ${E(r.node)}</span><span>${E(kinds[r.kind])}${r.kind==='appeared'?' · '+E(kinds[r.after]):''}</span>
+   <small>${r.seconds?E(kinds[r.before]||'—')+' · '+elapsed(r.seconds):'—'}</small></div>`).join(''):`<p class="mon-note">${t('Нет подходящих событий.','No matching events.')}</p>`);
+  $('#presence-actions').hidden=rows.length<=size;
+  $('#presence-back').disabled=!presenceOffset;$('#presence-next').disabled=presenceOffset+size>=rows.length;
+  $('#presence-total').textContent=`${presenceOffset+1}–${presenceOffset+shown.length} / ${rows.length}`;
+  $('#presence-back').onclick=()=>{presenceOffset-=size;paintPresence()};
+  $('#presence-next').onclick=()=>{presenceOffset+=size;paintPresence()};
+  $('#presence-query').oninput=$('#presence-kind').onchange=()=>{presenceOffset=0;paintPresence()};
+ }
  const historical=()=>page==='monitor'&&(tab==='history'||tab==='events');
  const metric=n=>Number.isFinite(n)&&n>=0;
  function rate(n){
@@ -634,7 +675,7 @@ const panelMonitor=(()=>{
     (historyData.points?.length?t('. Выберите время на графике касанием, мышью или стрелками.','. Select a time on the chart by touch, mouse or arrow keys.'):''):'';
   message.classList.toggle('mon-attention',historyFailed||failed);
   message.hidden=!message.textContent;
-  if(tab==='events'){replace($('#mon-body'),eventLog());$('[data-thermal]',$('#mon-body')).onclick=()=>switchTab('recovery');return}
+  if(tab==='events'){replace($('#mon-body'),eventLog());paintPresence();$('[data-thermal]',$('#mon-body')).onclick=()=>switchTab('recovery');return}
   for(const b of $$('[data-period]'))b.setAttribute('aria-pressed',String(period===b.dataset.period));
   syncWatch();
   const root=$('#mon-speed');
@@ -733,7 +774,8 @@ const panelMonitor=(()=>{
    $('#mon-filter').oninput=e=>{filter=e.target.value;paint()};
    $('#mon-overlap').onchange=e=>{issuesOnly=e.target.checked;paint()};
   }else if(tab==='events'){
-   root.innerHTML='<p id="mon-history-state" class="mon-note" role="status"></p><div id="mon-body"></div>';
+   presenceOffset=0;
+   root.innerHTML='<p id="mon-history-state" class="mon-note" role="status"></p>'+presenceFrame()+'<div id="mon-body"></div>';
   }else if(tab==='history'){
    root.innerHTML=`${historyFrame()}<h2>${t('Проверка вручную','Manual check')}</h2>
     <div class="mon-controls"><select id="mon-target" aria-label="${t('Устройство','Device')}"></select>

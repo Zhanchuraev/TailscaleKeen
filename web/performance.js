@@ -111,6 +111,26 @@ const panelPerformance=(()=>{
   if(!trend.length)return '';
   return `<p class="mon-note mon-attention" data-perf-note>${trend.join(' · ')}. ${t('Сравните с задержкой и типом соединения в то же время.','Check latency and connection type at the same time.')}</p>`;
  }
+ function memoryStatus(report){
+  if(!report)return '';
+  const load={cpu:t('CPU роутера','router CPU'),client_cpu:t('CPU клиента','client CPU'),peers:t('число устройств в сети','online devices'),routes:t('число маршрутов','route count'),traffic:t('скорость трафика','traffic rate')};
+  let result='';
+  if(report.state==='compared'){
+   result=report.processes.map(p=>{
+    const trend=p.medians.map(v=>(v/1024).toLocaleString(panelLanguage,{maximumFractionDigits:2})).join(' → ');
+    const text=p.suspect?t('Устойчивый рост. Проверьте процесс и его журнал.','Sustained growth. Check the process and its log.'):t('Порог роста не достигнут.','Below the growth threshold.');
+    return `<p class="mon-note ${p.suspect?'mon-attention':''}"><b>${p.process==='panel'?'TailscaleKeen':'tailscaled'}</b> · ${trend} ${t('МиБ','MiB')} · ${text}</p>`;
+   }).join('');
+  }else{
+   const text=report.state==='collecting'?t('Накапливаем данные. Замеров','Collecting data. Samples')+' · '+Number(report.samples):
+    report.state==='load'?t('Нагрузка различается. Изменился показатель','Load differs. Changed metric')+' · '+E(load[report.field]||'—'):
+    t('Недостаточно свежих замеров CPU, памяти, маршрутов или трафика.','Fresh CPU, memory, route or traffic data is missing.');
+   result='<p class="mon-note">'+text+'</p>';
+  }
+  return `<section data-memory-watch><h3>${t('Рост памяти процессов','Process memory growth')}</h3>${result}
+   <p class="mon-note">${t('Часовые медианы RSS за последние 4 часа при сходной нагрузке. Нужно от 45 замеров в каждом часе. Рост на 8 МиБ и 20 % за окно при увеличении на каждом шаге может указывать на утечку. Это также бывает при заполнении кеша.','Hourly median RSS over the last 4 hours at similar load. Each hour needs 45 or more samples. Steady growth of at least 8 MiB and 20% can indicate a leak. Cache growth can look similar.')}
+   ${report.at?' · '+date(report.at):''}</p></section>`;
+ }
  function history(root,data,reload){
   if(!root)return;
   const a=data.archive,available=!!(a&&a.revision&&data.epoch),saved=a?.enabled;
@@ -121,6 +141,7 @@ const panelPerformance=(()=>{
   root.innerHTML=`<h3>${t('Ресурсы роутера','Router resources')}</h3>
    <div class="perf-charts">${fields().map(f=>graph(data,f)).join('')}</div>
    <p class="mon-note">${date(historyStart(data))} — ${date(data.server_time)} · ${t('Средние за интервал. Загрузка Tailscale указана от мощности всех ядер.','Interval averages. Tailscale CPU is relative to all cores.')}</p>${observation(data)}
+   ${memoryStatus(data.memory_watch)}
    ${available?`<label class="perf-save"><input type="checkbox" role="switch" id="mon-archive" ${saved?'checked':''}>${title}</label>`:''}
    ${available&&saved&&typeof a.devices==='boolean'?`<label class="perf-save"><input type="checkbox" role="switch" id="mon-device-archive" ${a.devices?'checked':''}>${t('Сохранять суточный трафик устройств за 30 дней','Keep daily device traffic for 30 days')}</label>`:''}
    ${available&&saved&&typeof a.lists==='boolean'?`<label class="perf-save"><input type="checkbox" role="switch" id="mon-list-archive" ${a.lists?'checked':''}>${t('Сохранять почасовой трафик списков за 30 дней','Keep hourly list traffic for 30 days')}</label>`:''}

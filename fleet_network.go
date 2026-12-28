@@ -36,6 +36,9 @@ func (s *Service) fleetNetworkPlan(snap, p M) (M, M, []M, error) {
 	var changes []M
 	var err error
 	switch kind {
+	case "site":
+		undo["kind"] = "settings"
+		changes, err = s.fleetNetSettingsPlan(snap, view, kind, values, record, undo)
 	case "settings", "routes":
 		changes, err = s.fleetNetSettingsPlan(snap, view, kind, values, record, undo)
 	case "list":
@@ -76,6 +79,12 @@ func (s *Service) fleetNetworkApply(record M) error {
 	case "settings", "lan_access", "public_routes":
 	default:
 		return E(fleetNetInvalid)
+	}
+	if spec := gm(record, "site_spec"); spec != nil {
+		patch, err := s.fleetSiteParams(snap, s.fleetNetworkView(snap), spec)
+		if err != nil || !netEqual(patch, gm(record, "params")) {
+			return E(fleetStale, 409)
+		}
 	}
 	if values := gm(record, "policy_patch"); values != nil {
 		patch, _, e := fleetPolicyPatch(s.lanCurrent(), snap, values)
@@ -238,7 +247,12 @@ func fleetNetRouteDelta(before, after []string) []M {
 func (s *Service) fleetNetSettingsPlan(snap, view M, kind string, values, record, undo M) ([]M, error) {
 	var p M
 	var err error
-	if kind == "routes" {
+	if kind == "site" {
+		p, err = s.fleetSiteParams(snap, view, values)
+		record["site_spec"] = maps.Clone(values)
+	} else if kind == "site_inverse" {
+		p, err = fleetSiteInverse(snap, view, values)
+	} else if kind == "routes" {
 		p, err = fleetNetEditedRoutes(snap, view, values)
 	} else {
 		p, err = fleetNetEditedPrefs(snap, view, values)

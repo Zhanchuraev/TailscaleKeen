@@ -96,7 +96,26 @@ func TestFleetExtraIdentity(t *testing.T) {
 	if v := ask(ctx, false); v.Extras == nil || *v.Extras != (fleetExtras{}) {
 		t.Fatal("implicit file or service grant")
 	}
+	modern := context.WithValue(ctx, fleetTopologyKey{}, true)
+	acl.Grants[0].Extras.Topology = true
+	save()
+	if v := ask(ctx, false); v.Extras == nil || bytes.Contains(jsonBytes(v.Extras), []byte("topology")) {
+		t.Fatal("legacy reader received a new field")
+	}
+	if v := ask(modern, false); v.Extras == nil || !v.Extras.Topology {
+		t.Fatal("missing explicit map permission")
+	}
 	q.Op = "extra"
+	q.Extra = &fleetExtraCommand{"topology", M{"action": "paths"}}
+	if v := ask(modern, false); v.Result == nil || !bytes.Contains(v.Result.Data, []byte(`"rows"`)) {
+		t.Fatal("authorized observation unavailable")
+	}
+	if v := ask(modern, true); v.Status != "locked" || v.Result != nil {
+		t.Fatal("topology sent after revocation")
+	}
+	if v := ask(modern, false); v.Status != "locked" {
+		t.Fatal("implicit map grant")
+	}
 	for _, kind := range []string{"files", "services"} {
 		q.Extra = &fleetExtraCommand{kind, M{"action": "list"}}
 		if v := ask(ctx, false); v.Status != "locked" || v.Result != nil {

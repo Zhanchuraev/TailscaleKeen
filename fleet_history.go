@@ -177,6 +177,19 @@ func (s *Service) fleetRevertPlan(snap M, owner string, values M) (M, M, []M, er
 			if !fleetNetObserved(snap, r.Expected) {
 				return nil, nil, nil, stale
 			}
+			if _, combined := want["routes"]; r.Kind == "settings" && combined {
+				view := s.fleetNetworkView(snap)
+				if !fleetNetworkValid(view) {
+					return nil, nil, nil, stale
+				}
+				rec := M{"realm": realm, "prefs_revision": policyRevision(gm(snap, "prefs")), "network_revision": view["revision"]}
+				undo := M{"kind": "settings", "realm": realm}
+				changes, err := s.fleetNetSettingsPlan(snap, view, "site_inverse", want, rec, undo)
+				if err != nil || !netEqual(undo["after"], r.Before) || !netEqual(undo["before"], r.Expected) || s.fleetNetworkView(snap)["revision"] != view["revision"] {
+					return nil, nil, nil, stale
+				}
+				return rec, undo, changes, nil
+			}
 			if r.Kind == "routes" {
 				private := []string{}
 				for _, prefix := range strList(want["routes"]) {

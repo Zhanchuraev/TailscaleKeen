@@ -199,6 +199,9 @@ func (a *App) serveFleetPeer(r *http.Request) reply {
 	if r.Header.Get("X-Fleet-Extras") == "1" {
 		ctx = context.WithValue(ctx, fleetExtrasKey{}, true)
 	}
+	if r.Header.Get("X-Fleet-Topology") == "1" {
+		ctx = context.WithValue(ctx, fleetTopologyKey{}, true)
+	}
 	if r.Header.Get("X-Fleet-Features") == "control" {
 		ctx = context.WithValue(ctx, fleetFeaturesKey{}, true)
 	}
@@ -280,6 +283,10 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 	response.Status = "ready"
 	rights := fresh.extras(q.Source)
 	if response.Report != nil && ctx.Value(fleetExtrasKey{}) == true {
+		// 8.1 and earlier strictly decode the extras object.
+		if ctx.Value(fleetTopologyKey{}) != true {
+			rights.Topology = false
+		}
 		response.Extras = &rights
 	}
 	if q.Extra != nil {
@@ -376,6 +383,7 @@ func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port in
 	req.Header.Set("X-Fleet-Recovery", "1")
 	req.Header.Set("X-Fleet-Performance", "1")
 	req.Header.Set("X-Fleet-Extras", "1")
+	req.Header.Set("X-Fleet-Topology", "1")
 	req.Header.Set("X-Fleet-LAN", "1")
 	req.Header.Set("X-Fleet-History", "1")
 	req.Header.Set("Content-Type", "application/json")

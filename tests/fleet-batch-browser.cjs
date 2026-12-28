@@ -307,3 +307,56 @@ test('network checks use only explicit permission and never save settings',async
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
  assert.deepEqual(plans,[]);
 });
+
+for (const mode of ['confirm','undo','peer failure','incorrect plan']) test('Site-to-Site paired leases '+mode,async t=>{
+ const {page,views}=await setup(t);
+ views.self1=structuredClone(views.office);views.self1.source='self1';
+ const ips={office:'100.64.1.2',self1:'100.64.1.1'};
+ const nets={office:'192.168.12.0/24',self1:'192.168.10.0/24'};
+ const original={};
+ for(const id of Object.keys(ips)){
+  const net=views[id].network;
+  net.routes=['10.0.0.0/24'];net.routes_locked=false;net.settings.accept_routes=false;
+  original[id]=structuredClone(net);
+ }
+ let current,n=0;
+ const actions=[],declined=[];
+ await page.route('**/api/actions/plan',route=>{
+  const {params:q}=route.request().postDataJSON();current=q.source;
+  assert.equal(q.action,'site');assert.equal(q.values.local,nets[current]);assert.equal(q.values.remote,nets[q.values.peer]);
+  const changes=[{name:'Роутер',before:current,after:ips[current]},
+   {name:'Опубликовать',before:'—',after:mode==='incorrect plan'?'10.1.0.0/16':q.values.local},
+   {name:'Принимать маршруты',before:'Выключено',after:'Включено'},{name:'SNAT',before:'Включено',after:'Выключено'}];
+  return route.fulfill({json:{action:'fleet-control',id:String(++n).repeat(32),message:'preview',changes}});
+ });
+ await page.route('**/api/actions/apply',route=>{
+  if(mode==='peer failure'&&current==='self1')return route.fulfill({status:409,json:{error:'changed'}});
+  const v=views[current];actions.push(current);
+  v.network.routes.push(nets[current]);Object.assign(v.network.settings,{accept_routes:true,snat:false});
+  v.pending={id:String(n).repeat(32),owner:true,failed:false,action:'settings',seconds:120};
+  return route.fulfill({json:{id:String(n).repeat(24)}});
+ });
+ await page.route('**/api/jobs/*',r=>r.fulfill({json:{id:String(n).repeat(24),state:'done',result:{ok:true,pending:views[current].pending}}}));
+ await page.route('**/api/fleet-decision',r=>{
+  const q=r.request().postDataJSON(),v=views[q.source];
+  assert.equal(q.id,v.pending.id);
+  if(q.decision==='undo'){v.network=original[q.source];declined.push(q.source)}
+  v.pending=null;return r.fulfill({json:{ok:true}});
+ });
+ await click(page,'sites');await page.fill('[name=net0]',nets.self1);await page.fill('[name=net1]',nets.office);
+ await page.click('[data-site-form] [type=submit]');
+ if(mode==='incorrect plan'){
+  await page.waitForSelector(control('site-back'));assert.equal(await page.locator(control('site-try')).count(),0);
+  assert.deepEqual(actions,[]);return;
+ }
+ await page.waitForSelector(control('site-try'));assert.deepEqual(actions,[]);
+ await click(page,'site-try');
+ if(mode!=='peer failure')await click(page,mode==='undo'?'site-undo':'site-keep');
+ await finished(page);
+ assert.deepEqual(actions,mode==='peer failure'?['office']:['office','self1']);
+ assert.deepEqual(declined,mode==='confirm'?[]:actions);
+ for(const id of Object.keys(ips)){
+  assert.equal(views[id].pending,null);
+  assert.deepEqual(views[id].network.routes,mode==='confirm'?[...original[id].routes,nets[id]]:original[id].routes);
+ }
+});

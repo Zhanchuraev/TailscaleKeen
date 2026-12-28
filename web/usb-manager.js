@@ -6,6 +6,13 @@ Object.assign(enMessages,{'Файловый менеджер':'File manager'});
 const usbManager=(()=>{
  const t=serveText, endpoint='/api/usb-manager', limit=2**31;
  const messages={
+  usb_upload_mismatch:t('Выберите исходный файл. Его размер или SHA-256 не совпадает с сохранённой загрузкой.','Select the original file. Its size or SHA-256 differs from the saved upload.'),
+  usb_queue:t('Не удалось прочитать или сохранить очередь. Проверьте место на диске и ключ панели.','Cannot read or save the queue. Check disk space and the panel key.'),
+  usb_queue_url:t('Для каждого задания HTTPS введите ту же ссылку, что и при первом запуске.','Use the exact original URL for each HTTPS job.'),
+  usb_queue_full:t('Сохранено до восьми заданий. Освободите место в разделе «Сохранённая очередь».','Up to eight jobs can be saved. Remove an item from Saved queue.'),
+  usb_mirror_conflict:t('Одинаковые имена отличаются регистром или типом объекта. Переименуйте конфликтующие объекты.','Names differ only by case or refer to different types. Rename the conflicting items.'),
+  usb_mirror_plan:t('В этой папке есть версии резервных копий или парная синхронизация. Выберите другую папку.','This folder overlaps stored backups or paired sync. Choose another destination.'),
+  usb_exchange:t('Не удалось обменять папки за один шаг. Проверьте поддержку RENAME_EXCHANGE на USB. Исходная папка осталась на месте.','Cannot swap folders in one step. Check RENAME_EXCHANGE support on the USB drive. The original folder is intact.'),
   usb_plan_state:t('Не удалось прочитать или сохранить задания. Проверьте настройки и свободное место.','Cannot read or save plans. Check settings and free space.'),
   usb_quota:t('Проверьте квоту, число версий и размер папки. Существующие файлы сохранены.','Check the quota, version count and folder size. Existing files were kept.'),
   usb_pair:t('Проверьте обе папки, разрешения USB, одинаковое правило конфликтов и паузу на обоих роутерах. После обрыва проверьте результат с обеих сторон.','Check both folders, USB grants, matching conflict policies and pause state on both routers. After an interruption check both sides.'),
@@ -31,6 +38,9 @@ const usbManager=(()=>{
  const up=path=>path.split('/').slice(0,-1).join('/');
  const button=(key,text,cl='')=>`<button type="button" class="${cl}" data-fm="${key}">${text}</button>`;
  const get=(root,key)=>$('[data-fm="'+key+'"]',root);
+ const queueTitle=t('Сохранённая очередь','Saved queue');
+ const queueOption=`<label class="fm-resume"><input type="checkbox" data-fm="save-queue">${t('Сохранить задание в очереди после перезапуска','Keep this job in the queue across restarts')}</label>
+  <p class="small muted">${t('До 8 заданий. После входа откройте «Сохранённую очередь» и подтвердите запуск. Для HTTPS снова понадобится ссылка. Без сохранения прогресса передача начнётся заново.','Up to 8 jobs. After sign-in, open Saved queue and confirm. HTTPS needs the original URL again. Transfers restart from the beginning unless progress was saved.')}</p>`;
  const picture=dir=>`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${dir?'M2 5h7l2 2h11v13H2zM2 10h20':'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4'}"/></svg>`;
  const read=(volume,path,offset,signal)=>api(endpoint,{action:'list',volume,path,...(offset?{offset}:{})},signal);
  const nav=(s,base)=>`<div class="fm-path">${s.path&&s.path!==base?button('up',icon('arrow')+t('Выше','Up')):''}<bdi dir="ltr">${E('/'+(s.path||''))}</bdi></div>`;
@@ -114,8 +124,10 @@ const usbManager=(()=>{
      ${button('mkdir',t('Создать папку','New folder'))}
      ${button('bin',t('Корзина и загрузки','Trash and downloads'))}${button('space',t('Место на диске','Disk space'))}<input type="file" data-fm="file" hidden></div>`:''}
     ${owner?button('plans',t('Копии и общие папки','Backups and shared folders')):''}
+    ${owner?button('queue-recover',queueTitle):''}
     ${disk&&Number.isFinite(s.free)?`<span class="muted small">${t('Свободно','Free')} · ${bytes(s.free)}</span>`:''}</div>`;
    if(owner)get(box,'plans').onclick=()=>planDialog(s.setup?null:disk,path);
+   if(owner)get(box,'queue-recover').onclick=()=>reviewDialog();
    decorateFields(box);
    get(box,'volume').onchange=e=>load(e.target.value);
    if(!disk){
@@ -276,6 +288,7 @@ const usbManager=(()=>{
      el.innerHTML=`<div class="fm-item">${picture(entry.dir)}<div><bdi>${E(entry.name)}</bdi>
        <small class="muted">${entry.kind?t('Загрузка','Download')+' · '+bytes(entry.offset)+' / '+bytes(entry.total):entry.dir?t('Папка','Folder'):bytes(entry.size)}${entry.deleted>0?' · '+new Date(entry.deleted*1000).toLocaleString(panelLocale):''}</small></div></div>
        ${entry.kind==='https'?`<label class="small">${t('Исходная ссылка HTTPS','Original HTTPS URL')}<input data-fm="resume-url" type="url" autocomplete="off" spellcheck="false" maxlength="4096" required></label>`:''}
+       ${entry.kind==='browser'?`<label class="small">${t('Выберите исходный файл для проверки SHA-256','Select the original file for a SHA-256 check')}<input data-fm="resume-file" type="file"></label><p class="small" role="status"></p>`:''}
        <div class="actions">${entry.kind?button('resume-partial',t('Продолжить','Resume'),'text-link'):''}${entry.partial?'':button('restore',t('Восстановить','Restore'),'text-link')}${button('purge',t('Удалить навсегда','Delete permanently'),'text-link')}</div>`;
      rows.append(el);
      for(const action of entry.kind?['resume-partial','purge']:entry.partial?['purge']:['restore','purge']){
@@ -287,6 +300,27 @@ const usbManager=(()=>{
        try{
         const params={volume,path,id:entry.id,stamp:entry.stamp,confirm:true};
         if(action==='resume-partial'){
+         if(entry.kind==='browser'){
+          const file=get(el,'resume-file').files[0],label=$('[role=status]',el);
+          if(!file||file.size!==entry.total){err.textContent=messages.usb_upload_mismatch;return}
+          const source={volume,path,name:entry.name,size:file.size};
+          const stop=new AbortController();
+          const signal=AbortSignal.any([controller.signal,stop.signal]);
+          const cancel=document.createElement('button');
+          cancel.textContent=t('Прервать передачу','Stop transfer');
+          cancel.onclick=()=>stop.abort();
+          dialog.append(cancel);
+          try{
+           const token=await fileDigest(file,signal,n=>label.textContent='SHA-256 · '+Math.floor(100*n/file.size)+'%');
+           const q={...source,action:'upload-state',persist:true,id:entry.id,stamp:entry.stamp,token};
+           const state=await api(endpoint,q,AbortSignal.any([signal,AbortSignal.timeout(20000)]));
+           if(!live()||signal.aborted)return;
+           if(!Number.isSafeInteger(state?.offset)||state.offset!==entry.offset||state.offset<0||state.offset>=file.size)throw Error(messages.usb_checkpoint);
+           await upload(file,source,signal,(n,total)=>label.textContent=bytes(n)+' / '+bytes(total),token,state.offset,true);
+           if(live()){transfer=null;close();refresh(t('Файл загружен.','File uploaded.'))}
+          }finally{cancel.remove();label.textContent=''}
+          return;
+         }
          const url=get(el,'resume-url');
          if(url&&!url.value.startsWith('https://')){err.textContent=messages.usb_source;return}
          const job=await api(endpoint,{...params,action,...(url?{url:url.value}:{})},AbortSignal.timeout(30000));
@@ -326,7 +360,7 @@ const usbManager=(()=>{
    };
    const end=['failed','done','stopped'].includes(job.phase);
    const paused=['paused','interrupted'].includes(job.phase);
-   const kinds={'restore-tskf':t('Восстановление файлов','Restore files'),snapshot:t('Хранилище','Storage'),folder:t('Папка с роутера','Router folder'),https:'HTTPS',peer:t('Файл с роутера','Router file'),archive:t('Создание ZIP','Create ZIP'),extract:t('Распаковка ZIP','Extract ZIP')};
+   const kinds={mirror:t('Зеркало папки','Folder mirror'),'restore-tskf':t('Восстановление файлов','Restore files'),snapshot:t('Хранилище','Storage'),folder:t('Папка с роутера','Router folder'),https:'HTTPS',peer:t('Файл с роутера','Router file'),archive:t('Создание ZIP','Create ZIP'),extract:t('Распаковка ZIP','Extract ZIP')};
    const describe=q=>(q.position?'№'+q.position+' · ':'')+(kinds[q.kind]||t('Задание','Job'))+' · '+q.id.slice(0,6);
    const details=document.createElement('span');
    details.textContent=(job.kind?describe(job)+' · ':'')+(titles[job.phase]||messages.usb_pending)+(job.total>=0?' · '+bytes(job.received)+' / '+bytes(job.total):'');
@@ -629,6 +663,125 @@ const usbManager=(()=>{
    body.textContent=t('Чтение…','Loading…');
    refresh();
   }
+  // Both actions below require a fresh read and a separate explicit choice.
+  async function reviewDialog(mirror,diskName,peerName){
+   if(!alive()||transfer||dialog.open)return;
+   modal?.abort();
+   const controller=modal=new AbortController();
+   const live=()=>alive()&&modal===controller&&dialog.open&&!controller.signal.aborted;
+   const close=()=>{if(!transfer){controller.abort();dialog.close();dialog.replaceChildren()}};
+   const title=mirror?t('Зеркало папки','Folder mirror'):queueTitle;
+   dialog.innerHTML=`<div class="dialog-head"><h2 id="fm-action">${title}</h2>${button('close',icon('close'),'icon-button')}</div>
+    <div class="fm-review">
+     ${mirror?`<p><bdi>${E(peerName)} · /${E(mirror.source.path)}</bdi> → <bdi>${E(diskName)} · /${E(mirror.path)}</bdi></p>
+      <p class="small">${t('Разовая замена содержимого локальной папки видимыми файлами источника. Прежняя папка целиком попадёт в корзину родительской папки. Нужны место для полной копии и поддержка обмена папок на USB.','One-time replacement of the local folder contents with the visible source files. The old folder goes to the parent folder’s trash. Requires room for a full copy and support for atomic folder exchange on USB.')}</p>`:
+      `<p class="small">${t('Выберите незавершённые задания. Активные задания здесь не показаны. После запуска роутер проверит доступ к источнику. Задания без сохранённого прогресса начнутся заново.','Select unfinished jobs. Active jobs are hidden. The router will check access to the source when you start. Jobs without saved progress will restart from the beginning.')}</p>`}
+     <p role="status">${mirror?t('Проверяю папки и содержимое файлов…','Checking folders and file contents…'):t('Чтение…','Loading…')}</p>
+     <div data-fm="review-rows"></div><p class="error" role="alert"></p>
+     <div class="dialog-actions" hidden>
+      ${mirror?button('mirror-apply',t('Применить зеркало','Apply mirror'),'primary'):
+       button('queue-run',t('Запустить выбранные','Run selected'),'primary')+button('queue-forget',t('Убрать из списка','Forget selected'))}
+     </div>
+    </div>`;
+   dialog.oncancel=e=>{e.preventDefault();close()};
+   get(dialog,'close').onclick=close;
+   get(dialog,'close').setAttribute('aria-label',t('Закрыть','Close'));
+   dialog.showModal();
+   const review=$('.fm-review',dialog),rows=get(review,'review-rows'),label=$('[role=status]',review),err=$('[role=alert]',review);
+   const actions=$('.dialog-actions',review);
+   const apply=async payload=>{
+    if(!live()||transfer)return;
+    transfer=controller;
+    review.inert=true;
+    err.textContent='';
+    try{
+     const data=await api(endpoint,payload,AbortSignal.timeout(30000));
+     if(!live())return;
+     if(payload.action==='queue-forget'?data?.ok!==true:!data?.id)throw Error(messages.usb_pending);
+     transfer=null;
+     close();
+     if(data.id)track(data);
+     else void reviewDialog();
+    }catch(error){
+     if(!live())return;
+     err.textContent=error.status?message(error):messages.usb_pending;
+     if(!error.status||mirror)actions.hidden=true;
+    }finally{if(transfer===controller)transfer=null;review.inert=false}
+   };
+   try{
+    const request=mirror?{action:'mirror-preview',...mirror}:{action:'queue-list'};
+    const data=await api(endpoint,request,AbortSignal.any([controller.signal,AbortSignal.timeout(mirror?1800000:30000)]));
+    if(!live())return;
+    if(mirror){
+     if(!data.id||!Array.isArray(data.changes)||data.changes.filter(x=>x.op==='delete').length!==data.removed)throw Error(messages.usb_changed);
+     if(!data.changes.length){label.textContent=t('Папки совпадают.','Folders match.');return}
+     const titles={add:t('Добавить','Add'),replace:t('Заменить','Replace'),delete:t('Удалить','Delete')};
+     label.textContent=t('Полная копия','Full copy')+' · '+bytes(data.bytes)+' · '+t('Подтвердите в течение 5 минут.','Confirm within 5 minutes.');
+     for(const op of ['delete','replace','add']){
+      const entries=data.changes.filter(x=>x.op===op);
+      if(!entries.length)continue;
+      const group=document.createElement('section');
+      group.innerHTML=`<h3>${titles[op]} · ${entries.length}</h3>`;
+      for(const row of entries){
+       const size=op==='replace'?bytes(row.old)+' → '+bytes(row.size):bytes(op==='delete'?row.old:row.size);
+       const line=document.createElement('div');
+       line.innerHTML=`<bdi dir="ltr">${E(row.name)}${row.dir?'/':''}</bdi>${row.dir?'':` <small class="muted">${size}</small>`}`;
+       group.append(line);
+      }
+      rows.append(group);
+     }
+     const run=get(review,'mirror-apply');
+     if(data.removed){
+      rows.insertAdjacentHTML('beforeend',`<label class="fm-resume"><input type="checkbox" data-fm="mirror-deletions">${t('Подтверждаю удаление лишних объектов из локальной папки','I confirm removal of extra items from the local folder')} · ${data.removed}</label>`);
+      run.disabled=true;
+      get(review,'mirror-deletions').onchange=e=>run.disabled=!e.target.checked;
+     }
+     run.onclick=()=>{
+      if(run.disabled||!window.confirm(t('Заменить содержимое локальной папки по этому списку?','Replace the local folder contents according to this list?')+'\n'+diskName+' · /'+mirror.path))return;
+      void apply({action:'mirror-apply',volume:mirror.volume,path:mirror.path,id:data.id,removed:data.removed,confirm:true});
+     };
+    }else{
+     if(!data.revision||!Array.isArray(data.items))throw Error(messages.usb_changed);
+     label.textContent=data.items.length?t('Доступно для восстановления','Saved jobs')+' · '+data.items.length:t('Нет сохранённых заданий для восстановления.','No saved jobs to recover.');
+     if(!data.items.length)return;
+     const run=get(review,'queue-run'),forget=get(review,'queue-forget');
+     const blocked={disk:t('Подключите исходный накопитель','Reconnect the original drive'),source:t('Исходный объект изменён или отсутствует','Source changed or missing'),folder:t('Папка недоступна','Folder unavailable'),exists:messages.usb_exists};
+     const types={archive:t('Создать ZIP','Create ZIP'),extract:t('Распаковать ZIP','Extract ZIP'),https:'HTTPS',peer:t('Файл с роутера','Router file'),folder:t('Папка с роутера','Router folder')};
+     const choices=[];
+     const selected=()=>choices.filter(x=>x.check.checked);
+     const update=()=>{
+      const jobs=selected();
+      forget.disabled=!jobs.length;
+      run.disabled=!jobs.length||jobs.some(x=>x.row.blocked||x.url&&!x.url.value.startsWith('https://'));
+     };
+     for(const row of data.items){
+      const card=document.createElement('section');
+      const zip=row.kind==='archive'||row.kind==='extract';
+      const source=zip?'/'+row.path:row.peer?row.peer+' · /'+row.source:'';
+      const destination='/'+join(zip?up(row.path):row.path,row.name);
+      card.innerHTML=`<label class="fm-resume"><input type="checkbox" data-fm="queue-select"><bdi>${types[row.kind]} · ${E(row.label||row.volume.slice(0,12))}</bdi></label>
+       <div>${source?`<bdi>${E(source)}</bdi> → `:''}<bdi dir="ltr">${E(destination)}</bdi></div>
+       ${row.blocked?`<small class="error">${blocked[row.blocked]||messages.usb_changed}</small>`:
+        `<small class="muted">${row.restart?t('Проверить сохранённую часть','Check saved progress'):t('Запустить заново','Start from the beginning')}</small>
+         ${row.kind==='https'?`<label>${t('Исходная ссылка HTTPS','Original HTTPS URL')}<input data-fm="queue-url" type="url" autocomplete="off" spellcheck="false" maxlength="4096"></label>`:''}`}`;
+      const check=get(card,'queue-select'),url=get(card,'queue-url');
+      choices.push({row,check,url});
+      check.onchange=update;
+      if(url)url.oninput=update;
+      rows.append(card);
+     }
+     update();
+     for(const action of ['queue-run','queue-forget'])get(review,action).onclick=()=>{
+      const jobs=selected(),ids=jobs.map(x=>x.row.id),urls={};
+      const start=action==='queue-run';
+      if(!jobs.length||!window.confirm((start?t('Запустить выбранные задания?','Run selected jobs?'):t('Убрать задания из списка? Файлы и неполные загрузки сохранятся.','Forget selected jobs? Files and partial downloads will remain.'))+' · '+ids.length))return;
+      if(start)for(const job of jobs)if(job.url)urls[job.row.id]=job.url.value;
+      void apply({action,ids,revision:data.revision,confirm:true,...(start?{urls}:{})});
+     };
+    }
+    actions.hidden=false;
+   }catch(error){if(live()){label.textContent='';err.textContent=message(error)}}
+  }
   async function fetchDialog(disk,path,isPeer,bookmark=null){
    if(!alive()||transfer||dialog.open)return;
    modal?.abort();
@@ -643,7 +796,7 @@ const usbManager=(()=>{
      '<label>'+t('Прямая ссылка HTTPS','Direct HTTPS link')+'<input type="url" required maxlength="4096" data-fm="url" placeholder="https://example.org/file.zip" autocomplete="off" spellcheck="false"></label>')+
     '<label>'+name+'<input data-fm="name" maxlength="255" required></label>'+
     '<div data-fm="checkpoint"><label class="fm-resume"><input data-fm="restart" type="checkbox">'+t('Сохранять прогресс после перезапуска','Keep progress across restarts')+'</label>'+
-    '<p class="muted small">'+t('Продолжите в разделе «Корзина и загрузки» этой папки. Для HTTPS повторите исходную ссылку, она не сохраняется.','Resume under Trash and downloads in this folder. Enter the original HTTPS URL again. It is never stored.')+'</p></div></div>'+
+    '<p class="muted small">'+t('Продолжите в разделе «Корзина и загрузки» этой папки. Для HTTPS повторите исходную ссылку, она не сохраняется.','Resume under Trash and downloads in this folder. Enter the original HTTPS URL again. It is never stored.')+'</p></div>'+(owner?queueOption:'')+'</div>'+
     '<p class="muted small">'+t('До 2 ГиБ и 30 минут с учётом очереди и паузы. Запись без замены. Выход из учётной записи остановит загрузку.','Up to 2 GiB and 30 minutes including queue time and pauses. No overwrite. Signing out stops the download.')+
     (isPeer?'':' '+t('Нужны прямая ссылка и известный размер. Пауза требует поддержки ETag и Range.','A direct link and known size are required. Pause requires ETag and Range support.'))+
     '</p><p class="error" role="alert"></p><div class="dialog-actions"><button type="submit" class="primary">'+(isPeer?t('Копировать','Copy'):t('Скачать','Download'))+'</button>'+button('cancel',t('Отмена','Cancel'))+'</div></form>';
@@ -670,6 +823,7 @@ const usbManager=(()=>{
      const payload=batch?{action:'copy-batch',confirm:true,volume:disk.id,path,items:batch,restart:get(dialog,'restart').checked}:{action:'fetch',confirm:true,volume:disk.id,path,name:field.value,
       ...(get(dialog,'restart').checked&&!selected?.directory?{restart:true}:{}),
       ...(isPeer?{peer:selected}:{url:url.value})};
+     if(get(dialog,'save-queue')?.checked)payload.save_queue=true;
      const data=await api(endpoint,payload,AbortSignal.timeout(15000));
      if(!live())return;
      if(!data?.id)throw Error(messages.usb_pending);
@@ -733,6 +887,16 @@ const usbManager=(()=>{
       const rows=$('.fm-folders',remote);
       if(owner&&data.path&&data.path!==drive.base&&data.directory_stamp){
        rows.insertAdjacentHTML('beforebegin',button('plan-source',t('Синхронизация или общая папка','Sync or add shared folder')));
+       if(path&&path!==disk.base){
+        rows.insertAdjacentHTML('beforebegin',button('mirror-preview',t('Зеркало в эту папку','Mirror into this folder')));
+        get(remote,'mirror-preview').onclick=()=>{
+         if(!live()||turn!==seq||transfer)return;
+         close();
+         void reviewDialog({volume:disk.id,path,source:{realm,peer:source,volume,path:data.path},stamp:data.directory_stamp},disk.name,router.selectedOptions[0].textContent);
+        };
+       }else{
+        rows.insertAdjacentHTML('beforebegin',`<p class="muted small">${t('Для зеркала сначала откройте вложенную папку на этом роутере.','For a mirror, open a local subfolder first.')}</p>`);
+       }
        get(remote,'plan-source').onclick=()=>{
         if(!live()||turn!==seq||transfer)return;
         close();
@@ -840,12 +1004,15 @@ const usbManager=(()=>{
       ${importing?`<label>${t('Пароль архива','Archive passphrase')}<input type="password" data-fm="archive-pass" autocomplete="off" minlength="12" maxlength="512" required></label>
        <p class="muted small">${t('Новая папка появится рядом с архивом после полной проверки. Нужно исходное имя файла. Пароль не сохраняется.','A new folder will appear next to the archive after verification. Keep the original file name. The passphrase is not saved.')}</p>`:''}
       ${zipped?`<p class="muted small">${t('Не более 512 объектов и 2 ГиБ. Скрытые и системные файлы останавливают операцию. Существующие файлы сохранятся.','Up to 512 items and 2 GiB. Hidden or system files stop the job. Existing files are kept.')}</p>`:''}
+      ${zipped&&!importing&&owner?queueOption:''}
       ${mode==='trash'?`<p>${t('Переместить в корзину этой папки? Восстановить можно здесь же.','Move to this folder’s trash? You can restore the item here.')}</p>`:''}
       ${row?.dir&&['move','rename'].includes(mode)?`<p class="muted small">${t('Папки с общим доступом, скрытыми или системными файлами нельзя перемещать и переименовывать.','Shared folders and folders with hidden or system files cannot be moved or renamed.')}</p>`:''}
       ${mode==='prepare'?`<p>${t('Общий доступ останется выключенным.','Sharing will stay off.')}</p>`:''}
       ${mode==='upload'?`<p class="muted small">${bytes(row.size)} · ${t('Существующие файлы не заменяются.','Existing files will not be overwritten.')}</p>`:''}
       ${mode==='upload'&&row.size>2**20?`<label class="fm-resume"><input type="checkbox" data-fm="upload-keep">${t('Продолжить при обрыве связи','Allow resuming after interruption')}</label>
-       <p class="small muted">${t('Для продолжения оставьте окно открытым. После закрытия неполный файл можно удалить в разделе «Корзина и загрузки».','Keep this dialog open to resume. After closing, discard the partial in Trash and downloads.')}</p>`:''}
+       <p class="small muted">${t('Для этого режима оставьте окно открытым.','Keep this dialog open for this mode.')}</p>
+       <label class="fm-resume"><input type="checkbox" data-fm="upload-persist">${t('Продолжить после закрытия браузера','Allow resuming after closing the browser')}</label>
+       <p class="small muted">${t('Перед отправкой браузер проверит весь файл. После входа откройте «Корзина и загрузки» в этой папке и выберите тот же файл.','The browser will check the entire file first. After sign-in, open Trash and downloads in this folder and select the same file.')}</p>`:''}
       ${mode==='send'?`<label>${t('Получатель','Recipient')}<select data-fm="target" disabled required><option value="">${t('Загружаю список…','Loading…')}</option></select></label>`:''}
       ${mode==='move'?`<h3>${t('Папка назначения','Destination folder')}</h3><div data-fm="destination"></div>`:''}
      </div>
@@ -859,6 +1026,11 @@ const usbManager=(()=>{
    const form=$('form',dialog),submit=$('[type=submit]',form),err=$('[role=alert]',form),details=get(form,'details');
    const field=get(form,'name'),to=get(form,'target'),cancel=get(form,'cancel'),progress=get(form,'pending');
    let destination,revision,uploadKey,finished=false;
+   const persistent=get(form,'upload-persist'),temporary=get(form,'upload-keep');
+   if(persistent){
+    persistent.onchange=()=>{if(persistent.checked)temporary.checked=false};
+    temporary.onchange=()=>{if(temporary.checked)persistent.checked=false};
+   }
    const live=()=>alive()&&modal===controller&&!signal.aborted&&dialog.open;
    const secret=get(form,'archive-pass');
    const close=()=>{if(secret)secret.value='';controller.abort();dialog.close()};
@@ -936,7 +1108,15 @@ const usbManager=(()=>{
      if(mode==='upload'){
       const params={volume,path,name:value,size:row.size};
       let offset=0;
-      if(uploadKey){
+      if(persistent?.checked){
+       uploadKey=await fileDigest(row,signal,n=>{
+        bar.value=Math.floor(100*n/row.size);
+        label.textContent='SHA-256 · '+bar.value+'%';
+       });
+       if(!live())return;
+       bar.value=0;
+       label.textContent=t('Отправка…','Uploading…');
+      }else if(uploadKey){
        const state=await api(endpoint,{...params,action:'upload-state',token:uploadKey},AbortSignal.any([signal,AbortSignal.timeout(20000)]));
        if(!live())return;
        if(!Number.isSafeInteger(state?.offset)||state.offset<0||state.offset>=row.size)throw Error(messages.usb_checkpoint);
@@ -949,7 +1129,7 @@ const usbManager=(()=>{
        if(loaded===total){bar.removeAttribute('value');label.textContent=t('Проверяю запись…','Verifying upload…');return}
        bar.value=Math.floor(100*loaded/total);
        label.textContent=bar.value+'% · '+bytes(loaded)+' / '+bytes(total);
-      },uploadKey,offset);
+      },uploadKey,offset,persistent?.checked);
      }else{
       const body=mode==='prepare'?{volume,confirm:true}:mode==='mkdir'?{action:mode,volume,path,name:value}:
        zipped?{action:mode,volume,path:source,stamp:row.stamp,name:value,confirm:true}:
@@ -957,6 +1137,7 @@ const usbManager=(()=>{
        mode==='send'?{action:mode,volume,path:source,stamp:row.stamp,target:to.value,revision}:
        {action:'move',volume,path:source,stamp:row.stamp,destination:mode==='rename'?join(path,value):destination};
       if(importing){body.passphrase=secret.value;secret.value=''}
+      if(get(form,'save-queue')?.checked)body.save_queue=true;
       const route=mode==='prepare'?'/api/share-usb-prepare':endpoint;
       result=await api(route,body,AbortSignal.any([signal,AbortSignal.timeout(mode==='send'?1800000:60000)]));
      }
@@ -972,7 +1153,7 @@ const usbManager=(()=>{
      refresh(done[mode]);
     }catch(error){
      if(!alive()||modal!==controller)return;
-     if(uploadKey&&live()&&(!error.status||error.status>=500||error.status===429)){
+     if(uploadKey&&!persistent?.checked&&live()&&(!error.status||error.status>=500||error.status===429)){
       submit.textContent=t('Продолжить загрузку','Resume upload');
       submit.disabled=false;progress.hidden=true;
       err.textContent=t('Передача прервалась. При продолжении роутер проверит сохранённую часть.','Transfer interrupted. The router will verify saved data before resuming.');
@@ -988,7 +1169,7 @@ const usbManager=(()=>{
       field.focus();
       return;
      }
-     const text=error.status?message(error):unknown;
+     const text=(error.status?message(error):unknown)+(persistent?.checked?' '+t('Проверьте «Корзина и загрузки» в этой папке.','Check Trash and downloads in this folder.'):'');
      transfer=null;
      close();
      void refresh(text);
@@ -998,7 +1179,53 @@ const usbManager=(()=>{
   }
   void load();
  }
- function upload(file,params,signal,progress,key,offset){
+ // File integrity on local HTTP origins where SubtleCrypto is unavailable.
+ // Feed standard SHA-256 one bounded, block-aligned slice at a time.
+ async function fileDigest(file,signal,progress){
+  const k=new Uint32Array([
+   0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+   0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+   0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+   0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+   0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+   0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+   0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+   0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
+  const hash=new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+  const w=new Uint32Array(64),rotate=(x,n)=>(x>>>n)|(x<<(32-n)),chunk=1<<20;
+  for(let start=0;start<file.size;start+=chunk){
+   signal.throwIfAborted();
+   const end=Math.min(start+chunk,file.size),buf=await file.slice(start,end).arrayBuffer();
+   signal.throwIfAborted();
+   let view=new DataView(buf);
+   if(end===file.size){
+    const tail=new Uint8Array(Math.ceil((buf.byteLength+9)/64)*64);
+    tail.set(new Uint8Array(buf));
+    tail[buf.byteLength]=128;
+    view=new DataView(tail.buffer);
+    view.setUint32(tail.length-8,Math.floor(file.size/2**29));
+    view.setUint32(tail.length-4,file.size*8);
+   }
+   for(let pos=0;pos<view.byteLength;pos+=64){
+    for(let i=0;i<16;i++)w[i]=view.getUint32(pos+i*4);
+    for(let i=16;i<64;i++){
+     const x=w[i-15],y=w[i-2];
+     w[i]=w[i-16]+(rotate(x,7)^rotate(x,18)^(x>>>3))+w[i-7]+(rotate(y,17)^rotate(y,19)^(y>>>10));
+    }
+    let a=hash[0],b=hash[1],c=hash[2],d=hash[3],e=hash[4],f=hash[5],g=hash[6],h=hash[7];
+    for(let i=0;i<64;i++){
+     const u=h+(rotate(e,6)^rotate(e,11)^rotate(e,25))+((e&f)^(~e&g))+k[i]+w[i];
+     const v=(rotate(a,2)^rotate(a,13)^rotate(a,22))+((a&b)^(a&c)^(b&c));
+     h=g;g=f;f=e;e=(d+u)|0;d=c;c=b;b=a;a=(u+v)|0;
+    }
+    hash[0]+=a;hash[1]+=b;hash[2]+=c;hash[3]+=d;
+    hash[4]+=e;hash[5]+=f;hash[6]+=g;hash[7]+=h;
+   }
+   progress(end);
+  }
+  return Array.from(hash,x=>x.toString(16).padStart(8,'0')).join('');
+ }
+ function upload(file,params,signal,progress,key,offset,persistent=false){
   return new Promise((resolve,reject)=>{
    const xhr=new XMLHttpRequest();
    const abort=()=>xhr.abort();
@@ -1011,6 +1238,7 @@ const usbManager=(()=>{
    if(key){
     xhr.setRequestHeader('X-USB-Transfer',key);
     xhr.setRequestHeader('X-USB-Offset',String(offset));
+    if(persistent)xhr.setRequestHeader('X-USB-Persist','sha256');
    }
    xhr.upload.onprogress=e=>{if(e.lengthComputable)progress(offset+e.loaded,file.size)};
    xhr.onload=()=>{

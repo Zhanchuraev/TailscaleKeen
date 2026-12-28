@@ -49,6 +49,30 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 			fail(err)
 			return
 		}
+		if strings.HasPrefix(gs(p, "action"), "queue-") || strings.HasPrefix(gs(p, "action"), "mirror-") || p["save_queue"] != nil {
+			if session.role != "owner" {
+				fail(E("Недостаточно прав", 403))
+				return
+			}
+			_ = rc.SetWriteDeadline(time.Now().Add(dropTimeout))
+			vols, e := disks()
+			if e != nil && gs(p, "action") != "queue-list" && gs(p, "action") != "queue-forget" {
+				fail(e)
+				return
+			}
+			var data M
+			if strings.HasPrefix(gs(p, "action"), "mirror-") {
+				data, e = a.usbMirrorAction(ctx, session, p, vols)
+			} else {
+				data, e = a.usbQueueAction(session, p, vols)
+			}
+			if e != nil {
+				fail(e)
+				return
+			}
+			a.write(w, r, jsonReply(200, data))
+			return
+		}
 		if strings.HasPrefix(gs(p, "action"), "plan-") {
 			if session.role != "owner" {
 				fail(E("Недостаточно прав", 403))
@@ -203,7 +227,7 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 	switch op {
 	case "/api/usb-upload":
 		_ = rc.SetReadDeadline(deadline)
-		if len(r.Header.Values("X-USB-Transfer")) > 0 || len(r.Header.Values("X-USB-Offset")) > 0 {
+		if len(r.Header.Values("X-USB-Transfer")) > 0 || len(r.Header.Values("X-USB-Offset")) > 0 || len(r.Header.Values("X-USB-Persist")) > 0 {
 			err = a.uploadChunk(ctx, r, v, p, session)
 		} else {
 			err = a.uploadUSB(ctx, r, v, p)

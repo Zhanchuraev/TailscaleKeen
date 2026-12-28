@@ -57,7 +57,7 @@ func (s *Service) syncPathChoices(cfg *choiceState, stopping bool) error {
 	if t := cfg.Trial; t != nil {
 		live, e := choiceRead(ctx, run, v)
 		if e != nil || t.ID != p.trial || time.Since(p.started) >= choiceTimeout || v == nil || cfg.Realm != v.realm ||
-			live.occupied(cfg.Owned) || !maps.Equal(live.entries, cfg.desired(v)) || !choiceVerify(ctx, run, v, t) {
+			!cfg.stableTrial(v) || live.occupied(cfg.Owned) || !maps.Equal(live.entries, cfg.desired(v)) || !choiceVerify(ctx, run, v, t) {
 			return s.choiceRestore(cfg, v)
 		}
 		return nil
@@ -65,7 +65,7 @@ func (s *Service) syncPathChoices(cfg *choiceState, stopping bool) error {
 	// Only explicit client failover preferences keep probing after confirmation.
 	if v == nil {
 		p.nextCheck = time.Now().Add(10 * time.Second)
-	} else if cfg.Realm == v.realm && v.realm != "" && !v.truncated && len(cfg.LAN) > 0 {
+	} else if cfg.Realm == v.realm && v.realm != "" && !v.truncated && len(cfg.LAN)+len(cfg.Groups) > 0 {
 		if _, err := choiceRead(ctx, run, v); err != nil {
 			return err
 		}
