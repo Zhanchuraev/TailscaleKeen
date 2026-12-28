@@ -344,11 +344,14 @@ func describePrimary(v, snap M) {
 func siteAttempts(ctx context.Context, host string, lookup trafficResolver, probe func(context.Context, string, netip.Addr, M)) M {
 	var ips []netip.Addr
 	var dnsMS int64
-	first := ""
+	first, firstCause := "", ""
 	for i := 1; ; i++ {
 		v := M{"stage": "dns", "attempts": i}
 		if first != "" {
 			v["first_stage"] = first
+			if firstCause != "" {
+				v["first_cause"] = firstCause
+			}
 		}
 		if len(ips) == 0 {
 			start := time.Now()
@@ -358,25 +361,30 @@ func siteAttempts(ctx context.Context, host string, lookup trafficResolver, prob
 			dnsMS += time.Since(start).Milliseconds()
 			v["dns_ms"] = dnsMS
 			if err != nil {
+				noteSiteError(v, err)
 				var dn *net.DNSError
 				if i == 1 && ctx.Err() == nil && errors.As(err, &dn) && (dn.IsTimeout || dn.IsTemporary) && !dn.IsNotFound {
 					first = "dns"
+					firstCause = gs(v, "cause")
 					continue
 				}
 				return v
 			}
 			if len(found) == 0 {
+				v["cause"] = "dns_empty"
 				return v
 			}
 			ips = found
 		}
 		v["dns_ms"] = dnsMS
 		if len(ips) > 64 {
+			v["cause"] = "dns_limit"
 			v["stage"] = "restricted"
 			return v
 		}
 		addr := siteAddress(ips)
 		if !addr.IsValid() {
+			v["cause"] = "dns_private"
 			v["stage"] = "restricted"
 			return v
 		}
@@ -402,6 +410,7 @@ func siteAttempts(ctx context.Context, host string, lookup trafficResolver, prob
 			return v
 		}
 		first = gs(v, "stage")
+		firstCause = gs(v, "cause")
 	}
 }
 func siteAttempt(ctx context.Context, host string, addr netip.Addr, v M) {
@@ -418,7 +427,11 @@ func requestSite(ctx context.Context, host string, addr netip.Addr, v M, sample 
 	start = time.Now()
 	ioGate := sharedProxyIO{interfaces: net.InterfaceAddrs, dial: func(c context.Context, network, target string) (net.Conn, error) {
 		v["stage"] = "tcp"
-		return (&net.Dialer{Timeout: 4 * time.Second}).DialContext(c, network, target)
+		conn, err := (&net.Dialer{Timeout: 4 * time.Second}).DialContext(c, network, target)
+		if err != nil {
+			noteSiteError(v, err)
+		}
+		return conn, err
 	}}
 	conn, err := ioGate.open(ctx, addr.String(), 443)
 	v["tcp_ms"] = time.Since(start).Milliseconds()
@@ -452,6 +465,7 @@ func requestSite(ctx context.Context, host string, addr netip.Addr, v M, sample 
 	err = client.HandshakeContext(ctx)
 	v["tls_ms"] = time.Since(start).Milliseconds()
 	if err != nil {
+		noteSiteError(v, err)
 		var cert *tls.CertificateVerificationError
 		var op *net.OpError
 		if errors.As(err, &cert) {
@@ -476,13 +490,15 @@ func requestSite(ctx context.Context, host string, addr netip.Addr, v M, sample 
 		req.Header.Set("Range", "bytes=0-131071")
 	}
 	start = time.Now()
-	if req.Write(client) != nil {
+	if err = req.Write(client); err != nil {
+		noteSiteError(v, err)
 		return
 	}
 	reader := &io.LimitedReader{R: client, N: 16384}
 	resp, err := http.ReadResponse(bufio.NewReader(reader), req)
 	v["reply_ms"] = time.Since(start).Milliseconds()
 	if err != nil {
+		noteSiteError(v, err)
 		return
 	}
 	if sample {
@@ -494,6 +510,11 @@ func requestSite(ctx context.Context, host string, addr netip.Addr, v M, sample 
 		conn.Close()
 	}
 	resp.Body.Close()
+	if !sample {
+		if code := siteHTTPResult(resp.StatusCode); code != "" {
+			v["cause"] = code
+		}
+	}
 	v["status"] = resp.StatusCode
 	v["stage"] = "done"
 	return

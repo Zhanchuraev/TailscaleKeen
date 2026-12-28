@@ -12,10 +12,13 @@ import (
 )
 
 // A file request is a separate capability. It never routes through the
-// download or folder handlers, and it has no path or filename parameters.
+// download or folder handlers. The original mode uses opaque file names.
 func (l publicLink) uploadName() string {
 	if l.UploadMiB <= 0 {
 		return ""
+	}
+	if l.UploadBatch {
+		return "incoming-" + l.ID
 	}
 	if l.Limit > 1 {
 		return "incoming-" + l.ID + "-" + strconv.FormatInt(min(l.Limit, l.Downloads+1), 10) + ".bin"
@@ -45,6 +48,10 @@ func (t *uploadThrottle) permit(now time.Time, limit int) bool {
 }
 
 func (l publicLink) validUploadRequest(r *http.Request) bool {
+	if l.UploadBatch {
+		_, ok := l.uploadPart(r)
+		return ok
+	}
 	if l.UploadMiB <= 0 || r.ContentLength <= 0 || r.ContentLength > int64(l.UploadMiB)<<20 || len(r.TransferEncoding) > 0 || len(r.Trailer) > 0 {
 		return false
 	}
@@ -74,7 +81,11 @@ func (l publicLink) uploadPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = io.WriteString(w, strings.NewReplacer("@nonce", nonce, "@limit", strconv.Itoa(l.UploadMiB), "@remaining", strconv.FormatInt(max(int64(0), l.Limit-l.Downloads), 10)).Replace(linkUploadPage))
+	page := linkUploadPage
+	if l.UploadBatch {
+		page = linkUploadBatchPage
+	}
+	_, _ = io.WriteString(w, strings.NewReplacer("@maxFiles", strconv.FormatInt(l.Limit, 10), "@chunk", strconv.FormatInt(uploadChunkSize, 10), "@nonce", nonce, "@limit", strconv.Itoa(l.UploadMiB), "@remaining", strconv.FormatInt(max(int64(0), l.Limit-l.Downloads), 10)).Replace(page))
 }
 
 const linkUploadPage = `<!doctype html><html lang="ru"><meta charset="utf-8">

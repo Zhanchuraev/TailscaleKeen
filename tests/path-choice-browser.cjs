@@ -160,6 +160,23 @@ test('Nested LAN scope and IPv6 router are independent',async t=>{
  assert.deepEqual(state.lan.clients,[client.key]);
 });
 
+test('An IPv6 grant selects only an individual LAN client on a narrow phone',async t=>{
+ const key='fd12:cafe:abcd:9876::/64',ip='fd12:1000:abcd:1234:5678:9abc:def0:abcd';
+ const client={ip,mac:'02:00:00:00:00:01',bridge:'br0',key:key+'|'+ip+'|br0'};
+ const rows=[{ts:'fd12:cafe:abcd::/48',zt:key,scope:key,device:'zt0'}];
+ const {p,state}=await fixture(t,320,'ru',{rows,clients:{[key]:[client]}});
+ await p.click('[data-path-lan]');
+ assert.equal(await p.locator('#path-edit [name=target]').getAttribute('maxlength'),'39');
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await p.fill('#path-edit [name=target]','fd12:cafe:abcd:9876::7');
+ await p.click('#path-edit button[type=submit]');
+ await p.waitForSelector('[data-path-try]');
+ assert.deepEqual(state.lan.clients,[client.key]);
+ assert.equal(state.lan.prefix,key);
+ assert.equal(state.lan.target,'fd12:cafe:abcd:9876::7');
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+});
+
 test('Two gateway plan is local data only and rejects address collisions',async t=>{
  const {p,state}=await fixture(t,320,'en');
  const form=p.locator('#exit-profiles');

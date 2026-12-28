@@ -15,6 +15,7 @@ import (
 // It is bound to the peer identity as well as the current control plane.
 type fleetHubRuntime struct {
 	mu, packages, mirror sync.Mutex
+	nextMirrorCheck      time.Time // guarded by mirror
 }
 type hubNotice struct {
 	Source    string `json:"source"`

@@ -136,13 +136,22 @@ func (s *Service) fleetFileRequest(ctx context.Context, owner [2]string, params 
 			return nil, e
 		}
 		return M{"revision": dropRevision(st), "targets": targets}, nil
-	case "list", "mkdir", "move", "send", "prepare":
+	case "list", "mkdir", "move", "send", "prepare", "storage", "search":
 	default:
 		return nil, E(fleetDenied, 403)
 	}
 	volumes, e := disks()
 	if e != nil {
 		return nil, e
+	}
+	if op == "storage" {
+		if len(p) != 1 {
+			return nil, bad
+		}
+		return fleetStorage(ctx, volumes)
+	}
+	if op == "search" {
+		return fleetFileSearch(ctx, volumes, p)
 	}
 	if op == "list" {
 		delete(p, "action")
@@ -190,6 +199,14 @@ func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error),
 	return fleetLinkRows(ctx, p, disks, links, false)
 }
 
+// Classify inbound grants independently of the size limit for remotely
+// creating requests. A larger local grant must never become a download.
+func fleetInbound(row M) bool {
+	size, exists := row["uploadMiB"]
+	_, zero := nativeInteger(size, 0, 0)
+	return gb(row, "uploadBatch") || exists && !zero
+}
+
 // A separate capability controls inbound requests. Only matching IDs can
 // be copied or revoked, and users never supply raw proxy or bind settings.
 func fleetLinkRows(ctx context.Context, p M, disks func() ([]usbVolume, error), links func(M) (M, error), requests bool) (M, error) {
@@ -204,7 +221,7 @@ func fleetLinkRows(ctx context.Context, p M, disks func() ([]usbVolume, error), 
 	origins := []M{}
 	byKey := map[string]M{}
 	for _, r := range rows {
-		_, upload := nativeInteger(r["uploadMiB"], 1, 2048)
+		upload := fleetInbound(r)
 		if upload != requests {
 			if (op == "copy" || op == "access" || op == "revoke") && gs(p, "id") == gs(r, "id") {
 				return nil, E(fleetStale, 409)
@@ -224,6 +241,7 @@ func fleetLinkRows(ctx context.Context, p M, disks func() ([]usbVolume, error), 
 			}
 			if requests {
 				l["uploadMiB"] = r["uploadMiB"]
+				l["uploadBatch"] = gb(r, "uploadBatch")
 			} else {
 				l["paused"] = r["paused"]
 			}
@@ -284,6 +302,14 @@ func fleetLinkRows(ctx context.Context, p M, disks func() ([]usbVolume, error), 
 	}
 	if requests && op != "request" || !requests && op != "create" || len(p) != fields {
 		return nil, bad
+	}
+	if requests {
+		maxMiB, maxFiles := uploadLimits(false)
+		_, sizeOK := nativeInteger(p["uploadMiB"], 1, maxMiB)
+		_, countOK := nativeInteger(p["uploadCount"], 1, maxFiles)
+		if _, batch := p["uploadBatch"]; batch || !sizeOK || !countOK {
+			return nil, bad
+		}
 	}
 	req := maps.Clone(byKey[gs(p, "domain")])
 	if req == nil || !fleetSamePort(req["port"], p["port"]) {
@@ -359,7 +385,7 @@ func fleetLinkOptions(ctx context.Context, p M, links func(M) (M, error)) (M, er
 	if row == nil {
 		return nil, bad
 	}
-	if _, upload := nativeInteger(row["uploadMiB"], 1, 2048); upload {
+	if fleetInbound(row) {
 		return nil, bad
 	}
 	switch gs(p, "action") {

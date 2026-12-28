@@ -179,7 +179,7 @@ func (c fleetExtraCommand) valid() bool {
 	case "packages":
 		return hubPackageRequest(c.Params)
 	case "topology":
-		return len(c.Params) == 1 && c.Params["action"] == "paths" || c.activePath()
+		return len(c.Params) == 1 && c.Params["action"] == "paths" || c.measuresPath()
 	case "probe":
 		host := gs(c.Params, "host")
 		return len(c.Params) == 2 && (gs(c.Params, "action") == "head" || gs(c.Params, "action") == "sample") && host != "" && len(host) <= 253 && siteDomain(host) == host && proxyWebName(host) == host
@@ -226,22 +226,37 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 		if !rights.Topology {
 			return &fleetExtraResult{Error: "denied"}
 		}
-		if c.activePath() {
+		if c.measuresPath() {
 			if !rights.ActivePath {
 				return &fleetExtraResult{Error: "denied"}
 			}
-			addr := catalogPeer(snap, gs(c.Params, "target"))
-			if !addr.IsValid() {
+			target := gs(c.Params, "target")
+			origin := c.routePath() && target == idOf(gm(snap, "self"))
+			addr := catalogPeer(snap, target)
+			if !addr.IsValid() && !origin {
 				return &fleetExtraResult{Error: "stale"}
 			}
 			if !s.topologyGate.take(time.Now()) {
 				return &fleetExtraResult{Error: "busy"}
 			}
+			lookup := ""
+			if c.routePath() {
+				lookup = routeLookupEvidence(ctx, snap, source, target, gs(c.Params, "prefix"), s.tun, choiceExec)
+				if origin {
+					data = routeEvidence{Path: lookup, Ping: topologyPing{State: "unknown"}}
+					break
+				}
+			}
 			socket, e := awgSocket(idOf(gm(snap, "self")))
 			if e != nil {
 				return failure
 			}
-			data = topologyMeasure(probePeerSocket(ctx, socket, addr.String(), 4*time.Second))
+			ping := topologyMeasure(probePeerSocket(ctx, socket, addr.String(), 4*time.Second))
+			if c.routePath() {
+				data = routeEvidence{Path: lookup, Ping: ping}
+			} else {
+				data = ping
+			}
 		} else {
 			data = topologySnapshot(snap, source)
 		}
@@ -343,12 +358,15 @@ func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
 	var out *fleetExtraResult
 	self := idOf(gm(snap, "self"))
 	target := gs(cmd.Params, "target")
+	if cmd.routePath() && !routePeerAdvertises(snap, target, gs(cmd.Params, "prefix")) {
+		return nil, E(fleetStale, 409)
+	}
 	if cmd.activePath() && (target == id || (target != self && !catalogPeer(snap, target).IsValid())) {
 		return nil, E(fleetStale, 409)
 	}
 	if id == self {
 		rights := fleetLocalExtras
-		if cmd.activePath() {
+		if cmd.measuresPath() {
 			rights.Topology, rights.ActivePath = true, true
 		}
 		rights.Packages = true
@@ -377,9 +395,12 @@ func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
 	switch out.Error {
 	case "":
 		if cmd.Kind == "topology" {
-			if cmd.activePath() {
+			if cmd.measuresPath() {
 				if target != self && catalogPeer(snap, target) != catalogPeer(after, target) {
 					return nil, E(fleetStale, 409)
+				}
+				if cmd.routePath() {
+					return decodeRouteEvidence(out.Data, after, id, target, gs(cmd.Params, "prefix"))
 				}
 				return topologyMeasurement(out.Data, after, id, target)
 			}

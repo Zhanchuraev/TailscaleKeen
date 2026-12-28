@@ -16,6 +16,7 @@ import (
 // All listener changes run under shares.mu, including profile changes.
 // Readers get an immutable set of grants and never take this mutex.
 type publicLinkRuntime struct {
+	inbox        uploadReceiver
 	transfers    linkTransfers
 	journal      downloadJournal
 	check        linkCheckState
@@ -31,6 +32,7 @@ type publicLinkRuntime struct {
 	connections  chan struct{}
 }
 type linkGrant struct {
+	inbox       uploadGrant
 	receiving   atomic.Bool
 	resumes     linkResumes
 	accountPace [extraRecipients + 1]linkPacer
@@ -79,6 +81,13 @@ func (a *publicLinkRuntime) closeAll() {
 }
 func (h *linkServer) grant(token string) *linkGrant {
 	if g := h.grants.Load(); g != nil {
+		if len(token) != 43 && token != "" {
+			for _, entry := range *g {
+				if entry.link.Style.Alias == token && entry.link.Password != "" {
+					return entry
+				}
+			}
+		}
 		return (*g)[token]
 	}
 	return nil

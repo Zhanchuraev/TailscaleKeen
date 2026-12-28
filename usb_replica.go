@@ -17,6 +17,11 @@ import (
 )
 
 type usbCopyReceipt struct {
+	Folder   bool   `json:"folder,omitempty"`
+	Sync     string `json:"sealed,omitempty"`
+	Next     int64  `json:"next,omitempty"`
+	Last     int64  `json:"last,omitempty"`
+	State    string `json:"state,omitempty"`
 	ID       string `json:"id"`
 	Base     string `json:"base"`
 	File     string `json:"file"`
@@ -42,11 +47,15 @@ func (s *Service) usbReplica(parent context.Context, p M) (M, error) {
 		return nil, E(fleetBusy, 409)
 	}
 	defer s.hub.mirror.Unlock()
+
+	return s.replicaOperation(parent, p, false)
+}
+func (s *Service) replicaOperation(parent context.Context, p M, schedule bool) (M, error) {
 	invalid, failed := E(fleetNetInvalid), E(storeUnavailable, 502)
 	file := filepath.Join(s.state, "usb-replicas.json")
 	rows := []usbCopyReceipt{}
 	if b, err := os.ReadFile(file); !os.IsNotExist(err) {
-		if err != nil || len(b) > 128<<10 || json.Unmarshal(b, &rows) != nil || len(rows) > 64 {
+		if err != nil || len(b) > 256<<10 || json.Unmarshal(b, &rows) != nil || len(rows) > 64 {
 			return nil, E(fleetStale, 409)
 		}
 	}
@@ -66,12 +75,35 @@ func (s *Service) usbReplica(parent context.Context, p M) (M, error) {
 			valid = append(valid, r)
 		}
 	}
+	if schedule && len(valid) != len(rows) {
+		if e := writeJSON(file, valid); e != nil {
+			return nil, failed
+		}
+	}
 	rows = valid
+	if schedule {
+		return nil, s.runFolderSync(parent, file, rows, now)
+	}
+	if action == "unsync" && len(p) == 3 && p["confirm"] == true {
+		for i, r := range rows {
+			if p["id"] == r.ID && r.Folder && r.Next != 0 {
+				rows[i].Sync, rows[i].Next, rows[i].State = "", 0, "stopped"
+				if writeJSON(file, rows) != nil {
+					return nil, failed
+				}
+				return M{"ok": true}, nil
+			}
+		}
+		return nil, invalid
+	}
 	if action == "view" && len(p) == 1 {
+		for i := range rows {
+			rows[i].Sync = ""
+		}
 		return M{"copies": rows}, nil
 	}
 	secret := gs(p, "password")
-	if p["confirm"] != true || len(secret) < 32 || len(secret) > 128 || action != "delete" && action != "create" {
+	if p["confirm"] != true || len(secret) < 32 || len(secret) > 128 || action != "delete" && action != "create" && action != "folder" {
 		return nil, invalid
 	}
 	ctx, stop, e := s.usbSubscribe(parent)
@@ -84,6 +116,8 @@ func (s *Service) usbReplica(parent context.Context, p M) (M, error) {
 	var link publicLink
 	var f *os.File
 	var days int
+	var folder *folderCopy
+	auto, hasAuto := p["sync"].(bool)
 	if action == "delete" {
 		if len(p) != 4 {
 			return nil, invalid
@@ -100,7 +134,7 @@ func (s *Service) usbReplica(parent context.Context, p M) (M, error) {
 	} else {
 		n, ok := nativeInteger(p["days"], 1, 30)
 		origin, e := adminOrigin("headscale", gs(p, "base"))
-		if !ok || len(p) != 7 || e != nil || len(rows) >= 64 {
+		if !ok || (action == "folder" && (!hasAuto || len(p) != 8)) || (action != "folder" && len(p) != 7) || e != nil || len(rows) >= 64 {
 			return nil, invalid
 		}
 		days = n
@@ -113,7 +147,7 @@ func (s *Service) usbReplica(parent context.Context, p M) (M, error) {
 				link = l
 			}
 		}
-		if !replicaAllowed(link) {
+		if (action == "folder" && !replicaFolderAllowed(link)) || (action != "folder" && !replicaAllowed(link)) {
 			return nil, E("replica_restricted", 409)
 		}
 		disks, e := usbDisks()
@@ -126,6 +160,14 @@ func (s *Service) usbReplica(parent context.Context, p M) (M, error) {
 		}
 		defer f.Close()
 		rec = usbCopyReceipt{Base: origin, File: filepath.Base(link.Path), ID: randHex(24), Until: time.Now().Unix() + int64(days)*86400}
+		if action == "folder" {
+			folder, e = s.folderPlan(ctx, link, disks)
+			if e != nil {
+				return nil, e
+			}
+			rec.Folder = true
+			rec.File += ".zip"
+		}
 	}
 	client, e := adminClient(ctx, rec.Base, net.DefaultResolver.LookupNetIP)
 	if e != nil {
@@ -149,7 +191,13 @@ func (s *Service) usbReplica(parent context.Context, p M) (M, error) {
 		return nil, failed
 	}
 	access := randHex(24)
-	if !replicateFile(ctx, client, &rec, f, link.Size, days, secret, access) {
+	var sent bool
+	if folder != nil {
+		sent = folder.send(ctx, client, &rec, days, secret, access, "")
+	} else {
+		sent = replicateFile(ctx, client, &rec, f, link.Size, days, secret, access)
+	}
+	if !sent {
 		return nil, failed
 	}
 	// Only roll back a PUT acknowledged and verified by this operation.
@@ -159,7 +207,7 @@ func (s *Service) usbReplica(parent context.Context, p M) (M, error) {
 			_ = writeJSON(file, rows[:len(rows)-1])
 		}
 	}
-	if !replicaSourceCurrent(link, f) {
+	if folder == nil && !replicaSourceCurrent(link, f) {
 		rollback()
 		return nil, E(fleetStale, 409)
 	}
@@ -168,12 +216,26 @@ func (s *Service) usbReplica(parent context.Context, p M) (M, error) {
 		rollback()
 		return nil, E(fleetStale, 409)
 	}
+	if folder != nil && auto {
+		rec.Last = time.Now().Unix()
+		rec.Next = rec.Last + 3600
+		rec.State = "ok"
+		auth := folderSyncKey{Publisher: secret, Access: access, Link: link.ID, Revision: folderBinding(link), Manifest: folder.manifest, Digest: folder.digest}
+		if !s.sealFolder(&rec, auth) {
+			rollback()
+			return nil, failed
+		}
+	}
 	rows[len(rows)-1] = rec
 	if writeJSON(file, rows) != nil {
 		rollback()
 		return nil, failed
 	}
-	return M{"url": rec.Base + "/tsk-download/" + rec.ID, "login": "file", "password": access, "until": rec.Until}, nil
+	url := rec.Base + "/tsk-download/" + rec.ID
+	if rec.Folder {
+		url += "?browse=1"
+	}
+	return M{"url": url, "login": "file", "password": access, "until": rec.Until}, nil
 }
 
 // Reopening by name catches atomic replacement, removal and USB remounts.
@@ -211,6 +273,9 @@ func revokeReplica(ctx context.Context, client *http.Client, rec usbCopyReceipt,
 }
 
 func replicateFile(ctx context.Context, client *http.Client, rec *usbCopyReceipt, src io.Reader, size int64, days int, secret, access string) (verified bool) {
+	return sendCopy(ctx, client, rec, src, size, days, secret, access, "", nil)
+}
+func sendCopy(ctx context.Context, client *http.Client, rec *usbCopyReceipt, src io.Reader, size int64, days int, secret, access, match string, output *string) (verified bool) {
 	h := sha256.New()
 	sum := sha256.Sum256([]byte(access))
 	req, e := http.NewRequestWithContext(ctx, "PUT", rec.Base+"/tsk-publish/"+rec.ID, io.TeeReader(src, h))
@@ -219,6 +284,12 @@ func replicateFile(ctx context.Context, client *http.Client, rec *usbCopyReceipt
 	}
 	req.ContentLength = size
 	req.SetBasicAuth("publisher", secret)
+	if rec.Folder {
+		req.Header.Set("X-Replica-Folder", "1")
+		if match != "" {
+			req.Header.Set("If-Match", `"`+match+`"`)
+		}
+	}
 	req.Header.Set("X-Replica-Days", strconv.Itoa(days))
 	req.Header.Set("X-Replica-Name", url.PathEscape(rec.File))
 	req.Header.Set("X-Replica-Access", hex.EncodeToString(sum[:]))
@@ -234,12 +305,12 @@ func replicateFile(ctx context.Context, client *http.Client, rec *usbCopyReceipt
 	// serves the object without a password. Revoke a confirmed PUT on
 	// any verification failure. Keep the deletion handle for a retry.
 	defer func() {
-		if !verified {
+		if !verified && match == "" {
 			revokeReplica(ctx, client, *rec, secret)
 		}
 	}()
 	until, e := strconv.ParseInt(resp.Header.Get("X-Replica-Until"), 10, 64)
-	if e != nil || until <= time.Now().Unix() || until > time.Now().Unix()+int64(days)*86400+120 {
+	if e != nil || match != "" && until != rec.Until || rec.Folder && resp.Header.Get("X-Replica-Folder") != "1" || until <= time.Now().Unix() || until > time.Now().Unix()+int64(days)*86400+120 {
 		return false
 	}
 	digest := hex.EncodeToString(h.Sum(nil))
@@ -266,6 +337,30 @@ func replicateFile(ctx context.Context, client *http.Client, rec *usbCopyReceipt
 	verify.Body.Close()
 	if verify.StatusCode != 200 || verify.ContentLength != size || verify.Header.Get("ETag") != "\""+digest+"\"" {
 		return false
+	}
+	if rec.Folder {
+		if verify.Header.Get("X-Replica-Folder") != "1" {
+			return false
+		}
+		// A proxy that drops query strings would return the ZIP instead of a catalog.
+		check.URL.RawQuery = "browse=1"
+		check.Header.Del("Authorization")
+		for _, status := range []int{401, 200} {
+			if status == 200 {
+				check.SetBasicAuth("file", access)
+			}
+			page, err := client.Do(check)
+			if err != nil {
+				return false
+			}
+			page.Body.Close()
+			if page.StatusCode != status || status == 200 && page.Header.Get("Content-Type") != "text/html; charset=utf-8" {
+				return false
+			}
+		}
+	}
+	if output != nil {
+		*output = digest
 	}
 	rec.Verified = true
 	rec.Until = until

@@ -71,7 +71,7 @@ func (l *publicLink) pageStart(w io.Writer, name string, single bool) {
 	if heading == "" {
 		heading = `<svg aria-hidden="true" viewBox="0 0 28 28" fill="currentColor"><circle cx="5" cy="5" r="3.3"/><circle cx="14" cy="5" r="3.3"/><circle cx="23" cy="5" r="3.3"/><path d="M1.7 14a3.3 3.3 0 0 1 3.3-3.3h18a3.3 3.3 0 0 1 0 6.6H5A3.3 3.3 0 0 1 1.7 14"/><circle cx="14" cy="23" r="3.3"/></svg>TailscaleKeen`
 	}
-	fmt.Fprintf(w, `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>%s · %s</title><style>%s</style></head><body><main class="%s"><header><div class="brand">%s</div><div class="hint">Обмен файлами</div></header>`, html.EscapeString(name), title, publicSheet, class, heading)
+	fmt.Fprintf(w, `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>%s · %s</title><style>%s</style></head><body><main class="%s"><header><div class="brand">%s</div><div class="hint">Обмен файлами</div></header>`, html.EscapeString(name), title, publicSheet+l.Style.sheet(), class, heading)
 }
 
 func publicPageEnd(w io.Writer) {

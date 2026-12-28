@@ -19,7 +19,7 @@ const fleetPanel=(()=>{
  function render(){
   return intro(title,'',
    `<button type="button" data-fleet-refresh>${icon('refresh')} ${refreshText}</button>`)+
-   `<div id="fleet-content">${tabs([['routers',t('Роутеры','Routers')],...Object.entries(aggregateTitles),...(typeof panelPerformance!=='undefined'?[['performance',t('Производительность','Performance')]]:[]),...(session.role==='owner'?[['hub',t('Центр управления','Control center')]]:[]),['review',t('Сверка сети','Network checks')],['journal',t('Журнал','Journal')],['batch',t('Групповая настройка','Group settings')],['updates',t('Обновления','Updates')],['access',t('Доступ к роутеру','Router access')]],'tab','routers')}
+   `<div id="fleet-content">${tabs([['routers',t('Роутеры','Routers')],...Object.entries(aggregateTitles),['files',t('Файлы','Files')],...(typeof panelPerformance!=='undefined'?[['performance',t('Производительность','Performance')]]:[]),...(session.role==='owner'?[['hub',t('Центр управления','Control center')]]:[]),['review',t('Сверка сети','Network checks')],['journal',t('Журнал','Journal')],['batch',t('Групповая настройка','Group settings')],['updates',t('Обновления','Updates')],['access',t('Доступ к роутеру','Router access')]],'tab','routers')}
     <div data-fleet-status role="status"></div><div data-fleet-body></div></div>`;
  }
  const statusText=r=>({
@@ -815,10 +815,10 @@ const fleetPanel=(()=>{
   scope.module=module;
   if(typeof module?.changed==='function')settingsEditors.set('fleet',module);
  }
- async function callExtra(state,scope,r,kind,params){
+ async function callExtra(state,scope,r,kind,params,signal){
   const check=()=>{if(!scope.alive())throw new DOMException('Aborted','AbortError')};
   check();
-  const result=await api('/api/fleet-extra',{source:r.id,realm:state.s.realm,kind,params},scope.abort.signal);
+  const result=await api('/api/fleet-extra',{source:r.id,realm:state.s.realm,kind,params},signal?AbortSignal.any([scope.abort.signal,signal]):scope.abort.signal);
   check();
   return result;
  }
@@ -1792,6 +1792,14 @@ const fleetPanel=(()=>{
    panelPerformance.fleet(body,routers.map(r=>({
     name:label(r),ready:canRead(r),status:statusText(r),performance:canRead(r)&&(r===s.self||r.online)?r.report?.performance:null
    })),index=>quickLinks(routers[index],index===0));
+  }
+  else if(tab==='files'){
+   const scope=startExtra(state);
+   body.replaceChildren();
+   trackExtra(scope,fleetFiles.all(body,{
+    peers:peerList(s),ready:s.ready,owner:session.role==='owner',alive:scope.alive,
+    call:(router,params,kind,signal)=>callExtra(state,scope,router,kind,params,signal)
+   }));
   }
   else if(tab==='hub')void controlCenter(state);
   else if(tab==='review')networkReview(state);

@@ -241,6 +241,7 @@ func (s *Service) dashboardView(compact bool) (M, error) {
 		"client_release":    release,
 		"panel_version":     Version,
 		"monitor_alerts":    s.monitorAlertCount(snap),
+		"upload_notice":     s.shares.public.inbox.notice(),
 		"automation_unread": s.automationUnread(snap),
 		"recovery":          s.recoverySummary(snap),
 		"policy_hook":       s.hooks.inspect().public(),

@@ -27,7 +27,7 @@ func (s *Service) pollPathChoices(stopping bool) error {
 	if err != nil {
 		return err
 	}
-	if cfg.count() == 0 && len(cfg.Owned) == 0 && cfg.Trial == nil && !cfg.FilterPending {
+	if cfg.count() == 0 && len(cfg.Owned) == 0 && cfg.Trial == nil && !cfg.FilterPending && !cfg.Filter6Pending {
 		return nil
 	}
 	return withOpLockWait(s.state, time.Second, func() error {

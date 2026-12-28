@@ -152,8 +152,9 @@ const pathChoicePanel=(()=>{
    <div class="actions"><button type="submit">${t('Предпросмотр','Preview')}</button>${back}</div></form>`;
  }
  function clientPicker(s){
-  const groups=[...new Set(s.clients.map(c=>c.group).filter(Boolean))];
+  const groups=s.edit.ts.includes(':')?[]:[...new Set(s.clients.map(c=>c.group).filter(Boolean))];
   return `<h3>${t('Клиенты LAN','LAN clients')}</h3>
+   ${s.edit.ts.includes(':')?`<p class="muted">${t('Проверьте, что клиент доступен по своему постоянному IPv6. Перед сохранением панель сверит MAC и сегмент.','Keep the client reachable on its stable IPv6 address. The panel verifies its MAC and LAN segment before saving.')}</p>`:''}
    <div class="actions"><button type="button" class="text-link" data-path-group="">${t('Выбрать всех','Select all')}</button>
    ${groups.map(g=>`<button type="button" class="text-link" data-path-group="${E(g)}">${E(g)}</button>`).join('')}</div>
    ${s.clients.map(c=>`<label class="check-row"><input type="checkbox" name="client" value="${E(c.key)}" ${s.selected.includes(c.key)?'checked':''}><span>${E(c.ip)} · ${E(c.bridge)} · ${label(s.saved[c.key]?.mode)}<br><span class="small muted">${E(c.mac)} ${E(c.group||'')}</span></span></label>`).join('')}
@@ -184,7 +185,7 @@ const pathChoicePanel=(()=>{
    ${editor(s)}
    ${items?`<div class="table-wrap"><table class="table"><thead><tr><th>Tailscale</th><th>ZeroTier</th><th>${t('Приоритет роутера','Router preference')}</th><th></th></tr></thead><tbody>${items}</tbody></table></div>`:`<p class="empty">${t('Пересечений не найдено','No overlapping routes found')}</p>`}
    ${!busy&&rows.length>size?`<div class="actions"><button class="secondary" data-path-prev ${!s.offset?'disabled':''}>${t('Назад','Previous')}</button> ${s.offset+1}–${Math.min(rows.length,s.offset+size)} <button class="secondary" data-path-next ${s.offset+size>=rows.length?'disabled':''}>${t('Далее','Next')}</button></div>`:''}
-   <p class="muted">${t('Частные IPv4-сети /16–/32 для роутера и разрешённых клиентов. IPv6 ULA fd00::/8 с префиксом /48–/128 для роутера. При пересечении выбор действует только в меньшей сети. Сохранено','Private IPv4 /16–/32 for router and authorized clients. IPv6 ULA fd00::/8 with /48–/128 for router traffic. Only the narrower subnet is affected. Saved')} ${E(v.saved)} / ${E(v.limit)}. ${v.ipv6?'':t('IPv6 не проверен.','IPv6 was not checked.')}</p>
+   <p class="muted">${t('Частные IPv4-сети /16–/32 для роутера и разрешённых клиентов. Для IPv6 ULA fd00::/8 с префиксом /48–/128 укажите постоянный IPv6 клиента в разделе «Доступ устройств». При пересечении выбор действует только в меньшей сети. Сохранено','Private IPv4 /16–/32 for router and authorized clients. For IPv6 ULA fd00::/8 with /48–/128, register a stable client IPv6 under Device access. Only the narrower subnet is affected. Saved')} ${E(v.saved)} / ${E(v.limit)}. ${v.ipv6?'':t('IPv6 не проверен.','IPv6 was not checked.')}</p>
    ${!busy?(v.groups||[]).map(g=>`<div class="actions"><strong>${E(g.group)}</strong> · ${E(g.prefix)} · ${label(g.mode)} · ${E(g.members)} ${g.held?t('Правило ещё используется. Проверьте активный путь клиента.','Rule still in use. Check the active client path.'):g.inactive?`<button class="text-link" data-path-drop="${E(g.key)}">${t('Удалить неактивное правило','Remove inactive rule')}</button>`:`<button class="text-link" data-path-modify="${E(g.key)}">${t('Изменить правило группы','Edit group rule')}</button>`}</div>`).join(''):''}
    ${!busy?clientRules(v):''}
    ${Object.entries(v.inactive||{}).map(([key,m])=>`<div class="actions">${E(key)} · ${label(m)} · ${t('Путь недоступен','Path unavailable')} ${busy?'':`<button class="text-link" data-path-forget="${E(key)}">${t('Удалить приоритет','Forget preference')}</button>`}</div>`).join('')}`;

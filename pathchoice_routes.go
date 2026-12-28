@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Only unmarked traffic from lo or an explicitly authorized IPv4/bridge pair.
+// Only unmarked traffic from lo or an explicitly authorized address/bridge pair.
 const (
 	choicePref     = "6"
 	choiceMaxRules = 64
@@ -147,12 +147,12 @@ func (v *choiceScan) collect(tsText, mainText string, ipv6 bool) {
 		}
 	}
 	localConflict := routeOverlapCheck(local)
-	if !ipv6 {
+	if v.paths == nil {
 		v.paths = make(map[string]choicePaths)
-		for _, p := range prefixes {
-			if choicePrefix(p.String()) && !bad[p] && !children[p] && !localConflict(p) {
-				v.paths[p.String()] = choicePaths{ts[p], zt[p]}
-			}
+	}
+	for _, p := range prefixes {
+		if choicePrefix(p.String()) && !bad[p] && !children[p] && !localConflict(p) {
+			v.paths[p.String()] = choicePaths{ts[p], zt[p]}
 		}
 	}
 	// Only the common (narrower) destination is selectable. Both
@@ -187,9 +187,7 @@ func (v *choiceScan) collect(tsText, mainText string, ipv6 bool) {
 				row.Scope = p.String()
 				row.Reason = ""
 				v.nested[row.Scope] = row
-				if !ipv6 {
-					v.paths[row.Scope] = choicePaths{ts[t], zt[z]}
-				}
+				v.paths[row.Scope] = choicePaths{ts[t], zt[z]}
 			}
 		case !choicePrefix(key):
 			row.Reason = "scope"
@@ -320,7 +318,11 @@ func choiceRules(text string) choiceLive {
 			mode += "/" + strconv.Itoa(limit+1)
 		}
 		if tags["from"] != "all" || tags["iif"] != "lo" {
-			key = choiceKey(key, strings.TrimSuffix(tags["from"], "/32"), tags["iif"])
+			hostMask := "/32"
+			if p.Addr().Is6() {
+				hostMask = "/128"
+			}
+			key = choiceKey(key, strings.TrimSuffix(tags["from"], hostMask), tags["iif"])
 			if _, _, bridge := choiceParts(key); bridge == "" {
 				current.foreign = true
 				continue

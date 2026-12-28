@@ -15,6 +15,7 @@ const fleetFiles=(()=>{
   create:t('Создать ссылку','Create link'),revoke:t('Отозвать ссылку','Revoke link'),
   access:t('Доступ по ссылке','Link access'),request:t('Запросить файлы','Request files')
  };
+ const incoming=r=>r.uploadBatch===true||!!r.uploadMiB;
  const loginName=r=>r.username||'file';
  const credentials=(custom,protectedLink=false,upload=false)=>`
   ${custom?`<label>${upload?t('Логин для отправки','Upload username'):t('Логин для скачивания','Download username')}<input data-ff="username" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="file"></label>`:''}
@@ -33,17 +34,26 @@ const fleetFiles=(()=>{
  const waiting=t('Запрашиваю данные…','Loading…');
  const sending=t('Идёт передача через Taildrop…','Sending via Taildrop…');
  const format=node=>[node.name,node.ip].filter(Boolean).join(' · ');
- function mount(root,{node,peers=[],call,alive,publications=false,advanced=false}){
+ async function copyPublished(url,row,copy,page=false){
+  const link=new URL(url);
+  if(link.href!==url||link.protocol!=='https:'||link.host!==row.domain||link.username||link.password||link.hash||link.search||!(incoming(row)?/^\/u\/[a-zA-Z0-9_-]{43}$/:/^\/d\/[a-zA-Z0-9_-]{43}$/).test(link.pathname))throw Error();
+  const code=document.createElement('code');
+  code.textContent=url+(page?'/page':'');
+  copy.before(code);
+  try{await copyAddress(code.textContent,copy)}finally{code.remove()}
+ }
+ function mount(root,{node,peers=[],call,alive,publications=false,advanced=false,initial={},drag,fleetOnly=false}){
   if(!node.extras?.files){root.textContent=t('Нет доступа к файлам.','File access is disabled.');return}
   const publish=!!node.extras.publish;
   const requests=advanced&&publish&&node.extras.requests,options=advanced&&publish&&node.extras.linkOptions,replicas=advanced&&publish&&node.extras.replicas;
   const links=(p,upload=false)=>upload?call(p,'file-requests'):call(p);
   const copies=t('Копии на VPS','VPS copies');
+  const linkLabel=fleetOnly?t('Ссылки роутера','Router links'):t('Публичные ссылки','Public links');
   const saveText=t('Изменения сохранены.','Changes saved.');
   root.innerHTML=`<section id="usb-manager">
-   <div class="section-heading"><h2>${t('Файлы USB','USB files')}</h2><div class="actions">
+   <div class="section-heading"><h2>${fleetOnly?'<bdi>'+E(node.name||node.ip)+'</bdi>':t('Файлы USB','USB files')}</h2><div class="actions">
     ${replicas?button('replicas',copies):''}
-    ${publish?button('tab',t('Публичные ссылки','Public links')):''}
+    ${publish?button('tab',linkLabel):''}
     ${button('refresh',icon('refresh')+t('Обновить','Refresh'))}</div></div>
    <div role="status" data-ff="notice" hidden></div>
    <div data-ff="delivery" role="status" hidden></div>
@@ -53,7 +63,7 @@ const fleetFiles=(()=>{
   let disposed=false;
   const current=()=>!disposed&&panel.isConnected&&alive();
   const selectors=()=>current()&&dialog.open;
-  let volume='',dir='',offset=0,mode=publications&&publish?'links':'usb',turn=0,busy=false,tracking='',timer;
+  let volume=initial.volume||'',dir=initial.path||'',offset=initial.offset||0,focus=initial.stamp||initial.link||'',mode=publications&&publish?'links':'usb',turn=0,busy=false,tracking='',timer;
   const say=(text,warn=false,el=notice)=>{el.className=warn?'note warn':'note';el.textContent=text;el.hidden=!text};
   const alert=(text)=>{if(selectors())say(text,true,dialog.querySelector('[role=alert]'))};
   const close=()=>{dialog.close();dialog.replaceChildren()};
@@ -92,7 +102,7 @@ const fleetFiles=(()=>{
    if(!current()||busy||dialog.open)return;
    const seq=++turn;
    say(message);content.textContent=waiting;
-   if(publish)b(panel,'tab').textContent=mode==='usb'?t('Публичные ссылки','Public links'):t('К файлам','Back to files');
+   if(publish)b(panel,'tab').textContent=mode==='usb'?linkLabel:t('К файлам','Back to files');
    try{
     if(mode==='links'){
      const x=await call({action:'links'});
@@ -145,7 +155,7 @@ const fleetFiles=(()=>{
     ${entries.map((r,i)=>`<div class="fm-row" data-ff-row="${i}"><div class="fm-item"><div>
      ${r.dir?button('open',`<bdi>${E(r.name)}</bdi>`,'text-link'):`<bdi>${E(r.name)}</bdi>`}
      <small class="muted">${r.dir?t('Папка','Folder'):bytes(r.size)}</small></div></div>
-     <div class="actions">${r.dir?'':button('send',t('Отправить','Send'),'text-link')}
+     <div class="actions">${r.dir||fleetOnly&&peers.length<2?'':button('send',t('Отправить','Send'),'text-link')}
      ${publish?button('create',titles.create,'text-link'):''}
      ${requests&&r.dir?button('request',titles.request,'text-link'):''}
      ${button('edit',t('Действия','Actions'))}</div></div>`).join('')||`<p class="muted">${t('Папка пуста.','Folder is empty.')}</p>`}</div>`+pager(s)+
@@ -155,31 +165,44 @@ const fleetFiles=(()=>{
    for(const el of content.querySelectorAll('[data-ff-row]')){
     const r=entries[Number(el.dataset.ffRow)];
     if(r.dir)b(el,'open').onclick=()=>enter(join(dir,r.name));
+    else if(drag&&r.size<=2147483648){
+     const path=dir;
+     el.draggable=true;
+     el.ondragstart=event=>drag(event,target=>{
+      if(current()&&el.isConnected&&path===dir&&volume===disk.id&&!busy&&!dialog.open)void prompt('send',r,disk,null,target);
+     });
+    }
+    if(focus&&focus===r.stamp)highlight(el);
     for(const action of ['send','create','request','edit']){
      const trigger=b(el,action);
      if(trigger)trigger.onclick=()=>prompt(action,r,disk);
     }
    }
+   if(focus){focus='';say(t('Файл изменился или перемещён. Повторите поиск.','The file changed or moved. Search again.'),true)}
+  }
+  function highlight(el){
+   focus='';el.classList.add('ff-highlight');el.tabIndex=-1;el.focus({preventScroll:true});el.scrollIntoView({block:'nearest'});
   }
   function renderLinks(s){
    const rows=s.links||[];
    content.innerHTML=`<h3>${t('Публичные ссылки','Public links')} · ${rows.length}</h3>
     <div class="fm-list">${rows.map((r,i)=>`<div class="fm-row" data-ff-link="${i}"><div class="fm-item"><div>
-     <bdi>${r.uploadMiB?t('Запрос · ','Request · '):''}${E(r.name)}</bdi><small class="muted">${E(r.domain)} · ${r.protected?t('С паролем, логин','Password protected, username')+' <bdi>'+E(loginName(r))+'</bdi>':t('Без пароля','No password')} · ${r.uploadMiB?t('Получено','Received'):t('Скачиваний','Downloads')} ${E(r.downloads)}${r.limit?' / '+E(r.limit):''}</small>
-     ${r.uploadMiB?`<small>${t('На файл до','Up to per file')} ${E(r.uploadMiB)} ${t('МиБ','MiB')}</small>`:''}
+     <bdi>${incoming(r)?t('Запрос · ','Request · '):''}${E(r.name)}</bdi><small class="muted">${E(r.domain)} · ${r.protected?t('С паролем, логин','Password protected, username')+' <bdi>'+E(loginName(r))+'</bdi>':t('Без пароля','No password')} · ${incoming(r)?t('Получено','Received'):t('Скачиваний','Downloads')} ${E(r.downloads)}${r.limit?' / '+E(r.limit):''}</small>
+     ${r.uploadMiB?`<small>${r.uploadBatch?t('Приём частями · ','Chunked upload · '):''}${t('На файл до','Up to per file')} ${E(r.uploadMiB)} ${t('МиБ','MiB')}</small>`:''}
      ${r.paused?`<small>${t('На паузе','Paused')}</small>`:''}
      ${r.expires?`<small>${t('Срок действия','Expires')} · ${E(new Date(r.expires*1000).toLocaleString(panelLocale))}</small>`:''}
      ${r.setup==='ready'?`<small>${t('Настройте веб-приложение на этом роутере.','Set up the web application on this router.')}</small>`:''}
      ${r.setup==='conflict'?`<small>${t('Имя или порт заняты. Проверьте веб-приложение.','Domain or port in use. Check the web application.')}</small>`:''}
     </div></div><div class="actions">
     ${r.active&&r.available?button('copy',t('Скопировать','Copy'),'text-link'):`<span class="muted">${r.exhausted?t('Лимит исчерпан','Limit reached'):t('Недоступно','Unavailable')}</span>`}
-    ${options&&!r.uploadMiB&&r.active&&r.available&&!r.folder?button('page',t('Ссылка на страницу','Page link'),'text-link'):''}
-    ${options&&!r.uploadMiB?button('options',t('Параметры','Settings')):''}
-    ${replicas&&!r.uploadMiB&&!r.folder&&r.active&&r.available&&!r.paused&&!r.limit&&!r.expires?button('replica',t('Копия на VPS','VPS copy'),'text-link'):''}
-    ${s.linkAccess===true&&!r.uploadMiB&&(!r.expires||r.expires>Date.now()/1000)?button('access',t('Доступ','Access'),'text-link'):''}
+    ${options&&!incoming(r)&&r.active&&r.available&&!r.folder?button('page',t('Ссылка на страницу','Page link'),'text-link'):''}
+    ${options&&!incoming(r)?button('options',t('Параметры','Settings')):''}
+    ${replicas&&!incoming(r)&&!r.folder&&r.active&&r.available&&!r.paused&&!r.limit&&!r.expires?button('replica',t('Копия на VPS','VPS copy'),'text-link'):''}
+    ${s.linkAccess===true&&!incoming(r)&&(!r.expires||r.expires>Date.now()/1000)?button('access',t('Доступ','Access'),'text-link'):''}
     ${button('revoke',t('Отозвать','Revoke'))}</div></div>`).join('')||`<p class="muted">${t('Нет ссылок. Выберите файл или папку на USB.','No links. Select a USB file or folder first.')}</p>`}</div>`;
    for(const el of content.querySelectorAll('[data-ff-link]')){
     const r=rows[Number(el.dataset.ffLink)],copy=b(el,'copy');
+    if(focus&&focus===r.id)highlight(el);
     const edit=b(el,'access');
     if(edit)edit.onclick=()=>prompt('access',r,null,s.revision);
     b(el,'revoke').onclick=()=>prompt('revoke',r,null,s.revision);
@@ -189,18 +212,14 @@ const fleetFiles=(()=>{
      const seq=turn;
      copy.disabled=true;
      try{
-      const data=await links({action:'copy',id:r.id,revision:s.revision},!!r.uploadMiB);
+      const data=await links({action:'copy',id:r.id,revision:s.revision},incoming(r));
       if(!current()||turn!==seq||!el.isConnected)return;
-      const link=new URL(data.url);
-      if(link.href!==data.url||link.protocol!=='https:'||link.host!==r.domain||link.username||link.password||link.hash||link.search||!(r.uploadMiB?/^\/u\/[a-zA-Z0-9_-]{43}$/:/^\/d\/[a-zA-Z0-9_-]{43}$/).test(link.pathname))throw Error();
-      const code=document.createElement('code');
-      code.textContent=data.url+(copy.dataset.ff==='page'?'/page':'');
-      copy.before(code);
-      try{await copyAddress(code.textContent,copy)}finally{code.remove()}
+      await copyPublished(data.url,r,copy,copy.dataset.ff==='page');
      }catch{if(current()&&turn===seq)say(failed,true)}
      finally{copy.disabled=false}
     };
    }
+   if(focus){focus='';say(t('Ссылка больше недоступна. Обновите каталог.','This link is no longer available. Refresh the catalog.'),true)}
   }
 
   function extraBox(title,name){
@@ -330,7 +349,7 @@ const fleetFiles=(()=>{
     finally{busy=false;if(active())b(dialog,'cancel').disabled=false}
    };
   }
-  async function prompt(action,row,disk,revision){
+  async function prompt(action,row,disk,revision,receiver){
    if(!current()||busy||dialog.open)return;
    const request=action==='request';
    const title=titles[action]||t('Действия','Actions');
@@ -387,12 +406,20 @@ const fleetFiles=(()=>{
      const info=await call({action:'targets'});
      if(!active())return;
      req.revision=info.revision;
-     targets=info.targets.filter(x=>x.id!==node.id);
-     if(!targets.length)return none(t('Нет доступных получателей Taildrop в этом аккаунте.','No eligible Taildrop recipients in this account.'));
-     area.innerHTML=`<label>${t('Получатель','Recipient')}<select data-ff="target" required><option value="">${t('Выберите устройство','Select device')}</option>
-      ${targets.map((x,i)=>`<option value="${i}">${E(format(x))}${peers.some(v=>v.id===x.id)?t(' · роутер',' · router'):''}</option>`).join('')}
-     </select></label><p class="muted">${bytes(row.size)} · ${t('Оригинал останется на USB. После запуска передача продолжится в фоне.','The USB original is kept. Transfer continues in the background.')}</p>`;
-     b(area,'target').onchange=e=>{submit.disabled=!e.target.value};
+     targets=info.targets.filter(x=>x.id!==node.id&&(!fleetOnly||peers.some(v=>v.id===x.id&&v.ip===x.ip)));
+     if(receiver){
+      targets=targets.filter(x=>x.id===receiver.id&&x.ip===receiver.ip);
+      if(targets.length!==1)return none(t('Этот роутер недоступен для Taildrop. Проверьте сеть и аккаунт.','This router is not a Taildrop recipient. Check the network and account.'));
+      area.innerHTML=`<p>${t('Получатель','Recipient')} · <strong><bdi>${E(format(receiver))}</bdi></strong></p>
+       <p>${bytes(row.size)} · ${t('Копия поступит во входящие Taildrop. Оригинал останется на USB.','A copy goes to the Taildrop inbox. The original stays on USB.')}</p>`;
+      submit.disabled=false;
+     }else{
+      if(!targets.length)return none(t('Нет доступных получателей Taildrop в этом аккаунте.','No eligible Taildrop recipients in this account.'));
+      area.innerHTML=`<label>${t('Получатель','Recipient')}<select data-ff="target" required><option value="">${t('Выберите устройство','Select device')}</option>
+       ${targets.map((x,i)=>`<option value="${i}">${E(format(x))}${peers.some(v=>v.id===x.id)?t(' · роутер',' · router'):''}</option>`).join('')}
+      </select></label><p class="muted">${bytes(row.size)} · ${t('Оригинал останется на USB. После запуска передача продолжится в фоне.','The USB original is kept. Transfer continues in the background.')}</p>`;
+      b(area,'target').onchange=e=>{submit.disabled=!e.target.value};
+     }
     }else if(action==='create'||request){
      const info=await links({action:'links'},request);
      if(!active())return;
@@ -460,7 +487,7 @@ const fleetFiles=(()=>{
     }
     case 'move':data.destination=join(selected,row.name);break;
     case 'send':{
-     const target=targets[b(area,'target').value];
+     const target=receiver?targets[0]:targets[b(area,'target').value];
      if(!target)return;
      data.target=target.id;break;
     }
@@ -496,7 +523,7 @@ const fleetFiles=(()=>{
     }
     busy=true;submit.disabled=cancel.disabled=true;
     let result;
-    try{result=await links(data,request||!!row.uploadMiB)}catch{}finally{busy=false}
+    try{result=await links(data,request||incoming(row))}catch{}finally{busy=false}
     if(!active())return;
     close();
     if(!result||!(action==='send'?result.id:result.ok)){
@@ -513,5 +540,307 @@ const fleetFiles=(()=>{
    dispose(){disposed=true;clearTimeout(timer);if(dialog.open)close();panel.remove()}
   };
  }
- return {mount};
+ // A single visible manager owns all editing dialogs. Switching pages
+ // aborts outstanding reads and drops the previous router's in-memory state.
+ function all(root,{peers,ready,owner,alive,call}){
+  const sections={
+   manager:t('Файловый менеджер','File manager'),search:t('Поиск файлов','Find files'),
+   links:t('Публичные ссылки','Public links'),storage:t('Накопители','Drives')
+  };
+  const eligible=peer=>ready&&peer.online&&peer.status==='ready'&&peer.extras?.files&&['view','wake','update','manage','admin'].includes(peer.role);
+  const local=peers[0],routers=peers.filter(eligible);
+  const advanced=node=>owner&&(node===local||node.role==='admin');
+  const allowsInbox=node=>advanced(node)&&node.extras.publish&&(node===local||node.extras.requests);
+  const noAccess=t('Нет доступа к USB','USB access disabled');
+  const offline=t('Не в сети','Offline');
+  const missing=t('Нет данных. Проверьте права и версию панели.','No data. Check access and panel version.');
+  const summary=t('Доступно роутеров','Accessible routers');
+  const unavailable=node=>!ready||!node.online?offline:node.status==='ready'||node.status==='locked'?noAccess:missing;
+  root.innerHTML=`<section class="ff-all">
+   <div class="section-heading"><h2>${t('Файлы на роутерах','Router files')}</h2><span class="muted small">${summary} · ${routers.length} / ${peers.length}</span></div>
+   <div class="serve-tabs" role="group" aria-label="${t('Файлы','Files')}">${Object.entries(sections).map(([k,v])=>`<button type="button" data-ff-tab="${k}" aria-pressed="false">${v}</button>`).join('')}</div>
+   <div data-ff="workspace"></div></section>`;
+  const panel=root.querySelector('.ff-all'),workspace=b(panel,'workspace');
+  const tabs=panel.querySelectorAll('[data-ff-tab]');
+  const current=()=>panel.isConnected&&alive();
+  let active,manager,selected=routers[0],dragged;
+  const changed=()=>!!manager?.changed();
+  const leave=()=>{
+   active?.abort();
+   manager?.dispose();
+   manager=null;
+   dragged=null;
+  };
+  const choices=(nodes,allLabel)=>`<label>${t('Роутер','Router')}<select data-ff="scope"><option value="">${allLabel}</option>${nodes.map((n,i)=>`<option value="${i}">${E(format(n))}</option>`).join('')}</select></label>`;
+  function show(view,node=selected,initial={}){
+   if(!current()||changed())return;
+   leave();
+   const controller=active=new AbortController();
+   const valid=()=>current()&&!controller.signal.aborted;
+   const request=(source,p,kind='files',signal=controller.signal)=>{
+    if(!valid()||!eligible(source)||!routers.includes(source))throw Error();
+    return call(source,p,kind,signal);
+   };
+   for(const tab of tabs)tab.setAttribute('aria-pressed',String(tab.dataset.ffTab===view));
+   workspace.replaceChildren();
+   if(view==='search'){search(request,valid,controller.signal);return}
+   if(view==='links'){void catalog(request,valid);return}
+   if(view==='storage'){void storage(request,valid);return}
+   selected=node;
+   workspace.innerHTML=`<div class="ff-routers" role="group" aria-label="${t('Роутер','Router')}">
+    ${peers.map((p,i)=>`<button type="button" class="ff-router" data-ff-router="${i}" aria-pressed="${p===node}" ${eligible(p)?'':'disabled'}>
+     <strong><bdi>${E(p.name||p.ip)}</bdi></strong><small>${eligible(p)?E(p.ip):unavailable(p)}</small></button>`).join('')}</div>
+    ${routers.length>1?`<p class="muted small">${t('Перетащите файл на другой роутер или нажмите «Отправить». Перед копированием во входящие Taildrop проверьте получателя.','Drag a file onto another router or select Send. Confirm the recipient before copying to its Taildrop inbox.')}</p>`:''}
+    <div data-ff="manager"></div>`;
+   const area=b(workspace,'manager');
+   if(!routers.includes(node)){
+    area.textContent=t('Нет доступных роутеров. Проверьте подключение и право «USB и Taildrop».','No accessible routers. Check connectivity and the USB and Taildrop permission.');
+    return;
+   }
+   const cards=workspace.querySelectorAll('[data-ff-router]');
+   const type='application/x-tsk-fleet-copy';
+   const resetDrag=()=>{dragged=null;for(const card of cards)card.classList.remove('ff-over')};
+   const drag=(event,transfer)=>{
+    if(!valid()||!event.dataTransfer||event.target.closest('button')){event.preventDefault();return}
+    resetDrag();
+    // Never put a filename, a filesystem path or a token on the clipboard.
+    event.dataTransfer.effectAllowed='copy';
+    event.dataTransfer.setData(type,'copy');
+    dragged={source:event.currentTarget,transfer};
+    event.currentTarget.ondragend=resetDrag;
+   };
+   for(const card of cards){
+    const target=peers[Number(card.dataset.ffRouter)];
+    if(!eligible(target)||target===node)continue;
+    card.onclick=()=>show('manager',target);
+    const accepted=event=>valid()&&dragged?.source.isConnected&&event.dataTransfer?.types.includes(type);
+    card.ondragover=event=>{
+     if(!accepted(event))return;
+     event.preventDefault();event.dataTransfer.dropEffect='copy';card.classList.add('ff-over');
+    };
+    card.ondragleave=event=>{if(!card.contains(event.relatedTarget))card.classList.remove('ff-over')};
+    card.ondrop=event=>{
+     event.preventDefault();
+     const transfer=accepted(event)&&event.dataTransfer.getData(type)==='copy'&&dragged.transfer;
+     resetDrag();
+     if(transfer)transfer(target);
+    };
+   }
+   const source=advanced(node)&&node===local?{...node,extras:{...node.extras,requests:true,linkOptions:true,replicas:true}}:node;
+   manager=mount(area,{node:source,peers:routers,advanced:advanced(node),alive:valid,initial,
+    publications:!!initial.link,fleetOnly:true,drag:routers.length>1?drag:undefined,call:(p,k)=>request(node,p,k)});
+  }
+  // Aggregate only confirmed volumes. Available space can be smaller than
+  // capacity minus used space because of filesystem reservations.
+  async function storage(request,valid){
+   workspace.innerHTML=`<div class="section-heading"><h3>${t('Использование дисков','Disk usage')}</h3>${button('reload',t('Обновить','Refresh'))}</div>
+    <div data-ff="totals" role="status">${waiting}</div><div data-ff="disks"></div>`;
+   b(workspace,'reload').onclick=()=>show('storage');
+   const drives=b(workspace,'disks'),totals=b(workspace,'totals');
+   const names=[t('Занято','Used'),t('Доступно','Available'),t('Ёмкость','Capacity')];
+   const stats=(used,free,total)=>`<dl class="fleet-stats">${[used,free,total].map((n,i)=>`<div><dt>${names[i]}</dt><dd>${bytes(n)}</dd></div>`).join('')}</dl>`;
+   const sum={used:0,free:0,total:0};
+   let count=0;
+   for(const node of peers){
+    if(!valid())return;
+    const block=document.createElement('section');
+    drives.append(block);
+    block.innerHTML=`<h3><bdi>${E(format(node))}</bdi></h3><div>${eligible(node)?waiting:unavailable(node)}</div>`;
+    if(!eligible(node))continue;
+    const output=block.lastElementChild;
+    try{
+     const reply=await request(node,{action:'storage'});
+     if(!valid())return;
+     if(!Array.isArray(reply.volumes))throw Error();
+     output.textContent=reply.volumes.length?'':t('Нет доступных накопителей','No drives available');
+     for(const v of reply.volumes){
+      const known=v.readable===true&&[v.used,v.free,v.total].every(n=>Number.isSafeInteger(n)&&n>=0)&&v.total>0&&v.used+v.free<=v.total;
+      const row=document.createElement('div');
+      row.className='ff-volume';
+      const percent=known?Math.round(v.used*100/v.total):0;
+      row.innerHTML=`<div class="section-heading"><strong><bdi>${E(v.name)}</bdi></strong>${button('drive',t('Открыть','Open'),'text-link')}</div>
+       ${known?`<div class="ff-usage"><progress aria-label="${names[0]}" max="100" value="${percent}"></progress><span>${percent}%</span></div>${stats(v.used,v.free,v.total)}`:`<p class="muted">${missing}</p>`}`;
+      b(row,'drive').onclick=()=>show('manager',node,{volume:v.id});
+      output.append(row);
+      if(known){for(const key of Object.keys(sum))sum[key]+=v[key];count++}
+     }
+    }catch{if(valid())output.textContent=missing}
+   }
+   if(valid())totals.innerHTML=`<p class="muted">${t('В сумме учтены накопители с подтверждёнными данными','Only drives with confirmed usage are included')} · ${count}</p>`+(count?stats(sum.used,sum.free,sum.total):'');
+  }
+  function pageRows(area,items,render,bind,focus=0){
+   const size=24;
+   function draw(start){
+    const visible=items.slice(start,start+size);
+    area.innerHTML=`<div class="ff-list">${visible.map((row,i)=>`<div class="ff-line" data-ff-line="${i}">${render(row)}</div>`).join('')}</div>
+     ${items.length>size?`<div class="fleet-pages">${start?button('prev',t('Назад','Previous')):''}
+      <span>${start+1}–${start+visible.length} / ${items.length}</span>${start+size<items.length?button('next',t('Далее','Next')):''}</div>`:''}`;
+    for(const el of area.querySelectorAll('[data-ff-line]'))bind(el,visible[Number(el.dataset.ffLine)]);
+    if(b(area,'prev'))b(area,'prev').onclick=()=>draw(start-size);
+    if(b(area,'next'))b(area,'next').onclick=()=>draw(start+size);
+   }
+   draw(Math.floor(focus/size)*size);
+  }
+  async function catalog(request,valid){
+   const nodes=routers.filter(n=>n.extras.publish);
+   const title=t('Публичные ссылки','Public links');
+   if(!nodes.length){workspace.textContent=t('Нет роутеров с доступом к публичным ссылкам.','No routers permit public link access.');return}
+   workspace.innerHTML=`<div class="section-heading"><h3>${t('Общий каталог','All publications')}</h3>${button('reload',t('Обновить','Refresh'))}</div>
+    <div class="ff-tools">${choices(nodes,t('Все доступные','All accessible'))}
+    <label>${t('Имя или домен','Name or domain')}<input data-ff="find" type="search" autocomplete="off"></label></div>
+    <div class="muted small" data-ff="status" role="status">${waiting}</div>
+    <div class="fleet-warning" role="alert" data-ff="issue"></div><div data-ff="rows"></div>`;
+   decorateFields(workspace);
+   const filter=b(workspace,'find'),scope=b(workspace,'scope'),output=b(workspace,'rows'),notes=b(workspace,'issue'),status=b(workspace,'status');
+   b(workspace,'reload').onclick=()=>show('links');
+   const entries=[],warnings=[];
+   let done=0;
+   // Do not retain a router's URL, login, proxy settings or recipient history
+   // in the catalog. Resolve each secret only in the explicit copy action.
+   function ingest(node,list,inbound){
+    if(!Array.isArray(list?.links)||!list.revision)throw Error();
+    for(const row of list.links){
+     const {id,name,domain,active,available,exhausted,protected:locked,expires,downloads,limit,paused,uploadMiB,uploadBatch}=row;
+     if(!id||incoming(row)!==inbound)continue;
+     entries.push({node,revision:list.revision,id,name,domain,active,available,exhausted,locked,expires,downloads,limit,paused,uploadMiB,uploadBatch});
+    }
+   }
+   const available=row=>row.active&&row.available&&!row.paused&&!row.exhausted&&(!row.expires||row.expires>Date.now()/1000);
+   function draw(){
+    const term=filter.value.trim().toLowerCase();
+    const rows=entries.filter(row=>(!scope.value||row.node===nodes[Number(scope.value)])&&[row.name,row.domain,row.node.name].some(v=>String(v).toLowerCase().includes(term)));
+    status.textContent=title+' · '+rows.length+' / '+entries.length+(done<nodes.length?' · '+waiting:'');
+    notes.textContent=warnings.length?missing+' '+warnings.join(', '):'';
+    if(!rows.length){output.textContent=done===nodes.length?t('Нет подходящих ссылок.','No matching links.'):'';return}
+    pageRows(output,rows,row=>{
+     const state=row.paused?t('На паузе','Paused'):row.exhausted?t('Лимит исчерпан','Limit reached'):!available(row)?t('Недоступно','Unavailable'):
+      row.locked?t('С паролем','Password protected'):t('По ссылке','By link');
+     const expiry=row.expires?new Date(row.expires*1000).toLocaleString(panelLocale):t('Бессрочно','No expiry');
+     return `<div><strong><bdi>${E(row.name)}</bdi></strong><small>${incoming(row)?t('Запрос · ','Request · '):''}${E(format(row.node))} · ${E(row.domain)}</small></div>
+      <div>${state}<small>${incoming(row)?t('Получено','Received'):t('Скачиваний','Downloads')} · ${E(row.downloads||0)} / ${row.limit?E(row.limit):'∞'} · ${E(expiry)}</small></div>
+      <div class="actions">${available(row)?button('copy',t('Скопировать','Copy'),'text-link'):''}${button('manage',t('Управление','Manage'))}</div>`;
+    },(el,row)=>{
+     b(el,'manage').onclick=()=>show('manager',row.node,{link:row.id});
+     const copy=b(el,'copy');
+     if(copy)copy.onclick=async()=>{
+      if(!valid()||copy.disabled)return;
+      copy.disabled=true;
+      try{
+       const reply=await request(row.node,{action:'copy',id:row.id,revision:row.revision},incoming(row)?'file-requests':'files');
+       if(valid()&&copy.isConnected)await copyPublished(reply.url,row,copy);
+      }catch{if(valid())notes.textContent=failed}
+      finally{copy.disabled=false}
+     };
+    });
+   }
+   filter.oninput=scope.onchange=draw;
+   for(const node of nodes){
+    if(!valid())return;
+    try{
+     const main=await request(node,{action:'links'});
+     if(!valid())return;
+     ingest(node,main,false);
+     if(allowsInbox(node)){
+      const uploads=await request(node,{action:'links'},'file-requests');
+      if(!valid())return;
+      if(uploads.revision!==main.revision)throw Error();
+      ingest(node,uploads,true);
+     }
+    }catch{warnings.push(format(node))}
+    if(!valid())return;
+    done++;draw();
+   }
+  }
+  function search(request,valid,signal){
+   if(!routers.length){workspace.textContent=noAccess;return}
+   workspace.innerHTML=`<form class="ff-tools" autocomplete="off">
+    <label>${t('Часть имени файла','File name contains')}<input data-ff="term" type="search" required maxlength="255" spellcheck="false"></label>
+    ${choices(routers,t('Все доступные','All accessible'))}
+    <button class="primary" type="submit">${t('Найти','Search')}</button>${button('stop',t('Остановить','Stop'))}</form>
+    <p class="muted small">${t('Поиск по именам в доступных папках USB. Содержимое файлов не читается.','Search names in accessible USB directories. File contents stay on the drive.')}</p>
+    <p data-ff="status" role="status"></p><div data-ff="issue" class="fleet-warning" role="alert"></div>
+    <div data-ff="rows"></div>${button('more',t('Продолжить поиск','Continue search'))}`;
+   decorateFields(workspace);
+   const form=workspace.querySelector('form'),submit=form.querySelector('button[type=submit]'),scope=b(form,'scope'),term=b(form,'term');
+   const status=b(workspace,'status'),issue=b(workspace,'issue'),output=b(workspace,'rows'),more=b(workspace,'more'),stop=b(form,'stop');
+   let task,queue=[],matches=[],warnings,total;
+   function reset(){
+    task?.abort();task=null;queue=[];matches=[];warnings=new Set();total=0;
+    more.hidden=stop.hidden=true;submit.disabled=false;output.replaceChildren();status.textContent=issue.textContent='';
+   }
+   function render(rows){
+    // Retain a bounded history for going back after Continue. No index
+    // survives leaving this tab, changing the query or switching profiles.
+    matches=matches.concat(rows).slice(-640);
+    const start=Math.max(0,matches.length-Math.max(1,rows.length));
+    const visible=matches.length<total?' · '+t('Показаны последние','Showing the last')+' '+matches.length:'';
+    status.textContent=t('Найдено файлов','Matches')+' · '+total+visible+(queue.length?' · '+t('Проверены не все папки','More folders to check'):t(' · Поиск завершён',' · Search finished'));
+    issue.textContent=warnings.size?t('Часть папок не проверена. Обновите список или проверьте доступ. ','Some folders were not checked. Refresh or check access. ')+[...warnings].join(', '):'';
+    pageRows(output,matches,({node,volume,hit})=>`<div><strong><bdi>${E(hit.path.split('/').pop())}</bdi></strong><small><bdi dir="ltr">${E('/'+hit.path)}</bdi></small></div>
+      <div><bdi>${E(format(node))}</bdi><small>${E(volume.name)} · ${bytes(hit.size)}</small></div>
+      <div class="actions">${button('open',t('Показать в папке','Show in folder'))}</div>`,
+     (el,{node,volume,hit})=>{
+      b(el,'open').onclick=()=>show('manager',node,{volume:volume.id,path:parent(hit.path),offset:hit.offset,stamp:hit.stamp});
+     },start);
+    more.hidden=!queue.length;
+   }
+   async function run(first){
+    if(task||!valid())return;
+    const query=term.value.trim();
+    if(first){
+     reset();
+     if(!query||query.includes('/')||query.includes('\\')||new TextEncoder().encode(query).length>255){
+      issue.textContent=t('Введите часть имени без пути, до 255 байт.','Enter part of a name without its path, up to 255 bytes.');return;
+     }
+    }
+    const controller=task=new AbortController(),active=()=>valid()&&!controller.signal.aborted;
+    const read=(n,p)=>request(n,p,'files',AbortSignal.any([signal,controller.signal]));
+    status.textContent=waiting;stop.hidden=false;submit.disabled=true;more.hidden=true;
+    const rows=[];
+    if(first)for(const node of scope.value?[routers[Number(scope.value)]]:routers){
+     if(!active())return;
+     try{
+      const data=await read(node,{action:'storage'});
+      if(!active())return;
+      for(const volume of data.volumes){
+       if(volume.readable)queue.push({node,volume});
+       else warnings.add(format(node));
+      }
+     }catch{if(active())warnings.add(format(node))}
+    }
+    // Rotate across drives and stop after a bounded amount of work rather
+    // than retaining an ever-growing search index in the panel.
+    for(let i=0;i<8&&queue.length;i++){
+     if(!active())return;
+     const {node,volume,cursor}=queue.shift();
+     try{
+      status.textContent=waiting+' '+format(node)+' · '+volume.name;
+      const data=await read(node,{action:'search',query,volume:volume.id,...(cursor?{cursor}:{})});
+      if(!active())return;
+      if(!Array.isArray(data.matches)||data.matches.length>20)throw Error();
+      for(const hit of data.matches){
+       if(typeof hit.path!=='string'||!hit.stamp||!Number.isInteger(hit.offset))throw Error();
+       rows.push({node,volume,hit});
+      }
+      if(data.partial)warnings.add(format(node));
+      if(data.cursor){
+       if(typeof data.cursor!=='string'||data.cursor.length>24576||cursor===data.cursor)throw Error();
+       queue.push({node,volume,cursor:data.cursor});
+      }
+     }catch{if(active())warnings.add(format(node))}
+    }
+    if(!active())return;
+    total+=rows.length;task=null;stop.hidden=true;submit.disabled=false;render(rows);
+   }
+   form.onsubmit=event=>{event.preventDefault();void run(true)};
+   stop.onclick=()=>{reset();status.textContent=t('Поиск остановлен.','Search stopped.')};
+   term.oninput=scope.onchange=reset;
+   more.onclick=()=>void run(false);
+   reset();term.focus();
+  }
+  for(const tab of tabs)tab.onclick=()=>show(tab.dataset.ffTab);
+  show('manager');
+  return {changed,dispose(){leave();panel.remove()}};
+ }
+ return {mount,all};
 })();

@@ -67,7 +67,7 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		return
 	}
 	token, child, sub := strings.Cut(token, "/")
-	if !ok || !linkTokenPattern.MatchString(token) || sub && child == "" {
+	if !ok || (!linkTokenPattern.MatchString(token) && (upload || !publicAlias.MatchString(token))) || sub && child == "" {
 		reject()
 		return
 	}
@@ -79,16 +79,21 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		return
 	}
 	grant := h.grant(token)
-	if grant == nil || (grant.link.UploadMiB > 0) != upload || upload && sub || grant.ctx.Err() != nil || grant.link.expired() || h.dead.Load() || grant.link.spent(grant.count.Load()) && !grant.link.Presentation.Resume || sub && !grant.link.Folder && child != "preview" && (child != "page" || len(r.Header.Values("Range")) != 0) {
+	// A lost final acknowledgement may be checked with the original opaque
+	// transfer key after the last slot has been charged. No further writes.
+	receipt := post && grant != nil && grant.link.UploadBatch && r.Header.Get("X-TSK-Upload") == "status"
+	if grant == nil || (grant.link.UploadMiB > 0) != upload || upload && sub || grant.ctx.Err() != nil || grant.link.expired() || h.dead.Load() || grant.link.spent(grant.count.Load()) && !grant.link.Presentation.Resume && !receipt || sub && !grant.link.Folder && child != "preview" && (child != "page" || len(r.Header.Values("Range")) != 0) {
 		reject()
 		return
 	}
+	cachedUpload := false
 	if upload {
 		if len(r.Header.Values("Range")) != 0 || post && !grant.link.validUploadRequest(r) {
 			reject()
 			return
 		}
-		if !grant.upload.permit(time.Now(), max(8, int(grant.link.Limit)*3+2)) {
+		cachedUpload = post && grant.link.UploadBatch && grant.inbox.known(r)
+		if !cachedUpload && !grant.upload.permit(time.Now(), max(8, min(16, int(grant.link.Limit))*3+2)) || cachedUpload && !grant.inbox.rate.permit(time.Now(), 1024) {
 			http.Error(w, "Busy", http.StatusTooManyRequests)
 			return
 		}
@@ -108,12 +113,15 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 	l := grant.link
 	if l.Password != "" {
 		user, pwd, ok := r.BasicAuth()
-		valid := false
+		valid := cachedUpload
 		hash, _ := l.lookupLogin(user)
-		if ok && len(r.Header.Values("Authorization")) == 1 && hash != "" && len(pwd) >= 8 && len(pwd) <= 128 {
+		if !cachedUpload && ok && len(r.Header.Values("Authorization")) == 1 && hash != "" && len(pwd) >= 8 && len(pwd) <= 128 {
 			select {
 			case a.auth <- struct{}{}:
 				valid = passwordCheck(hash, pwd)
+				if valid && l.UploadBatch {
+					grant.inbox.remember(r)
+				}
 				<-a.auth
 			default:
 				http.Error(w, "Busy", 429)
@@ -126,7 +134,7 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 			return
 		}
 	}
-	if view, count := grant.pageQuota(r); view.spent(count) {
+	if view, count := grant.pageQuota(r); view.spent(count) && !receipt {
 		login := ""
 		if l.Password != "" {
 			login, _, _ = r.BasicAuth()
@@ -164,6 +172,10 @@ func (s *Service) handlePublicDownload(h *linkServer, w http.ResponseWriter, r *
 		if !post {
 			l.Downloads = grant.count.Load()
 			l.uploadPage(w, r)
+			return
+		}
+		if l.UploadBatch {
+			s.receiveUploadPart(v, f, h, grant, w, r, caller)
 			return
 		}
 		if !grant.receiving.CompareAndSwap(false, true) {

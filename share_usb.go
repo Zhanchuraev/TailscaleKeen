@@ -231,6 +231,9 @@ func (v usbVolume) open(p string) (*os.File, error) {
 }
 
 func (v usbVolume) items(f *os.File, p string, offset int) ([]usbItem, bool, error) {
+	return v.filteredItems(f, p, offset, nil)
+}
+func (v usbVolume) filteredItems(f *os.File, p string, offset int, hidden func(string) bool) ([]usbItem, bool, error) {
 	defer runtime.KeepAlive(f)
 	for remaining := offset; remaining > 0; {
 		names, e := f.Readdirnames(min(usbPageSize, remaining))
@@ -245,7 +248,7 @@ func (v usbVolume) items(f *os.File, p string, offset int) ([]usbItem, bool, err
 	}
 	rows := []usbItem{}
 	for _, name := range names[:min(len(names), usbPageSize)] {
-		if !usbComponent(name) || !v.allows(path.Join(p, name)) {
+		if !usbComponent(name) || hidden != nil && hidden(path.Join(p, name)) || !v.allows(path.Join(p, name)) {
 			continue
 		}
 		fd, err := syscall.Openat(int(f.Fd()), name, usbOPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)

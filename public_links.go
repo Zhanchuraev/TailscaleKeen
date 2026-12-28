@@ -28,12 +28,14 @@ type linkOrigin struct {
 	Realm  string
 }
 type publicLink struct {
+	Style        linkStyle        `json:",omitzero"`
 	Presentation linkPresentation `json:",omitzero"`
 	linkOrigin
 	ID, Token, Password                string
 	Username                           string `json:",omitempty"`
 	Volume, Path                       string
 	Size, Modified, Expires, Downloads int64
+	UploadBatch                        bool                           `json:",omitempty"`
 	UploadMiB                          int                            `json:",omitempty"`
 	Folder                             bool                           `json:",omitempty"`
 	DirectoryID                        uint64                         `json:",omitempty"`
@@ -168,10 +170,15 @@ func (c linkConfig) validate() error {
 			!validUSBShare(l.file()) || l.Expires < 0 || l.Downloads < 0 || l.Size < 0 || l.Bytes < 0 || l.Limit < 0 || l.Limit > 1000000 || l.Folder != (l.DirectoryID != 0) || l.Password != "" && !linkHashPattern.MatchString(l.Password) {
 			return E("link_invalid")
 		}
+		if !l.validStyle() || l.Style.Alias != "" && seen["alias/"+l.Style.Alias] {
+			return E("link_invalid")
+		}
+		seen["alias/"+l.Style.Alias] = true
 		if !l.validDelivery() || l.Username != "" && (l.Password == "" || !validLinkUsername(l.Username)) {
 			return E("link_invalid")
 		}
-		if l.UploadMiB != 0 && (!l.Folder || l.Password == "" || l.Expires <= 0 || l.Limit < 1 || l.Limit > 16 || l.Downloads > l.Limit || l.AutoCheck || l.UploadMiB < 1 || l.UploadMiB > 2048) {
+		maxSize, maxCount := uploadLimits(l.UploadBatch)
+		if (l.UploadMiB != 0 || l.UploadBatch) && (!l.Folder || l.Password == "" || l.Expires <= 0 || l.Limit < 1 || l.Limit > int64(maxCount) || l.Downloads > l.Limit || l.AutoCheck || l.UploadMiB < 1 || l.UploadMiB > maxSize) {
 			return E("link_invalid")
 		}
 		if l.Folder {
@@ -295,9 +302,18 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 		} else if _, exists := data["username"]; exists {
 			return c, nil, E("link_invalid")
 		}
+		batch := false
+		if raw, set := data["uploadBatch"]; set {
+			if !upload || raw != true {
+				return c, nil, E("link_request")
+			}
+			batch = true
+			size--
+		}
+		maxSize, maxCount := uploadLimits(batch)
 		amount := 1
 		if raw, set := data["uploadCount"]; set && upload {
-			n, ok := nativeInteger(raw, 1, 16)
+			n, ok := nativeInteger(raw, 1, maxCount)
 			if !ok {
 				return c, nil, E("link_request")
 			}
@@ -323,11 +339,11 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 		}
 		l := publicLink{linkOrigin: origin, ID: randHex(16), Token: b64Token(), Expires: int64(exp)}
 		if upload {
-			cap, ok := nativeInteger(data["uploadMiB"], 1, 2048)
+			cap, ok := nativeInteger(data["uploadMiB"], 1, maxSize)
 			if !ok || pwd == "" || exp == 0 || int64(exp) > time.Now().Add(7*24*time.Hour).Unix() {
 				return c, nil, E("link_request")
 			}
-			l.Folder, l.UploadMiB, l.Limit = true, cap, int64(amount)
+			l.Folder, l.UploadMiB, l.Limit, l.UploadBatch = true, cap, int64(amount), batch
 		}
 		if size == 15 {
 			folder, ok := data["folder"].(bool)
@@ -360,6 +376,20 @@ func (c linkConfig) change(data, snap M, lan []string, disks []usbVolume) (linkC
 			return c, nil, e
 		}
 		return next, &next.Links[index], nil
+	} else if action == "style" {
+		l := &next.Links[index]
+		a := gm(data, "style")
+		alias, ok1 := a["alias"].(string)
+		theme, ok2 := a["theme"].(string)
+		hidden, ok3 := a["hidden"].(string)
+		if len(data) != 5 || len(a) != 3 || !(ok1 && ok2 && ok3) || l.UploadMiB != 0 {
+			return c, nil, E("link_invalid")
+		}
+		l.Style = linkStyle{Alias: alias, Theme: theme, Hidden: hidden}
+		if err := next.validate(); err != nil {
+			return c, nil, err
+		}
+		return next, l, nil
 	} else if action == "presentation" {
 		l := &next.Links[index]
 		a := gm(data, "presentation")
@@ -589,7 +619,7 @@ func (s *Service) publicLinks(data M) (M, error) {
 		status := a.public.lastProbe(l)
 		exhausted := l.spent(l.Downloads)
 		rows = append(rows, M{"id": l.ID, "mode": l.Mode, "domain": l.Domain, "port": l.Port, "bind": l.Bind, "peer": l.Peer, "volume": l.Volume, "path": l.Path,
-			"folder": l.Folder, "uploadMiB": l.UploadMiB, "uploadName": l.uploadName(), "limit": l.Limit, "bytes": l.Bytes, "autoCheck": l.AutoCheck, "exhausted": exhausted, "lastCheck": status.when, "lastResult": status.code,
+			"folder": l.Folder, "uploadMiB": l.UploadMiB, "uploadBatch": l.UploadBatch, "uploadName": l.uploadName(), "limit": l.Limit, "bytes": l.Bytes, "autoCheck": l.AutoCheck, "exhausted": exhausted, "lastCheck": status.when, "lastResult": status.code,
 			"name": path.Base(l.Path), "expires": l.Expires, "protected": l.Password != "", "downloads": l.Downloads, "url": l.url(),
 			"active": !l.expired() && !exhausted && a.public.active(l) && l.ready(snap, lan), "available": e == nil, "setup": native.status(l)})
 		if l.Password != "" {
@@ -600,6 +630,7 @@ func (s *Service) publicLinks(data M) (M, error) {
 			row["recipients"], row["speedKiB"], row["paused"] = l.recipientRows(), l.SpeedKiB, l.Paused
 			row["journal"] = a.public.journal.rows(l.ID)
 			row["proxyAddress"] = l.ProxyAddress
+			row["style"] = l.Style
 			row["presentation"] = l.Presentation
 			row["archiveError"] = l.Presentation.Archive && a.public.journal.failed()
 			row["transfers"] = a.public.transfers.rows(l.ID)

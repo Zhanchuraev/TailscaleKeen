@@ -32,6 +32,7 @@ type publicZipPlan struct {
 	entries        []publicZipEntry
 	total          int64
 	names, scanned int
+	hidden         func(string) bool
 }
 
 func (a *publicZipPlan) collect(ctx context.Context, v usbVolume, p string, f *os.File) error {
@@ -42,17 +43,11 @@ func (a *publicZipPlan) collect(ctx context.Context, v usbVolume, p string, f *o
 	if !ok {
 		return io.ErrUnexpectedEOF
 	}
-	a.names += len(p)
-	if a.names > 1<<20 || len(a.entries) >= publicZipLimit {
-		return errPublicZipLimit
+	if e := a.record(p, v, st); e != nil {
+		return e
 	}
-	item := publicZipEntry{p, v.managerStamp(p, st), st.Mode&syscall.S_IFMT == syscall.S_IFDIR, st.Size, int64(st.Mtim.Sec)}
-	a.entries = append(a.entries, item)
+	item := a.entries[len(a.entries)-1]
 	if !item.dir {
-		if st.Size < 0 || st.Size > 1<<50-a.total {
-			return errPublicZipLimit
-		}
-		a.total += st.Size
 		return nil
 	}
 	for {
@@ -75,6 +70,9 @@ func (a *publicZipPlan) collect(ctx context.Context, v usbVolume, p string, f *o
 				continue
 			}
 			file := path.Join(p, name)
+			if a.hidden != nil && a.hidden(file) {
+				continue
+			}
 			if !v.allows(file) {
 				return errPublicZipLimit
 			}
@@ -86,6 +84,14 @@ func (a *publicZipPlan) collect(ctx context.Context, v usbVolume, p string, f *o
 			want, valid := v.safeFD(fd)
 			syscall.Close(fd)
 			if !valid {
+				continue
+			}
+			// A regular file already has a verified mount and inode from
+			// openat on the pinned parent. Reopen it only when streaming.
+			if want.Mode&syscall.S_IFMT == syscall.S_IFREG {
+				if e = a.record(file, v, want); e != nil {
+					return e
+				}
 				continue
 			}
 			child, err := v.open(file)
@@ -107,6 +113,22 @@ func (a *publicZipPlan) collect(ctx context.Context, v usbVolume, p string, f *o
 	now, ok := v.safeFD(int(f.Fd()))
 	if !ok || v.managerStamp(p, now) != item.stamp {
 		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+func (a *publicZipPlan) record(p string, v usbVolume, st syscall.Stat_t) error {
+	a.names += len(p)
+	if a.names > 1<<20 || len(a.entries) >= publicZipLimit {
+		return errPublicZipLimit
+	}
+	item := publicZipEntry{p, v.managerStamp(p, st), st.Mode&syscall.S_IFMT == syscall.S_IFDIR, st.Size, int64(st.Mtim.Sec)}
+	a.entries = append(a.entries, item)
+	if !item.dir {
+		if st.Size < 0 || st.Size > 1<<50-a.total {
+			return errPublicZipLimit
+		}
+		a.total += st.Size
 	}
 	return nil
 }
@@ -184,7 +206,7 @@ func (s *Service) servePublicArchive(v usbVolume, g *linkGrant, w http.ResponseW
 		defer end()
 		ctx = c
 	}
-	var plan publicZipPlan
+	plan := publicZipPlan{hidden: l.exclusions()}
 	scan, end := context.WithTimeout(ctx, 25*time.Second)
 	err := plan.collect(scan, v, p, f)
 	end()

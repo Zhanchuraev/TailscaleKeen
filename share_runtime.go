@@ -333,6 +333,7 @@ func (s *Service) watchShares(ctx context.Context) {
 	for {
 		a.mu.Lock()
 		s.refreshPublicLinks()
+		s.scheduleFolderSync(ctx)
 		files, _ := filepath.Glob(filepath.Join(s.state, "share-rules-*.json"))
 		if len(files) == 0 || s.updateActive() {
 			a.clear()

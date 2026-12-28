@@ -66,6 +66,9 @@ func (n *networkRuntime) syncLAN6(c, prior M, test bool, other ...M) error {
 			batch.queue("add", "67", r)
 		}
 	}
+	if len(wanted.filter) > 0 {
+		wanted.filter = append(n.Service.choiceForward6(c), wanted.filter...)
+	}
 	var lines []string
 	for _, table := range []struct {
 		name, base, chain string

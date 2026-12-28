@@ -44,7 +44,7 @@ func choiceParts(key string) (string, string, string) {
 	}
 	ip, br, _ := strings.Cut(rest, "|")
 	a, e := netip.ParseAddr(ip)
-	if e != nil || !a.Is4() || !a.IsGlobalUnicast() || a.String() != ip || !lanBridgeRE.MatchString(br) || !choicePrefix(prefix) || choiceFamily(prefix) != "-4" {
+	if e != nil || a.Zone() != "" || a.Is4In6() || !a.IsGlobalUnicast() || a.String() != ip || !lanBridgeRE.MatchString(br) || !choicePrefix(prefix) || choiceFamily(prefix) != choiceFamily(ip) || a.Is6() && choiceTailscaleULA.Contains(a) {
 		return "", "", ""
 	}
 	return prefix, ip, br
@@ -136,6 +136,16 @@ func (v *choiceScan) clientGrants() map[string]string {
 		}
 	}
 	rows := strList(c["devices"])
+	for _, v6 := range choiceLAN6(c) {
+		for _, grant := range v6.routes {
+			for _, prefix := range scopes[grant] {
+				key := choiceKey(prefix, v6.address, v6.bridge)
+				if _, _, br := choiceParts(key); br != "" {
+					v.grants[key] = v6.mac
+				}
+			}
+		}
+	}
 	for _, s := range lanSources(c) {
 		row := s.address + " " + s.mac
 		if !slices.Contains(rows, row) || !lanMAC.MatchString(s.mac) || lanDeviceMode(c, row) == "deny" || !slices.Contains(lanBridges(c), s.bridge) {
@@ -216,7 +226,7 @@ func choiceForwardDevice(ctx context.Context, run choiceCommand, key, target str
 	if br == "" || br == "lo" {
 		return ""
 	}
-	text, err := run(ctx, "ip", "-4", "route", "get", target, "from", ip, "iif", br)
+	text, err := run(ctx, "ip", choiceFamily(ip), "route", "get", target, "from", ip, "iif", br)
 	if err != nil {
 		return ""
 	}
@@ -226,14 +236,18 @@ func choicePingVia(ctx context.Context, run choiceCommand, target, dev string) b
 	if !netTun.MatchString(dev) && (!lanZT.MatchString(dev) || len(dev) > 15) {
 		return false
 	}
-	_, e := run(ctx, "ping", "-n", "-c", "1", "-W", "1", "-I", dev, target)
+	bin := "ping"
+	if choiceFamily(target) == "-6" {
+		bin = "ping6"
+	}
+	_, e := run(ctx, bin, "-n", "-c", "1", "-W", "1", "-I", dev, target)
 	return e == nil
 }
 func (t *choiceTrial) verifyClients(ctx context.Context, run choiceCommand, v *choiceScan) bool {
 	paths := v.paths[t.Prefix]
 	required := paths.device(t.Next.Mode)
 	for k, mac := range t.Clients {
-		if v.clientGrants()[k] != mac {
+		if v.clientGrants()[k] != mac || t.Next.Mode != "auto" && !choiceNeighbor6(ctx, run, k, mac) {
 			return false
 		}
 		dev := choiceForwardDevice(ctx, run, k, t.Target)
@@ -270,7 +284,7 @@ func (p *pathChoiceRuntime) previewClients(ctx context.Context, run choiceComman
 		prefix, ip, bridge := choiceParts(k)
 		mac := v.clientGrants()[k]
 		old := cfg.LAN[k]
-		if mac == "" || prefix != dst || trial.Clients[k] != "" || group == "" && mode == "auto" && old.Mode == "" || old.Mode != "" && (old.MAC != mac || old.Device != trial.Next.Device || old.Nested != trial.Nested) {
+		if mac == "" || prefix != dst || mode != "auto" && !choiceNeighbor6(ctx, run, k, mac) || trial.Clients[k] != "" || group == "" && mode == "auto" && old.Mode == "" || old.Mode != "" && (old.MAC != mac || old.Device != trial.Next.Device || old.Nested != trial.Nested) {
 			return nil, E("path_changed", 409)
 		}
 		trial.Clients[k] = mac

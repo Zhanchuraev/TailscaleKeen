@@ -228,3 +228,163 @@ test('Remote replica submits once and returns a one-time result after polling',a
  assert.equal(await p.locator('#usb-manager dialog textarea').count(),0);
  assert.deepEqual(await p.evaluate(()=>ff.log.filter(x=>x.kind==='replicas').map(x=>x.action)),['create','status']);
 });
+
+async function fleetFileCenter(t,owner=false){
+ const {page}=await fixture(t,owner?'ru':'en');
+ page.setDefaultTimeout(7500);
+ await page.waitForSelector('[data-serve=new]');
+ await page.evaluate(owner=>{
+  session.role=owner?'owner':'admin';
+  window.copied=false;
+  copyAddress=async text=>{window.copied=text.endsWith('x'.repeat(43))};
+ },owner);
+ const report={client_version:'1.106.6',uptime:93411,load1:0.36,memory_total:1024**3,memory_available:434*1024**2,accept_routes:true,accept_dns:true,exit_advertised:false,exit_selected:false,allow_lan:false,shields_up:false,no_snat:false,routes:['192.168.10.0/24'],route_count:1};
+ const home={ip:'100.64.1.1',name:'Home gateway',id:'self1',version:'11.0.0',online:true,role:'wake',port:8092,status:'ready',report,extras:{files:true,publish:true}};
+ const office={...home,id:'peer1',ip:'100.64.1.2',name:'Office',extras:{files:true},compare:{differences:[],overlaps:[]}};
+ const locked={...home,id:'peer2',ip:'100.64.1.3',name:'Warehouse',status:'locked',role:'none',report:undefined};
+ const state={realm:'scope1',revision:'rev1',ready:true,self:home,peers:[office,locked,{...locked,id:'peer3',name:'Temporary',ip:'100.64.1.4',online:false,status:'offline'}],choices:[office,locked],access:[]};
+ await page.route('**/api/fleet',route=>route.fulfill({json:state}));
+ const calls=[];
+ await page.route('**/api/fleet-extra',async route=>{
+  const q=route.request().postDataJSON();calls.push(q);
+  assert.equal(route.request().headers()['x-csrf-token'],'test');
+  const p=q.params,send=json=>route.fulfill({json});
+  const volume={id:'drive1',name:'Drive 1',base:''};
+  const item={name:'doc <br>.pdf',size:1024,dir:false,stamp:'stamp'};
+  const upload=q.kind==='file-requests';
+  const link={id:'docid',name:'doc.pdf',active:true,protected:true,available:true,domain:'files.example.test'};
+  const inbound={...link,id:'upload-id',name:'Incoming',uploadMiB:65536,uploadBatch:true};
+  switch(p.action){
+  case 'list':return send({volumes:[volume],entries:[item,{name:'Photos',dir:true,stamp:'folderstamp'}],path:p.path});
+  case 'targets':return send({targets:[{...office},{...locked}],revision:'rev'});
+  case 'send':return send({id:'job',status:'sending'});
+  case 'status':return send({id:'job',status:'sent'});
+  case 'storage':return send({volumes:[{...volume,readable:true,used:1000,total:2000,free:900}]});
+  case 'search':return send({matches:[{path:'nested/'+item.name,stamp:item.stamp,size:item.size,offset:128}]});
+  case 'links':return send({revision:'lrev',links:upload?[inbound]:[link]});
+  case 'copy':return send({url:'https://files.example.test/'+(upload?'u':'d')+'/'+'x'.repeat(43)});
+  default:throw Error(p.action);
+  }
+ });
+ await page.evaluate(()=>location.hash='fleet');
+ await page.waitForSelector('[data-fleet-open]');
+ await page.click('[data-fleet-tab=files]');
+ await page.waitForSelector('.ff-all [data-ff=send]');
+ return {page,calls};
+}
+
+test('Fleet files workspace copies only after a confirmed drop to an authorized Taildrop recipient',async t=>{
+ const {page,calls}=await fleetFileCenter(t);
+ assert.equal(await page.locator('.ff-router').count(),4);
+ assert.equal(await page.locator('.ff-router:disabled').count(),2);
+ assert.equal(await page.locator('[data-ff-row][draggable=true]').count(),1);
+ const drop=()=>page.locator('[data-ff-row="0"] .fm-item').dragTo(page.locator('[data-ff-router="1"]'));
+ await drop();
+ await page.locator('#usb-manager dialog').getByText(/Office/).first().waitFor();
+ assert.equal(calls.some(q=>q.params.confirm),false);
+ await page.click('[data-ff=cancel]');
+ await drop();
+ await page.click(submit);
+ await page.getByText('The recipient confirmed the Taildrop transfer.').waitFor();
+ assert.deepEqual(calls.filter(q=>q.params.confirm),[
+  {realm:'scope1',source:'self1',kind:'files',params:{action:'send',volume:'drive1',path:'doc <br>.pdf',stamp:'stamp',target:'peer1',revision:'rev',confirm:true}}
+ ]);
+ await page.click('[data-ff-router="1"]');
+ await page.waitForSelector('.ff-all [data-ff=send]');
+ assert.equal(calls.at(-1).source,'peer1');
+ assert.equal(await page.locator('[data-ff=create]').count(),0);
+});
+
+test('Fleet files workspace sums readable disks and finds files across granted sources',async t=>{
+ const {page,calls}=await fleetFileCenter(t);
+ await page.click('[data-ff-tab=storage]');
+ await page.waitForSelector('[data-ff=totals] dd');
+ assert.equal(await page.locator('.ff-volume progress[value="50"]').count(),2);
+ assert.match(await page.textContent('[data-ff=totals]'),/· 2/);
+ await page.click('[data-ff-tab=search]');
+ await page.fill('[data-ff=term]','doc');
+ await page.click('form.ff-tools button[type=submit]');
+ await page.waitForSelector('[data-ff-line="1"]');
+ assert.equal(await page.locator('[data-ff=rows] br').count(),0);
+ assert.deepEqual(calls.filter(q=>q.params.action==='search').map(q=>q.source),['self1','peer1']);
+ assert.ok(calls.every(q=>q.kind==='files'&&['self1','peer1'].includes(q.source)));
+ await page.locator('[data-ff-line="1"] [data-ff=open]').click();
+ await page.waitForSelector('.ff-highlight');
+ assert.equal(calls.at(-1).source,'peer1');
+ assert.equal(calls.at(-1).params.path,'nested');
+ assert.equal(calls.at(-1).params.offset,128);
+});
+
+test('Fleet files workspace hides unauthorized publications and resolves URLs only on demand',async t=>{
+ const {page,calls}=await fleetFileCenter(t);
+ await page.click('[data-ff-tab=links]');
+ await page.waitForSelector('[data-ff-line="0"]');
+ assert.equal(calls.filter(q=>q.params.action==='links').length,1);
+ assert.ok(calls.every(q=>q.kind==='files'&&q.source==='self1'&&q.params.action!=='copy'));
+ await page.fill('[data-ff=find]','different');
+ assert.equal(await page.locator('[data-ff-line]').count(),0);
+ await page.fill('[data-ff=find]','Doc');
+ await page.click('.ff-all [data-ff=copy]');
+ await page.waitForFunction(()=>window.copied);
+ assert.deepEqual(calls.at(-1).params,{action:'copy',id:'docid',revision:'lrev'});
+ assert.ok(!(await page.innerHTML('.ff-all')).includes('x'.repeat(43)));
+ await page.click('[data-ff=manage]');
+ await page.waitForSelector('[data-ff-link].ff-highlight');
+});
+
+test('Fleet files workspace keeps large uploads separate and mobile views within the screen',async t=>{
+ const {page,calls}=await fleetFileCenter(t,true);
+ await page.setViewportSize({width:360,height:780});
+ for(const view of ['manager','storage','search','links']){
+  if(view!=='manager')await page.click('[data-ff-tab='+view+']');
+  await page.waitForSelector({manager:'[data-ff=send]',storage:'[data-ff=totals] dd',search:'[data-ff=term]',links:'[data-ff-line="1"]'}[view]);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),view);
+ }
+ await page.fill('[data-ff=find]','Incoming');
+ await page.click('.ff-all [data-ff=copy]');
+ await page.waitForFunction(()=>window.copied);
+ assert.equal(calls.at(-1).kind,'file-requests');
+ assert.equal(calls.at(-1).params.id,'upload-id');
+});
+
+test('Fleet files workspace refuses a changed drop target without losing the source',async t=>{
+ const {page,calls}=await fleetFileCenter(t);
+ await page.route('**/api/fleet-extra',route=>{
+  const q=route.request().postDataJSON();
+  if(q.params.action!=='targets')return route.fallback();
+  return route.fulfill({json:{targets:[{id:'peer1',ip:'100.64.1.20',name:'Office'}],revision:'rev'}});
+ });
+ await page.locator('[data-ff-row="0"] .fm-item').dragTo(page.locator('[data-ff-router="1"]'));
+ await page.locator('#usb-manager dialog').getByText(/not a Taildrop recipient/).waitFor();
+ assert.equal(await page.isVisible(submit),false);
+ await page.click('[data-ff=cancel]');
+ assert.equal(await page.locator('[data-ff-router="0"]').getAttribute('aria-pressed'),'true');
+ assert.ok(calls.every(q=>!q.params.confirm));
+});
+
+test('Fleet files workspace continues bounded scans with separate cursors and cancels stale lookups',async t=>{
+ const {page}=await fleetFileCenter(t);
+ const seen={self1:0,peer1:0};
+ await page.route('**/api/fleet-extra',route=>{
+  const {params:p,source}=route.request().postDataJSON();
+  if(p.action!=='search')return route.fallback();
+  const index=seen[source]++;
+  assert.equal(p.cursor,index?source+'_'+index:undefined);
+  return route.fulfill({json:{matches:[{path:source+'/doc-'+index,stamp:'stamp',size:1024,offset:0}],cursor:index<4?source+'_'+(index+1):undefined}});
+ });
+ await page.click('[data-ff-tab=search]');
+ await page.fill('[data-ff=term]','doc');
+ await page.click('form.ff-tools button[type=submit]');
+ await page.waitForSelector('[data-ff=more]');
+ assert.deepEqual(seen,{self1:4,peer1:4});
+ await page.click('[data-ff=more]');
+ await page.waitForSelector('[data-ff-line="9"]');
+ assert.equal(await page.locator('[data-ff=more]').isVisible(),false);
+ assert.deepEqual(seen,{self1:5,peer1:5});
+ await page.fill('[data-ff=term]','updated');
+ assert.equal(await page.locator('[data-ff-line]').count(),0);
+ await page.fill('[data-ff=term]','/etc/');
+ await page.click('form.ff-tools button[type=submit]');
+ await page.getByText(/without its path/).waitFor();
+ assert.deepEqual(seen,{self1:5,peer1:5});
+});

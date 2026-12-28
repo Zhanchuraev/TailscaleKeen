@@ -18,7 +18,7 @@ func (c linkConfig) offlineEdit(action string, next publicLink) bool {
 	if action == "delivery" {
 		return next.Paused
 	}
-	if action == "recipient" || action == "presentation" {
+	if action == "recipient" || action == "presentation" || action == "style" {
 		return true
 	}
 	if action != "options" {
@@ -86,7 +86,7 @@ func (l *publicLink) changeCredentials(patch M) bool {
 		if len(patch) != 1 || l.Password == "" || l.UploadMiB != 0 || l.Guests != ([extraRecipients]linkRecipient{}) {
 			return false
 		}
-		l.Username, l.Password = "", ""
+		l.Username, l.Password, l.Style.Alias = "", "", ""
 		l.Primary = linkAllowance{}
 		return true
 	}

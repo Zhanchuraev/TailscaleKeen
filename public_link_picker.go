@@ -119,7 +119,8 @@ const publicPickerJS = `
 (()=> {
 'use strict';
 const byId=id=>document.getElementById(id);
-const data=JSON.parse(byId('catalog').textContent), items=data.items;
+const catalog=byId('catalog'), data=JSON.parse(catalog.textContent), items=data.items;
+catalog.remove();
 const make=(tag,label,style)=>{
  const el=document.createElement(tag);el.textContent=label;if(style)el.className=style;return el;
 };
@@ -135,7 +136,7 @@ function bytes(size){
  return fmt.format(size)+' '+['Б','КиБ','МиБ','ГиБ','ТиБ','ПиБ'][i];
 }
 items.forEach((v,n)=>{
- v.id=n+1; v.base=parent(v.name); v.title=v.name.slice(v.name.lastIndexOf('/')+1);
+ v.id=n+1; v.folded=v.name.toLowerCase(); v.base=parent(v.name); v.title=v.name.slice(v.name.lastIndexOf('/')+1);
  if(v.dir)v.size=0;
  index.set(v.name,v);
 });
@@ -203,7 +204,7 @@ function draw(){
 function filter(){
  clearTimeout(timer);timer=undefined;
  const q=ui.search.value.trim().toLowerCase(), k=ui.order.value;
- visible=items.filter(v=>q?v.name.toLowerCase().includes(q):v.base===folder);
+ visible=items.filter(v=>q?v.folded.includes(q):v.base===folder);
  visible.sort((a,b)=>sort*((k==='name'?0:a[k]-b[k])||textOrder.compare(a.title,b.title)));
  page=0;draw();
 }

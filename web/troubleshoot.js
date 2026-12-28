@@ -30,6 +30,7 @@ const troublePanel=(function(){
   <p class="muted small">${t('Роутер отправит один запрос HEAD на порт 443. Страница не скачивается. У клиента в локальной сети может быть другой путь.','The router sends one HEAD request on port 443 without downloading the page. A LAN client may use a different path.')}</p>
   <div id="insight-result" role="status"></div>
  </section>
+ ${session.role==='owner'?fleetPathView():''}
  <section class="surface" id="insight-history" aria-labelledby="insight-history-heading">
   <div class="section-heading"><h2 id="insight-history-heading">${t('Нагрузка и сетевые правила','Load and network rules')}</h2>
   <div class="actions"><select id="insight-period" aria-label="${t('Период','Period')}"><option value="hour">${t('Час','Hour')}</option><option value="day">${t('Сутки','Day')}</option><option value="week">${t('Неделя','Week')}</option></select>
@@ -140,12 +141,205 @@ const troublePanel=(function(){
    <p class="muted small">${t('Проверка','Checked')} ${date(x.sample.at)} · ${t('Маршруты','Routes')} ${date(x.route_at)}. ${t('Установка службы сама по себе не означает конфликт. Условия отдельных пакетов могут различаться.','An installed service alone does not mean a conflict. Actual packet conditions vary.')}</p>
    </div>`;
  }
+ function fleetPathView(){
+  return `<section class="surface" id="route-check-fleet">
+   <div class="section-heading"><h2>${t('Путь с нескольких роутеров','Paths from multiple routers')}</h2>
+   <button id="route-discover" type="button" class="secondary">${t('Загрузить роутеры','Load routers')}</button></div>
+   <p class="muted small">${t('При загрузке панель проверит цепочки Exit Node. Активную проверку запускайте только на выбранных роутерах.','Loading routers checks Exit Node chains. Active tests run only on the routers you select.')}</p>
+   <div role="status" id="route-cycles"></div>
+   <form id="route-compare" hidden autocomplete="off">
+    <div class="tr-fields">
+     <label>${t('Что проверить','Check')}<select id="route-method"><option value="route">${t('Частную подсеть','Private subnet')}</option><option value="site">${t('Сайт по HTTPS','HTTPS site')}</option></select></label>
+     <label>${t('Подсеть и её роутер','Subnet and router')}<select id="route-target"></select></label>
+     <label hidden>${t('Домен','Domain')}<input id="route-host" placeholder="example.org" maxlength="253" spellcheck="false" autocapitalize="off"></label>
+    </div>
+    <p class="muted small" id="route-help"></p>
+    <div id="route-sources"></div>
+    <button class="primary" type="submit">${t('Сравнить пути','Compare paths')}</button>
+   </form>
+   <div id="route-proofs" role="status"></div>
+  </section>`;
+ }
+ // Each node has at most one selected exit. Never infer an edge from an
+ // overlapping advertisement or an unreachable managed panel.
+ function exitCycles(edges){
+  const done=new Set(),cycles=[];
+  for(const id of edges.keys()){
+   const chain=[],at=new Map();
+   let next=id;
+   while(edges.has(next)&&!done.has(next)){
+    if(at.has(next)){cycles.push([...chain.slice(at.get(next)),next]);break}
+    at.set(next,chain.length);chain.push(next);next=edges.get(next);
+   }
+   for(const item of chain)done.add(item);
+  }
+  return cycles;
+ }
+ function bindFleetPath(ctrl,current){
+  const discover=$('#route-discover'),cycles=$('#route-cycles'),form=$('#route-compare'),method=$('#route-method'),target=$('#route-target'),host=$('#route-host'),sources=$('#route-sources'),proofs=$('#route-proofs'),go=$('button[type=submit]',form);
+  let rows=[],destinations=[],realm='',self='',busy=false,expire,expireCycles,truncated=false;
+  const title=r=>String(r.name||r.ip||r.id);
+  const local=r=>r.id===self;
+  const site=()=>method.value==='site';
+  const live=()=>current()&&!ctrl.signal.aborted&&ctrl.epoch===epoch()&&session.role==='owner';
+  const stale=t('Обновите список роутеров.','Reload the router list.');
+  const missing=t('Нет ответа или прав. Проверьте версию панели и разрешения.','No response or permission. Check version and grants.');
+  const signal=ms=>AbortSignal.any([ctrl.signal,AbortSignal.timeout(ms)]);
+  const clear=()=>{clearTimeout(expire);proofs.replaceChildren()};
+  ctrl.signal.addEventListener('abort',()=>{clearTimeout(expire);clearTimeout(expireCycles)},{once:true});
+  async function collect(input,check){
+   const out=new Map();
+   let i=0;
+   async function worker(){
+    while(i<input.length&&live()){
+     const row=input[i++];
+     try{out.set(row.id,await check(row))}catch{out.set(row.id,null)}
+    }
+   }
+   await Promise.all([worker(),worker()]);
+   return out;
+  }
+  function controls(lock){
+   busy=lock;discover.disabled=lock;
+   for(const f of form.elements)f.disabled=lock;
+   if(!lock){go.disabled=!site()&&!target.options.length;host.disabled=!site();target.disabled=site()}
+  }
+  const eligible=r=>local(r)||(site()?r.extras?.probe===true:r.extras?.topology===true&&r.extras?.activePath===true);
+  function select(){
+   clear();
+   host.closest('label').hidden=!site();host.required=site();target.closest('label').hidden=site();
+   if(site()&&!host.value)host.value=$('#insight-site').value;
+   const hint=site()?t('Требуется разрешение на проверку сайтов. Панели получат домен и отправят HEAD без перехода по ссылкам.','Requires website checks permission. Selected panels receive the domain and send HEAD without following redirects.'):
+    destinations.length?t('Требуются топология и активные проверки. Ping получает только узел Tailscale. Для первого адреса подсети проверяется таблица ядра без запроса устройству.','Requires topology and active checks. Only the Tailscale peer receives a ping. The kernel looks up a sample address without contacting a device.'):
+    t('Нет активных частных подсетей других узлов.','No active private subnets from other peers.');
+   $('#route-help').textContent=hint+(!site()&&truncated?t(' Показаны первые 1024 подсети.',' Showing the first 1,024 subnets.'):'');
+   sources.innerHTML=rows.map((r,i)=>eligible(r)?`<label class="check-row"><input type="checkbox" value="${i}" ${local(r)?'checked':''}><span>${E(title(r))} · ${E(r.ip||'')}</span></label>`:'').join('');
+   controls(false);
+  }
+  function loadTargets(){
+   const opts=[],seen=new Set();truncated=false;
+   for(const peer of data.tailscale.peers||[]){
+    if(!peer.Online||peer.Expired||!peer.ID)continue;
+    for(const prefix of peer.PrimaryRoutes||[]){
+     if(typeof prefix!=='string')continue;
+     const [net,len]=prefix.split('/');
+     if(!(/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(net)||/^f[cd]/i.test(net)&&net.includes(':')&&Number(len)>=48&&!/^fd7a:115c:a1e0:/i.test(net)))continue;
+     if(seen.has(prefix))continue;
+     if(opts.length>=1024){truncated=true;break}
+     seen.add(prefix);
+     opts.push({prefix,target:peer.ID,label:prefix+' · '+String(peer.HostName||peer.ID)});
+    }
+   }
+   destinations=opts.sort((a,b)=>a.label.localeCompare(b.label));
+   target.replaceChildren(...destinations.map((x,i)=>new Option(x.label,String(i))));
+  }
+  // A dashboard refresh can re-bind this same form in a new tailnet.
+  // Never reuse peer names, host input, selected routers or pending UI.
+  form.hidden=true;host.value='';target.replaceChildren();sources.replaceChildren();
+  cycles.replaceChildren();clear();controls(false);
+  discover.textContent=t('Загрузить роутеры','Load routers');
+  discover.onclick=async()=>{
+   if(!live()||busy)return;
+   clear();clearTimeout(expireCycles);controls(true);form.hidden=true;cycles.textContent=t('Проверяю маршрутизаторы…','Checking routers…');
+   try{
+    const v=await api('/api/fleet',undefined,signal(45000));
+    if(!live())return;
+    if(!v.ready||!v.realm||v.self?.id!==data.tailscale.self.ID||!Array.isArray(v.peers))throw Error();
+    self=v.self.id;realm=v.realm;
+    const available=[v.self,...v.peers.filter(r=>r.status==='ready'&&r.online&&r.role==='admin')];
+    rows=available.slice(0,8);
+    const settings=await collect(rows,async r=>{
+     const x=await api('/api/fleet-control',{source:r.id,realm},signal(25000));
+     if(x.source!==r.id||x.pending!==null||typeof x.network?.settings?.exit_node!=='string')return null;
+     return x.network.settings;
+    });
+    if(!live())return;
+    const names=new Map(rows.map(r=>[r.id,title(r)])),edges=new Map();
+    for(const [id,p] of settings)if(p?.exit_node)edges.set(id,p.exit_node);
+    const loops=exitCycles(edges),checked=[...settings.values()].filter(Boolean).length;
+    const partial=checked<available.length||v.truncated||v.peers.some(r=>r.status!=='ready'||r.role!=='admin')||[...edges.values()].some(id=>!settings.get(id));
+    const status=t('Проверено настроек Exit Node','Exit Node settings checked')+' · '+checked+' / '+available.length;
+    cycles.innerHTML=`<p>${E(status)}. ${partial?t('Часть путей недоступна для проверки.','Some paths could not be checked.'):''}</p>`+
+     (loops.length?loops.map(chain=>`<p class="note warn">${t('Цикл в настройках Exit Node','Exit Node configuration cycle')} · ${E(chain.map(id=>names.get(id)||id).join(' → '))}. ${t('Проверьте выбранный выход каждого участника.','Review each selected exit.')}</p>`).join(''):
+      checked?`<p class="muted small">${t('В проверенных цепочках циклов не найдено.','No cycles detected in checked chains.')}</p>`:'');
+    expireCycles=setTimeout(()=>{if(live())cycles.textContent=t('Данные о цепочках Exit Node устарели. Обновите список роутеров.','Exit Node data expired. Reload the routers.')},60000);
+    loadTargets();method.value=destinations.length?'route':'site';select();form.hidden=false;
+    discover.textContent=t('Обновить','Refresh');
+   }catch{if(live())cycles.textContent=missing}
+   finally{if(live())controls(false)}
+  };
+  method.onchange=select;
+  target.onchange=sources.onchange=host.oninput=clear;
+  form.onsubmit=async e=>{
+   e.preventDefault();if(!live()||busy)return;
+   clear();
+   const selected=$$('input:checked',sources).map(el=>rows[Number(el.value)]).filter(r=>r&&eligible(r));
+   if(!selected.length){proofs.textContent=t('Выберите роутер.','Select a router.');return}
+   const domain=host.value.trim().toLowerCase(),dst=destinations[Number(target.value)];
+   if(site()&&!/^[a-z0-9.-]+\.[a-z0-9-]+$/.test(domain)){proofs.textContent=t('Введите домен без пути и протокола.','Enter a domain without protocol or path.');return}
+   if(!site()&&!dst){proofs.textContent=stale;return}
+   controls(true);proofs.textContent=t('Проверяю пути…','Checking paths…');
+   try{
+    const result=await collect(selected,async r=>{
+     const params=site()?{action:'head',host:domain}:{action:'route',target:dst.target,prefix:dst.prefix};
+     const v=await api('/api/fleet-extra',{source:r.id,realm,kind:site()?'probe':'topology',params},signal(18000));
+     if(site()&&(!['dns','tcp','restricted','tls','http','done'].includes(v.stage)||v.stage==='done'&&(!Number.isInteger(v.status)||v.status<100||v.status>599)||[v.ip,v.route,v.primary,v.cause].some(x=>x!=null&&(typeof x!=='string'||x.length>255))))return null;
+     if(!site()&&(v.epoch!==ctrl.epoch||v.from!==r.id||v.to!==dst.target||v.prefix!==dst.prefix||!v.at))return null;
+     return v;
+    });
+    if(!live())return;
+    const label={tunnel:t('Через Tailscale','Via Tailscale'),other:t('Выбран другой интерфейс','Another interface wins'),disabled:t('Приём маршрутов выключен','Route acceptance disabled'),absent:t('Узел не подтверждает маршрут','Route not confirmed by node'),overlap:t('Другой или более точный маршрут','Different or more specific route'),egress:t('Пакет выходит из туннеля','Packet leaves the tunnel'),hairpin:t('Возможная петля. Путь из туннеля возвращается в тот же туннель. Проверьте объявления и приоритеты.','Possible loop. Traffic arriving on the tunnel would exit through the same tunnel. Check advertisements and priorities.'),unknown:t('Нет подтверждения пути','Path unconfirmed')};
+    const values=selected.map(r=>{
+     const v=result.get(r.id);
+     if(!v)return [title(r),'—',missing];
+     if(site()){
+      const status=v.stage==='done'&&Number.isInteger(v.status)?'HTTP '+v.status:String(v.stage||'—').toUpperCase();
+      return [title(r),[v.ip,v.route,v.primary].filter(Boolean).join(' · ')||'—',[status,siteCauseText(v.cause)].filter(Boolean).join(' · ')];
+     }
+     const ping=r.id===dst.target?t('На входе','Ingress'):v.ping?.state==='ok'&&Number.isFinite(v.ping.ms)?v.ping.ms.toFixed(1)+t(' мс',' ms')+' · '+(v.ping.path||'—'):v.ping?.state==='timeout'?t('Нет ответа','Timed out'):'—';
+     return [title(r),[v.witness,ping].filter(Boolean).join(' · '),Object.hasOwn(label,v.lookup)?label[v.lookup]:missing];
+    });
+    const details=site()?t('Ответы относятся к корню сайта. Разные адреса могут быть результатом работы CDN.','Results cover the website root. A CDN can return different addresses.'):t('Ping проверяет связь с роутером. Доступность устройств за ним проверяйте отдельно.','The check tests the router path. Check devices behind it separately.');
+    proofs.innerHTML=`<div class="tr-result"><h3>${E(site()?domain:dst.label)}</h3><div class="table-wrap"><table class="table"><thead><tr><th>${t('Роутер','Router')}</th><th>${site()?t('Адрес и путь','Address and path'):t('Адрес проверки и ping узла','Sample and peer ping')}</th><th>${t('Результат','Result')}</th></tr></thead><tbody>${values.map(c=>'<tr>'+c.map(v=>'<td>'+E(v)+'</td>').join('')+'</tr>').join('')}</tbody></table></div><p class="muted small">${details}</p></div>`;
+    expire=setTimeout(()=>{if(live())proofs.textContent=t('Снимок устарел. Повторите проверку.','Snapshot expired. Check again.')},60000);
+   }finally{if(live())controls(false)}
+  };
+ }
+ function siteCauseText(code){
+  const messages={
+   dns_missing:t('DNS сообщает, что имени нет. Проверьте написание домена и фильтры DNS.','DNS reports that the name is missing. Check the spelling and DNS filters.'),
+   dns_temporary:t('Временная ошибка DNS. Проверьте доступность настроенного DNS-сервера.','Temporary DNS failure. Check the configured resolver.'),
+   dns_empty:t('DNS не вернул записей A или AAAA.','DNS returned no A or AAAA records.'),
+   dns_private:t('DNS вернул непубличный адрес. Проверьте локальные перенаправления и фильтры.','DNS returned a non-public address. Check local rewrites and filters.'),
+   dns_limit:t('DNS вернул больше 64 адресов. Проверка остановлена.','DNS returned over 64 addresses. Check stopped.'),
+   timeout:t('Истекло время ожидания. Сравните результат с другим роутером.','The request timed out. Compare with another router.'),
+   unreachable:t('Система сообщает о недоступности сети или узла. Проверьте маршрут и шлюз.','Host or network unreachable. Review the route and gateway.'),
+   refused:t('Соединение отклонено. Проверьте службу HTTPS и правила порта 443.','Connection refused. Check the HTTPS service and port 443 policy.'),
+   reset:t('Соединение сброшено. Сравните путь через другого провайдера.','Connection reset. Compare via a second provider.'),
+   closed:t('Соединение закрыто до завершения обмена.','Connection closed before the exchange completed.'),
+   policy:t('Система запретила подключение. Проверьте локальные правила доступа.','The system denied the connection. Review local access rules.'),
+   cert_time:t('Срок сертификата не соответствует часам роутера. Сверьте дату и время.','Certificate validity does not match the router clock. Verify date and time.'),
+   cert_name:t('Имя сайта не совпадает с сертификатом. Проверьте DNS и перенаправления.','Certificate name mismatch. Check DNS and redirects.'),
+   cert_authority:t('Центр сертификации не распознан. Проверьте цепочку доверия.','Unknown certificate authority. Check the trust chain.'),
+   auth:t('Сервер запрашивает авторизацию.','Authentication requested.'),
+   forbidden:t('Сервер ограничил доступ. Проверьте условия доступа сайта.','The server refused this request. Check site access requirements.'),
+   missing_path:t('На сайте нет запрошенного пути /.','The site has no resource at /.'),
+   head_unsupported:t('Сайт не поддерживает проверку HEAD. Открытие в браузере может работать.','HEAD is unsupported. Browser access may still work.'),
+   rate_limit:t('Сервер ограничил частоту запросов. Повторите позже.','The server rate-limited the request. Retry later.'),
+   legal:t('Сервер сообщил об ограничении доступа по правовым причинам.','The server reported a legal restriction.'),
+   server:t('Сайт или его шлюз вернул ошибку сервера.','The site or its gateway returned a server error.'),
+   redirect:t('Сайт вернул перенаправление. Следующий адрес не запрашивался.','The site redirected the request. The next address was not contacted.')
+  };
+  return Object.hasOwn(messages,code)?messages[code]:'';
+ }
  function siteResult(x){
   const v=x.test,labels={dns:t('Нет ответа DNS','DNS failed'),restricted:t('Нужен публичный сайт вне сети роутера','Use a public site outside the router network'),tcp:t('Нет соединения TCP','TCP connection failed'),tls:t('Не удалось проверить TLS','TLS handshake failed'),http:t('Сайт не ответил по HTTP','No HTTP response'),done:'HTTP '+v.status};
   const ms=n=>n+t(' мс',' ms');
   const stages=[['dns_ms','DNS'],['tcp_ms','TCP'],['tls_ms','TLS'],['reply_ms',t('Ответ','Response')]];
   const delays=stages.filter(([key])=>Number.isFinite(v[key]));
   const tips=[];
+  if(siteCauseText(v.cause))tips.push(siteCauseText(v.cause));
+  if(v.first_cause!==v.cause&&siteCauseText(v.first_cause))tips.push(t('Первая попытка. ','First attempt. ')+siteCauseText(v.first_cause));
   if(v.attempts===2)tips.push(t('Повтор после сбоя на этапе ','Retried after a failure at ')+String(v.first_stage||'').toUpperCase()+'.');
   if(v.certificate_error)tips.push(t('Сертификат не прошёл проверку.','Certificate verification failed.'));
   if(v.provider)tips.push(t('Подключение по таблице маршрутов','Connection via route lookup')+' · '+v.provider);
@@ -333,6 +527,7 @@ const troublePanel=(function(){
   const form=$('#traffic-form'),src=$('#traffic-source'),hint=$('#tr-inventory'),go=$('#traffic-run'),check=$('#coexist-check');
   const current=()=>active===controller&&owner===session&&form.isConnected&&page==='diagnostics';
   const output=$('#traffic-output'),box=$('#coexist-output');
+  if(session.role==='owner'&&$('#route-check-fleet'))bindFleetPath(controller,current);
   const log=$('#insight-log'),period=$('#insight-period'),site=$('#insight-site'),reply=$('#insight-result'),connect=$('#insight-run'),hist=$('#insight-refresh');
   log.replaceChildren();reply.replaceChildren();connect.disabled=hist.disabled=false;period.disabled=false;
   let siteRevision=0;

@@ -37,6 +37,7 @@ function showConnection(label,good){
 }
 let lastUpdateText='';
 function renderConnectionStatus(){
+ if(data.upload_notice)publicLinks.incoming(data.upload_notice);
  for(const el of $$('#overview-thermal,[data-local-thermal]')){
   el.textContent=thermalReading(data.system?.thermal);
   if(el.closest('[data-thermal-inline]'))el.parentElement.hidden=!data.system?.thermal;
@@ -2316,20 +2317,32 @@ document.addEventListener('click',async event=>{
  const request=data=>api('/api/usb-replica',data,AbortSignal.any([cancel.signal,AbortSignal.timeout(1800000)]));
  const form=document.createElement('form');
  const password='<label>'+t('Пароль загрузки VPS','VPS publisher password')+'<input autocomplete="new-password" type="password" minlength="32" maxlength="128" name="password" required></label>';
- const note=t('Проверьте список копий перед повтором. Требуется настроенная служба tsk-replica. Подходит один файл без дополнительных получателей, квот и ограничений до 8 ГиБ.','Check the copies list before retrying. Requires tsk-replica. One unrestricted file up to 8 GiB with no extra recipients.');
+ const folder=button.dataset.folder==='1';
+ const note=folder?t('Проверьте службу tsk-replica версии 11 и список копий. Допускается до 4 096 объектов и 8 ГиБ с учётом ZIP.','Check tsk-replica v11 and your copies. Up to 4,096 entries and 8 GiB including ZIP overhead.'):t('Проверьте список копий перед повтором. Требуется настроенная служба tsk-replica. Подходит один файл без дополнительных получателей, квот и ограничений до 8 ГиБ.','Check the copies list before retrying. Requires tsk-replica. One unrestricted file up to 8 GiB with no extra recipients.');
  const when=stamp=>new Date(stamp*1000).toLocaleString();
  let list=[];
  if(id){
   form.innerHTML='<p class="muted small">'+t('Нужна служба tsk-replica. Файл передаётся по HTTPS и хранится на сервере без шифрования диска со стороны панели. Пароль скачивания будет новым.','Requires tsk-replica. HTTPS transfer, no storage encryption by the panel. A new download password will be issued.')+'</p><label>'+t('Адрес службы','Service origin')+'<input name="base" type="url" required placeholder="https://files.example.org"></label>'+password+'<label>'+t('Срок в днях','Days')+'<input name="days" type="number" value="7" min="1" max="30" required></label>';
+  if(folder)form.insertAdjacentHTML('beforeend','<p class="small muted">'+t('Нужна tsk-replica 11 на VPS. До 4 096 объектов с корневой папкой и 8 ГиБ вместе с ZIP. Исключения применяются до передачи.','Requires tsk-replica 11. Up to 4,096 items including the root and 8 GiB including ZIP. Exclusions apply before transfer.')+'</p><label class="check-row"><input type="checkbox" name="syncFolder"><span>'+t('Обновлять копию каждый час','Update the copy hourly')+'</span></label><p class="small muted">'+t('Если включить, роутер сохранит пароли в зашифрованном виде. Любое изменение состава приведёт к отправке папки целиком, включая новые файлы. Смена настроек исходной ссылки остановит обновления.','When enabled the router saves encrypted credentials. Changes trigger a full upload, including new files. Changing source settings stops updates.')+'</p>');
  }else{
   area.textContent=t('Загрузка…','Loading…');
   try{list=(await request({action:'view'})).copies||[]}catch{area.textContent=note;return}
   if(!alive())return;
   if(!list.length){area.textContent=t('Копий пока нет.','No copies yet.');return}
-  form.innerHTML='<label>'+t('Файл на сервере','File on server')+'<select name="copyIndex">'+list.map((r,i)=>'<option value="'+i+'">'+E(r.file+' · '+r.base+' · '+when(r.until)+(r.verified?'':' · ?'))+'</option>').join('')+'</select></label><p data-info></p>'+password;
+  form.innerHTML='<label>'+t('Файл на сервере','File on server')+'<select name="copyIndex">'+list.map((r,i)=>'<option value="'+i+'">'+E(r.file+' · '+r.base+' · '+when(r.until)+(r.verified?'':' · ?'))+'</option>').join('')+'</select></label><p data-info></p><p data-sync-info class="small muted"></p><button type="button" class="text-link" data-unsync hidden>'+t('Остановить синхронизацию','Stop sync')+'</button>'+password;
+  const unsync=$('[data-unsync]',form);
+  unsync.onclick=async()=>{
+   const r=list[Number(form.elements.copyIndex.value)];
+   if(!r?.next||!window.confirm(t('Оставить копию на VPS без дальнейших обновлений?','Keep the snapshot without future updates?')))return;
+   form.inert=true;
+   try{await request({action:'unsync',id:r.id,confirm:true});r.next=0;r.state='stopped';show()}
+   catch{error.textContent=note}finally{form.inert=false}
+  };
   const show=()=>{
    const r=list[Number(form.elements.copyIndex.value)];
-   $('[data-info]',form).textContent=r.verified?r.base+'/tsk-download/'+r.id:t('Передача не подтверждена. Можно удалить остатки на VPS.','Transfer not confirmed. You can delete partial files on the VPS.');
+   $('[data-info]',form).textContent=r.verified?r.base+'/tsk-download/'+r.id+(r.folder?'?browse=1':''):t('Передача не подтверждена. Можно удалить остатки на VPS.','Transfer not confirmed. You can delete partial files on the VPS.');
+   unsync.hidden=!r.next;
+   $('[data-sync-info]',form).textContent=[r.last?t('Последняя проверка','Last checked')+' · '+when(r.last):'',r.state==='retry'?t('Не удалось обновить копию.','Update failed.'):r.state==='stopped'?t('Синхронизация остановлена.','Sync stopped.'):r.folder&&!r.next?t('Разовая копия','One-time copy'):'',r.next?t('Следующая проверка','Next check')+' · '+when(r.next):''].filter(Boolean).join(' · ');
   };
   form.elements.copyIndex.onchange=show;show();
  }
@@ -2342,7 +2355,7 @@ document.addEventListener('click',async event=>{
   const fields=form.elements;
   const target=id?fields.base.value.trim():list[Number(fields.copyIndex.value)].base;
   if(!window.confirm(action.textContent+' · '+target+'?'))return;
-  const params=id?{action:'create',id,revision:button.dataset.mirrorRevision,base:target,days:Number(fields.days.value)}:{action:'delete',id:list[Number(fields.copyIndex.value)].id};
+  const params=id?{...(folder?{action:'folder',sync:fields.syncFolder.checked}:{action:'create'}),id,revision:button.dataset.mirrorRevision,base:target,days:Number(fields.days.value)}:{action:'delete',id:list[Number(fields.copyIndex.value)].id};
   action.disabled=true;error.textContent=t('Выполняется… Оставьте окно открытым.','Working… Keep this window open.');
   try{
    const promise=request({...params,password:fields.password.value,confirm:true});fields.password.value='';

@@ -81,6 +81,14 @@ func (s *Service) servePublicChild(v usbVolume, root *os.File, g *linkGrant, w h
 			f = dir
 		}
 	}
+	hidden := l.exclusions()
+	target := p
+	if rel != "" {
+		target += "/" + rel
+	}
+	if hidden != nil && hidden(target) {
+		return false
+	}
 	if rel != "" {
 		p += "/" + rel
 		var err error
@@ -119,7 +127,7 @@ func (s *Service) servePublicChild(v usbVolume, root *os.File, g *linkGrant, w h
 		}
 		return s.servePublicArchive(v, g, w, r, p, f, archive)
 	}
-	items, more, err := v.items(f, p, page*usbPageSize)
+	items, more, err := v.filteredItems(f, p, page*usbPageSize, hidden)
 	if err != nil || g.ctx.Err() != nil || l.expired() || view.spent(count) {
 		return false
 	}

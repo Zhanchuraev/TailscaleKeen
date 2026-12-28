@@ -16,16 +16,17 @@ import (
 // is a write-ahead list of selectors. A selector belonging to an earlier boot
 // can never authorize a deletion in the new kernel.
 type pathChoiceRuntime struct {
-	mu          sync.Mutex
-	run         choiceCommand
-	snapshot    func() (M, error)
-	plan        *choicePlan
-	trial       string
-	started     time.Time
-	nextCheck   time.Time
-	stopping    bool
-	applyFilter func(string, bool) error
-	health      map[choiceProbe]choiceHealth
+	mu           sync.Mutex
+	run          choiceCommand
+	snapshot     func() (M, error)
+	plan         *choicePlan
+	trial        string
+	started      time.Time
+	nextCheck    time.Time
+	stopping     bool
+	applyFilter  func(string, bool) error
+	applyFilter6 func(string, bool) error
+	health       map[choiceProbe]choiceHealth
 }
 type choicePreference struct {
 	Mode   string `json:"mode"`
@@ -44,15 +45,16 @@ type choiceTrial struct {
 	Failover bool              `json:"failover,omitempty"`
 }
 type choiceState struct {
-	Nested        map[string]string           `json:"nested,omitempty"`
-	Groups        map[string]choiceGroup      `json:"groups,omitempty"`
-	Boot          string                      `json:"boot"`
-	Realm         string                      `json:"realm"`
-	Saved         map[string]choicePreference `json:"saved"`
-	Owned         map[string]string           `json:"owned"`
-	Trial         *choiceTrial                `json:"trial,omitempty"`
-	LAN           map[string]choiceClient     `json:"lan,omitempty"`
-	FilterPending bool                        `json:"filter_pending,omitempty"`
+	Nested         map[string]string           `json:"nested,omitempty"`
+	Groups         map[string]choiceGroup      `json:"groups,omitempty"`
+	Boot           string                      `json:"boot"`
+	Realm          string                      `json:"realm"`
+	Saved          map[string]choicePreference `json:"saved"`
+	Owned          map[string]string           `json:"owned"`
+	Trial          *choiceTrial                `json:"trial,omitempty"`
+	LAN            map[string]choiceClient     `json:"lan,omitempty"`
+	Filter6Pending bool                        `json:"filter6_pending,omitempty"`
+	FilterPending  bool                        `json:"filter_pending,omitempty"`
 }
 type choicePlan struct {
 	trial            choiceTrial
@@ -183,6 +185,15 @@ func (s *Service) reconcileChoices(ctx context.Context, cfg *choiceState, scan *
 	if err != nil {
 		return err
 	}
+	if cfg.Filter6Pending {
+		if e := s.syncChoiceFilter6(cfg); e != nil {
+			return e
+		}
+		cfg.Filter6Pending = false
+		if e := s.saveChoices(cfg); e != nil {
+			return e
+		}
+	}
 	if cfg.FilterPending || !maps.Equal(choiceZeroTier(before), choiceZeroTier(cfg.Owned)) {
 		cfg.FilterPending = true
 		if e := s.saveChoices(cfg); e != nil {
@@ -225,6 +236,7 @@ func (s *Service) reconcileSelectors(ctx context.Context, cfg *choiceState, scan
 	}
 	if occupied {
 		if !maps.Equal(old, cfg.Owned) {
+			cfg.noteFilter6(old)
 			if !maps.Equal(choiceZeroTier(old), choiceZeroTier(cfg.Owned)) {
 				cfg.FilterPending = true
 			}
@@ -247,6 +259,7 @@ func (s *Service) reconcileSelectors(ctx context.Context, cfg *choiceState, scan
 	if len(additions) == 0 && maps.Equal(old, cfg.Owned) {
 		return nil
 	}
+	cfg.noteFilter6(old)
 	if !maps.Equal(choiceZeroTier(old), choiceZeroTier(cfg.Owned)) {
 		cfg.FilterPending = true
 	}
@@ -447,7 +460,7 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 		return nil, E("path_changed", 409)
 	}
 	if action == "forget_group" {
-		if revision != gs(data, "revision") || cfg.FilterPending || v.truncated {
+		if revision != gs(data, "revision") || cfg.FilterPending || cfg.Filter6Pending || v.truncated {
 			return nil, E("path_changed", 409)
 		}
 		return M{"ok": true}, withOpLock(s.state, func() error {
@@ -465,7 +478,7 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 	}
 	if action == "forget" {
 		key := gs(data, "prefix")
-		if gs(data, "revision") != revision || gs(gm(view, "inactive"), key) == "" || live.entries[key] != "" || cfg.FilterPending {
+		if gs(data, "revision") != revision || gs(gm(view, "inactive"), key) == "" || live.entries[key] != "" || cfg.FilterPending || cfg.Filter6Pending {
 			return nil, E("path_changed", 409)
 		}
 		delete(cfg.Saved, key)
@@ -480,7 +493,7 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 		key, mode, ip := gs(data, "prefix"), gs(data, "mode"), gs(data, "target")
 		saved := cfg.Saved[key]
 		device := v.routerDevice(key)
-		if gs(data, "revision") != revision || device == "" || saved.Device != "" && (saved.Device != device || cfg.Nested[key] != v.pair(key)) || action != "preview" && choiceFamily(key) != "-4" {
+		if gs(data, "revision") != revision || device == "" || saved.Device != "" && (saved.Device != device || cfg.Nested[key] != v.pair(key)) || action == "preview_group" && choiceFamily(key) != "-4" {
 			return nil, E("path_changed", 409)
 		}
 		if !choiceTarget(key, ip) || mode != "ts" && mode != "zt" && mode != "auto" {

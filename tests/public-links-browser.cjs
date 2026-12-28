@@ -21,6 +21,7 @@ async function panel(t,lang,links=[],dnsAccess,externalCheck,owner=false){
     row.transfers=row.transfers.filter(entry=>entry.id!==b.transfer);
     return route.fulfill({json:{stopped:true}});
    }
+   if(b.action==='style')s.links.find(v=>v.id===b.id).style=b.style;
    if(b.action==='presentation')s.links.find(v=>v.id===b.id).presentation=b.presentation;
    if(b.domain==='used.example')return route.fulfill({status:409,json:{error:'link_busy'}});
    if(s.cloudPortUnsupported&&b.domain===s.keendns)return route.fulfill({status:409,json:{error:'link_cloud_port'}});
@@ -991,4 +992,149 @@ test('Public folder picker works offline under its script hash from 320 px',asyn
   assert.equal(await page.isVisible('#download'),false);
  }
  assert.deepEqual(errors,[]);
+});
+
+test('Folder style editor validates short links, exclusion paths and mobile sizes',async t=>{
+ const {page,writes}=await panel(t,'ru',[{...sample,folder:true,protected:true}],null,null,true);
+ await page.click(cmd('style'));
+ const d=page.locator('dialog:visible');
+ await d.locator('[name=alias]').fill('no/slash');
+ assert.equal(await d.locator('[data-pl=apply]').isDisabled(),true);
+ await d.locator('[name=alias]').fill('Distrib');
+ await d.locator('[name=hidden]').fill('Secret\n../etc');
+ assert.equal(await d.locator('[data-pl=apply]').isDisabled(),true);
+ await d.locator('[name=hidden]').fill('Secret/\nPhotos/private.jpg\nSecret');
+ await responsive(page);
+ assert.match(await d.locator('[data-pl=sample]').textContent(),/\/d\/distrib$/);
+ await d.locator('[data-pl=apply]').click();
+ await page.locator(cmd('copy-short')).waitFor({timeout:4000});
+ assert.deepEqual(writes[0].style,{alias:'distrib',theme:'',hidden:'Secret\nPhotos/private.jpg'});
+ assert.equal(writes.length,1);
+});
+test('VPS folder sync is opt-in and can be stopped without deletion',async t=>{
+ const {page}=await panel(t,'en',[{...sample,folder:true}],null,null,true);
+ const calls=[];
+ await page.route('**/api/usb-replica',route=>{
+  const data=route.request().postDataJSON();calls.push(data.action);
+  if(data.action==='folder'){
+   assert.equal(data.sync,true); assert.equal(data.revision,'first');
+   return route.fulfill({json:{url:'https://files.example.org/test?browse=1',login:'file',password:'only-once',until:1900000000}});
+  }
+  return route.fulfill({json:{copies:[{id:'d'.repeat(48),until:1900000000,file:'docs.zip',folder:true,base:'https://files.example.org',verified:true,next:1800000000}]}});
+ });
+ const d=page.locator('dialog.replica-dialog');
+ await page.click('[data-mirror-id]',{timeout:4000});
+ const sync=d.locator('[name=syncFolder]');
+ assert.equal(await sync.isChecked({timeout:3000}),false);
+ await sync.check();
+ await d.locator('[name=base]').fill('https://files.example.org');
+ await d.locator('[name=password]').fill('x'.repeat(32));
+ page.once('dialog',x=>x.accept());await d.locator('[type=submit]').click();
+ assert.match(await d.locator('textarea').inputValue({timeout:3000}),/browse=1/);
+ await d.locator('[data-close]').click();
+ await d.waitFor({state:'detached'});
+ await page.click('[data-replica-manager]');
+ page.once('dialog',x=>x.accept());await d.locator('[data-unsync]').click({timeout:4000});
+ await d.locator('[data-unsync]').waitFor({state:'hidden',timeout:3000});
+ assert.deepEqual(calls,['folder','view','unsync']);
+});
+
+test('Advanced upload is a separate choice and caps 256 files of 64 GiB',async t=>{
+ const {page,writes}=await panel(t,'en');
+ await page.click(cmd('request'));
+ await page.getByRole('button',{name:'Docs<em>/'}).click();
+ await page.click('[data-usb=choose]');
+ await page.fill(field('password'),'unit-test-fixture');
+ assert.equal(await page.isChecked(field('uploadBatch')),false);
+ await page.check(field('uploadBatch'));
+ await page.fill(field('uploadMiB'),'65537');assert.ok(await page.isDisabled(submit));
+ await page.fill(field('uploadMiB'),'65536');
+ await page.fill(field('uploadCount'),'257');assert.ok(await page.isDisabled(submit));
+ await page.fill(field('uploadCount'),'256');
+ await page.click(submit);
+ assert.match(await page.innerText('#public-links dialog'),/dedicated folder/);
+ await page.click(cmd('apply'));await page.waitForSelector(cmd('copy'));
+ assert.equal(writes[0].uploadBatch,true);
+ assert.equal(writes[0].uploadMiB,65536);
+ assert.equal(writes[0].uploadCount,256);
+});
+
+test('Advanced upload preserves nested names, sends two files in parallel and verifies the prefix after reload',async t=>{
+ const {page}=await fixture(t,'en');
+ const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'../public_link_upload_page.go'),'utf8');
+ const body=src.split('const linkUploadBatchPage = `')[1].split('`')[0].replaceAll('@limit','1').replaceAll('@remaining','2').replaceAll('@maxFiles','2').replaceAll('@chunk','4').replaceAll('@nonce','ZW50cm9weQ==');
+ const target='https://files.router.example:8443/u/fake-for-test-only';
+ const names=['Category/Папка/Фото 1.txt','Category/ABC.txt'];
+ const calls=[],keys=new Map(),origins=new Set(),errors=[];
+ page.on('pageerror',e=>errors.push(String(e)));
+ const hash=data=>require('node:crypto').createHash('sha256').update(data).digest();
+ const proof=hash(Buffer.concat([Buffer.alloc(32),hash('abcd')])).toString('hex');
+ let active=0,peak=0,broken=false;
+ await page.route(target,async r=>{
+  const q=r.request();
+  if(q.method()==='GET')return r.fulfill({contentType:'text/html; charset=utf-8',body,headers:{
+   'Referrer-Policy':'no-referrer',
+   'Content-Security-Policy':"default-src 'none'; script-src 'nonce-ZW50cm9weQ=='; style-src 'nonce-ZW50cm9weQ=='; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  }});
+  const h=await q.allHeaders();
+  const op=h['x-tsk-upload'],key=h['x-tsk-key'],name=Buffer.from(h['x-tsk-name'],'base64url').toString('utf8');
+  origins.add(h.origin);
+  if(keys.has(name)&&keys.get(name)!==key)errors.push('Key changed');
+  keys.set(name,key);
+  if(op==='status')return r.fulfill({json:broken?{offset:4,done:name===names[1],remaining:1,proof}:{offset:0,done:false,remaining:2}});
+  const offset=Number(h['x-tsk-offset']);
+  calls.push([name,offset]);active++;peak=Math.max(active,peak);
+  await new Promise(resolve=>setTimeout(resolve,80));active--;
+  if(name===names[0]&&offset===0)return r.fulfill({status:204});
+  if(name===names[0]&&!broken){broken=true;return r.fulfill({status:409})}
+  return r.fulfill({status:201});
+ });
+ const select=()=>page.evaluate(names=>{
+  const dt=new DataTransfer();
+  for(const [i,name] of names.entries()){
+   const file=new File([i?'abcd':'abcdefgh'],name.split('/').pop(),{lastModified:1});
+   Object.defineProperty(file,'webkitRelativePath',{value:name});dt.items.add(file);
+  }
+  const input=document.querySelector('#folder');input.files=dt.files;input.dispatchEvent(new Event('change'));
+ },names);
+ await page.setViewportSize({width:320,height:680});await page.goto(target);
+ await select();assert.equal(calls.length,0);
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await page.click('#send');await page.waitForSelector('#stop:visible',{timeout:5000});
+ assert.equal(peak,2);assert.equal(calls.length,3);
+ await page.reload();await select();await page.click('#send');
+ await page.waitForFunction(()=>/All files confirmed|Получатель подтвердил/.test(document.querySelector('#status').textContent),null,{timeout:5000});
+ assert.deepEqual(calls.slice(2),[[names[0],4],[names[0],4]]);
+ assert.ok(await page.isDisabled('#files'));
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ assert.deepEqual([...origins],['https://files.router.example:8443']);
+ assert.deepEqual(errors,[]);
+});
+
+test('Advanced upload confirms arrivals once and refuses a changed prefix on the sender side',async t=>{
+ const {page}=await panel(t,'en');
+ const notice={id:'receipt-a',count:3,at:1};
+ await page.evaluate(notice=>{publicLinks.incoming(notice);publicLinks.incoming(notice)},notice);
+ assert.equal(await page.locator('#toasts .toast').filter({hasText:'Files received · 3'}).count(),1);
+ await page.evaluate(notice=>publicLinks.incoming(notice),{...notice,id:'receipt-b',count:5});
+ assert.equal(await page.locator('#toasts .toast').filter({hasText:'Files received · 2'}).count(),1);
+ const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'../public_link_upload_page.go'),'utf8');
+ const body=src.split('const linkUploadBatchPage = `')[1].split('`')[0].replaceAll('@limit','1').replaceAll('@remaining','2').replaceAll('@maxFiles','2').replaceAll('@chunk','4').replaceAll('@nonce','ZW50cm9weQ==');
+ const target='https://files.router.example:8443/u/fake-for-test-only';
+ const actions=[];
+ await page.route(target,async r=>{
+  const q=r.request();
+  if(q.method()==='GET')return r.fulfill({contentType:'text/html; charset=utf-8',body});
+  const op=q.headers()['x-tsk-upload'];actions.push(op);
+  if(op==='status')return r.fulfill({json:{offset:4,done:false,remaining:2,proof:'0'.repeat(64)}});
+  return r.fulfill({status:204});
+ });
+ await page.goto(target);
+ const file={name:'changed.txt',mimeType:'text/plain',buffer:Buffer.from('abcdefgh')};
+ await page.setInputFiles('#files',{...file,name:'.hidden'});assert.ok(await page.isDisabled('#send'));
+ await page.setInputFiles('#files',file);await page.click('#send');
+ await page.waitForSelector('#stop:visible');
+ assert.match(await page.innerText('#status'),/File changed|Файл изменился/);
+ await page.click('#stop');await page.waitForSelector('#stop',{state:'hidden'});
+ assert.deepEqual(actions,['status','cancel']);assert.ok(await page.isEnabled('#files'));
 });

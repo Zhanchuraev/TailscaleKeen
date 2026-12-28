@@ -5,7 +5,7 @@ import "strings"
 func choiceZeroTier(owned map[string]string) map[string]string {
 	out := map[string]string{}
 	for key, mode := range owned {
-		if choiceBase(mode) == "zt" && strings.Contains(key, "|") {
+		if choiceBase(mode) == "zt" && strings.Contains(key, "|") && choiceFamily(key) == "-4" {
 			out[key] = mode
 		}
 	}
