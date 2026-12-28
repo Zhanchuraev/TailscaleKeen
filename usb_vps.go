@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/cipher"
 	"crypto/rand"
@@ -111,7 +112,11 @@ func (enc *usbDAVEncoder) encode(ctx context.Context, w io.Writer, r usbSnapshot
 	if _, e := w.Write(enc.header[:]); e != nil {
 		return e
 	}
-	if e := enc.frame.write(w, enc.manifest); e != nil {
+	return enc.frames(ctx, r, index, digest, func(raw []byte) error { return enc.frame.write(w, raw) })
+}
+
+func (enc *usbDAVEncoder) frames(ctx context.Context, r usbSnapshotReader, index usbSnapshotIndex, digest string, emit func([]byte) error) error {
+	if e := emit(enc.manifest); e != nil {
 		return e
 	}
 	h := sha256.New()
@@ -137,7 +142,7 @@ func (enc *usbDAVEncoder) encode(ctx context.Context, w io.Writer, r usbSnapshot
 				return E("usb_changed", 409)
 			}
 			h.Write(block)
-			if e = enc.frame.write(w, block); e != nil {
+			if e = emit(block); e != nil {
 				f.Close()
 				return e
 			}
@@ -149,7 +154,7 @@ func (enc *usbDAVEncoder) encode(ctx context.Context, w io.Writer, r usbSnapshot
 	if e != nil || ctx.Err() != nil || after.revision() != index.revision() || hex.EncodeToString(h.Sum(nil)) != digest {
 		return E("usb_changed", 409)
 	}
-	return enc.frame.write(w, h.Sum(nil))
+	return emit(h.Sum(nil))
 }
 
 type usbDAVFile struct {
@@ -180,9 +185,15 @@ func (f *usbDAVFile) Read(b []byte) (int, error) {
 // Verify every authenticated block and the version's independently recorded
 // content digest. An incomplete GET never publishes a restored tree.
 func usbDAVDecode(ctx context.Context, src io.Reader, password string, v usbVersion, w *usbTreeWriter) error {
+	return readUSBArchive(ctx, src, password, v.Remote, &v, w)
+}
+
+// Standalone imports have no job record. Still authenticate the original
+// filename, every record and the terminal digest before publishing the tree.
+func readUSBArchive(ctx context.Context, src io.Reader, password, remote string, expected *usbVersion, w *usbTreeWriter) error {
 	bad := E("usb_vps", 409)
 	var header [25]byte
-	if !usbDAVName.MatchString(v.Remote) {
+	if !usbDAVName.MatchString(remote) {
 		return bad
 	}
 	if _, e := io.ReadFull(src, header[:]); e != nil || string(header[:5]) != "TSKF1" {
@@ -192,13 +203,13 @@ func usbDAVDecode(ctx context.Context, src io.Reader, password string, v usbVers
 	if e != nil {
 		return bad
 	}
-	frame := usbDAVFrame{key: key, name: v.Remote}
+	frame := usbDAVFrame{key: key, name: remote}
 	manifest, e := frame.read(src, int(binary.BigEndian.Uint32(header[21:])))
 	if e != nil {
 		return bad
 	}
 	var rows []usbDAVRecord
-	if json.Unmarshal(manifest, &rows) != nil || rows == nil || len(rows) != v.Count || len(rows) > usbTreeLimit {
+	if json.Unmarshal(manifest, &rows) != nil || rows == nil || len(rows) > usbTreeLimit || (expected != nil && len(rows) != expected.Count) {
 		return bad
 	}
 	h := sha256.New()
@@ -223,7 +234,8 @@ func usbDAVDecode(ctx context.Context, src io.Reader, password string, v usbVers
 		}
 	}
 	digest, e := frame.read(src, sha256.Size)
-	if e != nil || total != v.Bytes || hex.EncodeToString(digest) != v.Digest || hex.EncodeToString(h.Sum(nil)) != v.Digest {
+	if e != nil || !bytes.Equal(digest, h.Sum(nil)) ||
+		(expected != nil && (total != expected.Bytes || hex.EncodeToString(digest) != expected.Digest)) {
 		return bad
 	}
 	var extra [1]byte
@@ -266,7 +278,7 @@ func usbDAVWrite(dav *backupDAV, pass string, v usbVersion, r usbSnapshotReader)
 	}
 	reader, writer := io.Pipe()
 	defer reader.Close()
-	req, e := http.NewRequestWithContext(ctx, http.MethodPut, dav.base+v.Remote, reader)
+	req, e := http.NewRequestWithContext(ctx, http.MethodPut, dav.base+v.Remote, usbPlanStream(ctx, reader))
 	if e != nil {
 		writer.Close()
 		return E("usb_vps", 409)
@@ -332,7 +344,8 @@ func (a *App) usbVPSOperation(ctx context.Context, disk usbVolume, p *usbPlan, v
 	remote := *v
 	remote.Remote = "tsk-usb-" + policyRevision(M{"plan": p.ID, "version": v.Name, "digest": v.Digest})[:32] + ".tskf"
 	reader := usbSnapshotReader{disk: disk, usbSnapshotSource: usbSnapshotSource{Volume: disk.ID, Path: path.Join(p.Path, v.Name), Directory: true}}
-	if e = usbDAVWrite(dav, cfg.Passphrase, remote, reader); e != nil {
+	v.Upload, e = usbDAVUpload(dav, cfg.Passphrase, remote, reader, p.VPSResume)
+	if e != nil {
 		return e
 	}
 	if a.svc.usbRealm() != cfg.Realm {

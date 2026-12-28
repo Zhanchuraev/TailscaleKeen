@@ -507,6 +507,28 @@ const publicationPanel=(()=>{
   }
   const targets=(state.policy_choices||[]).filter(v=>v&&v.id&&v.label);
   const targetName=id=>egressLabel(id,targets.find(v=>v.id===id)?.label||id);
+  editor.showConflict=rows=>{
+   if(!Array.isArray(rows)||rows.length!==2||!rows.every(r=>r&&Number.isInteger(r.row)&&Number.isInteger(r.entry)&&
+      list[r.row]?.enabled&&list[r.row].entries[r.entry]&&r.policy===policyOf(list[r.row])&&/^\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?$/.test(r.address))||
+      rows[0].address!==rows[1].address||rows[0].policy===rows[1].policy)return false;
+   for(const r of rows){
+    const item=list[r.row],entry=item.entries[r.entry];
+    const box=document.createElement('div'),jump=document.createElement('button');
+    jump.type='button';jump.className='text-link';
+    jump.textContent=titleOf(item)+' · '+t('строка ','line ')+(r.entry+1);
+    jump.onclick=()=>{
+     const text=edit(r.row);
+     if(!text)return;
+     let start=0;
+     for(let i=0;i<r.entry;i++)start+=item.entries[i].length+1;
+     text.focus();text.setSelectionRange(start,start+entry.length);
+    };
+    box.append(jump,document.createTextNode(' · '+entry+' → '+r.address+' · '+targetName(r.policy)));
+    error.append(box);
+   }
+   error.scrollIntoView({block:'nearest'});
+   return true;
+  };
   function edit(i,upload=false){
    const row=list[i];
    const f=modal('Список доменных имен',`
@@ -538,7 +560,7 @@ const publicationPanel=(()=>{
    };
    text.oninput=update;update();
    $('.pub-clear',f).onclick=()=>{text.value='';update();text.focus()};
-   if(!upload)return;
+   if(!upload)return text;
    const file=f.elements.file;
    file.onchange=async()=>{
     if(!file.files[0])return;

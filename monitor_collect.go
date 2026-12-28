@@ -392,6 +392,7 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 		uplinks = readUplinkStatus(ctx)
 		wan = sampleWAN(ctx, uplinks)
 	}
+	traffic := s.sampleListTraffic(ctx, snap)
 	m.historyMu.Lock()
 	defer m.historyMu.Unlock()
 	if h.realm != realm || ctx.Err() != nil {
@@ -408,6 +409,7 @@ func (s *Service) sampleMonitor(ctx context.Context) {
 	h.links.record(at.Unix(), snap, uplinks)
 	h.links.recordRates(at.Unix(), wan, resources, &h.events)
 	h.devices.sample(at.Unix(), realm, snap, lan, lanOK)
+	h.lists.add(at.Unix(), traffic)
 	s.persistMonitor(h, false)
 	h.events.observe(at, snap, routing)
 	h.events.probeLoss(at, snap, h.monitoredIDs(), p.peerSamples)

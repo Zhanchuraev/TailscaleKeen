@@ -84,6 +84,22 @@ For local and one-way backups the owner can select **Encrypted VPS backup**. Fir
 
 After saving a local version the panel uploads a separate encrypted `.tskf` archive, reads it back and verifies the contents. A retry checks unfinished uploads first. The VPS upload can restart from the beginning. Under **Version history → Restore from VPS**, select a verified version. Recovery decrypts to a new folder on the original drive. Keep the original passphrase, storage configuration and plan history. The form needs all three for recovery. Removing a plan leaves server files in place. Version expiry is unavailable for VPS plans.
 
+<a id="tskf"></a>
+
+### Recover on another router
+
+The local Tailscale client must be running to check shared folders. Copy archives larger than 2 GiB directly to USB. The panel upload limit is 2 GiB.
+
+Copy a completed encrypted archive from the VPS to USB. Keep its original `tsk-usb-<32 characters>.tskf` name, which is authenticated. Sign in as owner over a trusted connection and choose **Files → USB → file actions → Restore from .tskf**. Enter a new folder name and the original archive passphrase. No schedule, credentials for the VPS or prior job history are needed. Check the restored contents before removing the archive.
+
+The new folder appears next to the file only after authentication of all blocks and verification of the final digest. Existing folders are never overwritten. The importer restores files only, leaving permissions, schedules and routes unchanged.
+
+### Limit and resume uploads
+
+In the plan's **Resume, quota, retention and VPS** section, set a VPS upload limit in KiB/s. Zero removes the limit. Verification downloads are independent. Allow time for verification within the 30-minute run.
+
+Optional resume needs [SabreDAV Partial Update](https://sabre.io/dav/http-patch/), strong ETags and MOVE. Without advertised support, ordinary PUT restarts the upload. On compatible servers, the panel verifies complete encrypted blocks of the temporary `.part` file and appends missing data. Contents are verified before and after the move to `.tskf`. If a partial is damaged, check the passphrase and move the partial aside before starting again.
+
 ### Automatic trash cleanup
 
 Open the relevant folder and select **Backups and shared folders → Automatic trash cleanup**. Choose 7, 30 or 90 days and confirm. The panel checks only this folder’s trash once a day. Retention starts when the panel first observes an item and restarts if the contents change. One check removes up to eight expired entries and scans up to 512 objects. **Expired items are deleted permanently**, including the contents of trashed folders. Live files, incomplete uploads and trash in other folders stay untouched. Pause or remove the plan to disable cleanup.

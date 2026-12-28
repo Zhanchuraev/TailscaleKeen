@@ -30,6 +30,8 @@ type usbPlanRuntime struct {
 	cancel  context.CancelFunc
 }
 type usbPlanSpec struct {
+	VPSRateKiB int               `json:"vps_rate_kib,omitempty"`
+	VPSResume  bool              `json:"vps_resume,omitempty"`
 	Resume     bool              `json:"resume,omitempty"`
 	Conflict   string            `json:"conflict,omitempty"`
 	Keep       int               `json:"keep,omitempty"`
@@ -45,6 +47,7 @@ type usbPlanSpec struct {
 	Days       int               `json:"days"`
 }
 type usbVersion struct {
+	Upload   string `json:"upload,omitempty"`
 	Remote   string `json:"remote,omitempty"`
 	Name     string `json:"name"`
 	At       int64  `json:"at"`
@@ -75,6 +78,9 @@ type usbPlanStore struct {
 type usbDiskReader func() ([]usbVolume, error)
 
 func (spec usbPlanSpec) valid() bool {
+	if spec.VPSRateKiB < 0 || spec.VPSRateKiB > 1048576 || !spec.VPS && (spec.VPSRateKiB != 0 || spec.VPSResume) {
+		return false
+	}
 	if !usbIdentity.MatchString(spec.Volume) || spec.Path != "" && !usbPathOK(spec.Path) || len(spec.Label) > 80 || !usbComponent(spec.Label) || !dropName(spec.Label) {
 		return false
 	}
@@ -116,6 +122,9 @@ func (p usbPlan) valid() bool {
 	}
 	var n int64
 	for _, v := range p.Versions {
+		if v.Upload != "" && (!p.VPS || v.Upload != "put" && (!p.VPSResume || v.Upload != "patch")) {
+			return false
+		}
 		if v.Remote != "" && (!p.VPS || !usbDAVName.MatchString(v.Remote)) {
 			return false
 		}

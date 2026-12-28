@@ -10,6 +10,8 @@ const usbManager=(()=>{
   usb_quota:t('Проверьте квоту, число версий и размер папки. Существующие файлы сохранены.','Check the quota, version count and folder size. Existing files were kept.'),
   usb_pair:t('Проверьте обе папки, разрешения USB, одинаковое правило конфликтов и паузу на обоих роутерах. После обрыва проверьте результат с обеих сторон.','Check both folders, USB grants, matching conflict policies and pause state on both routers. After an interruption check both sides.'),
   usb_vps:t('Проверьте расписание WebDAV для резервных копий панели, профиль сети и доступ к VPS. Локальные версии сохраняются.','Check the panel backup WebDAV schedule, network profile and VPS access. Local versions stay on disk.'),
+  usb_vps_partial:t('Не удалось проверить файл .part на VPS. Сверьте пароль архива и повторите проверку. Если файл повреждён, переместите его в другую папку на VPS перед повторной отправкой.','Could not verify the .part file on the VPS. Check the archive password and try again. If the file is damaged, move it to another folder on the VPS before retrying.'),
+  usb_import:t('Не удалось проверить архив. Проверьте пароль, исходное имя файла и целостность копии.','Archive verification failed. Check the passphrase, original file name and file integrity.'),
   usb_archive:t('Проверьте ZIP и имена файлов. До 512 объектов и 2 ГиБ. Ссылки, скрытые и системные файлы запрещены.','Check ZIP and file names. Up to 512 items and 2 GiB. No links, hidden or system files.'),
   usb_trash_full:t('Освободите место в корзине этой папки.','Free space in this folder’s trash.'),
   usb_checkpoint:t('Продолжение недоступно. Проверьте исходный файл и поддержку ETag и Range. Можно скачать заново без возобновления.','Cannot resume. Check the original file and ETag and Range support. You can download again without resuming.'),
@@ -324,7 +326,7 @@ const usbManager=(()=>{
    };
    const end=['failed','done','stopped'].includes(job.phase);
    const paused=['paused','interrupted'].includes(job.phase);
-   const kinds={snapshot:t('Хранилище','Storage'),folder:t('Папка с роутера','Router folder'),https:'HTTPS',peer:t('Файл с роутера','Router file'),archive:t('Создание ZIP','Create ZIP'),extract:t('Распаковка ZIP','Extract ZIP')};
+   const kinds={'restore-tskf':t('Восстановление файлов','Restore files'),snapshot:t('Хранилище','Storage'),folder:t('Папка с роутера','Router folder'),https:'HTTPS',peer:t('Файл с роутера','Router file'),archive:t('Создание ZIP','Create ZIP'),extract:t('Распаковка ZIP','Extract ZIP')};
    const describe=q=>(q.position?'№'+q.position+' · ':'')+(kinds[q.kind]||t('Задание','Job'))+' · '+q.id.slice(0,6);
    const details=document.createElement('span');
    details.textContent=(job.kind?describe(job)+' · ':'')+(titles[job.phase]||messages.usb_pending)+(job.total>=0?' · '+bytes(job.received)+' / '+bytes(job.total):'');
@@ -447,6 +449,9 @@ const usbManager=(()=>{
      body.removeAttribute('aria-busy');
     }
    };
+   const uploadRate=p=>p.vps_rate_kib?Number(p.vps_rate_kib)+' '+t('КиБ/с','KiB/s'):t('Без ограничения скорости','No speed limit');
+   const putMode=t('Обычный PUT без докачки. При обрыве файл отправляется заново.','Single PUT without resume. Interrupted uploads restart from the beginning.');
+   const patchMode=t('Докачка через PATCH при поддержке сервера. Иначе обычный PUT с повтором целиком.','Resume via PATCH when supported. Otherwise a single PUT restarts the entire upload.');
    function receive(s){
     if(!s?.revision||!Array.isArray(s.plans))throw Error(messages.usb_pending);
     state=s;
@@ -470,7 +475,7 @@ const usbManager=(()=>{
      card.className='fm-plan-card';
      const versions=(p.versions||[]).slice().reverse();
      const actions=(running?button('plan-stop',t('Остановить','Stop')):
-      (shared||exchange&&p.paused?'':button('plan-run',cleanup?t('Проверить срок','Check retention'):(exchange||p.resume)&&p.last?t('Сверить и продолжить','Compare and resume'):t('Запустить','Run now')))+
+      (shared||exchange&&p.paused?'':button('plan-run',cleanup?t('Проверить срок','Check retention'):(exchange||p.resume||p.vps_resume)&&p.last?t('Сверить и продолжить','Compare and resume'):t('Запустить','Run now')))+
       (p.hours||exchange?button('plan-pause',p.paused?t('Возобновить','Resume'):t('Пауза','Pause')):'')+button('plan-remove',t('Убрать задание','Remove plan'),'text-link'));
      const status=running?t('Выполняется','Running'):statuses[p.status]||messages[p.status]||messages.usb_pending;
      card.innerHTML='<h3><bdi>'+E(p.label)+'</bdi></h3><div class="small muted">'+kinds[p.kind]+
@@ -478,7 +483,7 @@ const usbManager=(()=>{
       '<p class="small">'+(cleanup?'':sourceText(p.source)+(shared?'':exchange?' ↔ ':' → '))+(shared?'':format(p))+'</p>'+
       (exchange?'<p class="small">'+conflicts[p.conflict]+' · '+t('Получено','Received')+' '+(p.copied||0)+' · '+t('Конфликтов','Conflicts')+' '+(p.conflicts||0)+'</p>':'')+
       (p.expire_days?'<p class="small">'+t('В корзину через','Move to trash after')+' '+p.expire_days+t(' дн.',' days')+'</p>':'')+
-      (p.vps?'<p class="small">VPS · '+t('Подтверждено','Verified')+' '+versions.filter(v=>v.remote).length+' / '+versions.length+'</p>':'')+
+      (p.vps?'<p class="small">VPS · '+t('Подтверждено','Verified')+' '+versions.filter(v=>v.remote).length+' / '+versions.length+' · '+uploadRate(p)+'<br>'+(p.vps_resume?patchMode:putMode)+'</p>':'')+
       (p.resume?'<p class="small">'+t('Продолжение после обрыва','Resume after interruption')+' · '+E(p.id.slice(0,8))+'</p>':'')+
       (shared?'':'<div role="status" class="small">'+E(status)+(p.last?' · '+when(p.last):'')+
        (cleanup&&p.last?' · '+t('Очищено','Purged')+' '+(p.cleaned||0):'')+(p.next&&!p.paused&&!running?'<br>'+t('Следующий запуск','Next run')+' · '+when(p.next):'')+'</div>')+
@@ -511,7 +516,9 @@ const usbManager=(()=>{
      for(const v of versions){
       const row=document.createElement('div');
       row.className='fm-version';
-      row.innerHTML='<bdi>'+E(v.name)+'</bdi><small class="muted">'+when(v.at)+' · '+bytes(v.bytes)+'</small><div class="actions">'+button('version-open',t('Открыть','Open'),'text-link')+
+      const upload=p.vps?'<small>'+ (v.remote?t('VPS проверен','VPS verified'):t('VPS не подтверждён','VPS unverified'))+
+       (v.upload==='patch'?' · PATCH':v.upload==='put'?' · '+putMode:'')+'</small>':'';
+      row.innerHTML='<bdi>'+E(v.name)+'</bdi><small class="muted">'+when(v.at)+' · '+bytes(v.bytes)+'</small>'+upload+'<div class="actions">'+button('version-open',t('Открыть','Open'),'text-link')+
        button('version-dav',t('Права WebDAV','WebDAV permissions'),'text-link')+
        (v.remote&&!running?button('vps-restore',t('Восстановить с VPS','Restore from VPS'),'text-link'):'')+
        (!running?button('version-restore',t('Восстановить в новую папку','Restore to new folder'),'text-link'):'')+'</div>';
@@ -544,6 +551,10 @@ const usbManager=(()=>{
       '<label>'+t('Перемещать старые версии в корзину','Move old versions to trash')+'<select data-fm="expire"><option value="0">'+t('Выключено','Off')+'</option>'+[7,30,90].map(d=>'<option value="'+d+'">'+d+t(' дн.',' days')+'</option>').join('')+'</select></label>'+
       '<p class="muted small">'+t('Последняя версия останется. При заполнении квоты задание остановится. Корзина занимает место.','The latest version stays. Reaching the quota pauses new copies. Trash still takes disk space.')+'</p>'+
       '<label class="fm-resume"><input type="checkbox" data-fm="vps">'+t('Зашифрованная копия на VPS','Encrypted VPS backup')+'</label>'+
+      '<div data-fm="vps-settings" hidden><label class="fm-resume"><input type="checkbox" data-fm="vps-resume">'+t('Продолжать отправку на VPS после обрыва','Resume interrupted VPS uploads')+'</label>'+
+      '<p class="small muted" data-fm="vps-method"></p>'+
+      '<label>'+t('Скорость отправки на VPS, КиБ/с','VPS upload limit, KiB/s')+'<input data-fm="vps-rate" type="number" min="0" max="1048576" step="1" value="0" required></label>'+
+      '<p class="small muted">'+t('0 снимает ограничение. На запуск отводится 30 минут. Оставьте время на проверку архива.','0 means unlimited. Allow time for verification within the 30-minute run.')+'</p></div>'+
       '<p class="small muted">'+t('Используются HTTPS WebDAV и пароль архива из расписания копий панели. Автоудаление версий отключается. Сохраните пароль и историю задания для восстановления.','Uses HTTPS WebDAV and the passphrase from the panel backup schedule. Version expiry is disabled. Keep the passphrase and plan history for recovery.')+'</p></details>':'')+
      '<p class="muted small" data-fm="plan-hint"></p></div><div role="status" data-fm="plan-review"></div>'+
      '<div class="dialog-actions">'+button('preview-plan',t('Проверить','Preview'))+button('save-plan',t('Подтвердить','Confirm'),'primary')+button('cancel',t('Отмена','Cancel'))+'</div></form>';
@@ -560,6 +571,10 @@ const usbManager=(()=>{
       get(body,'retention').hidden=shared||exchange;
       get(body,'keep').disabled=get(body,'quota').disabled=shared||exchange;
       get(body,'expire').disabled=get(body,'vps').checked;
+      const vps=!shared&&!exchange&&get(body,'vps').checked;
+      get(body,'vps-settings').hidden=get(body,'vps-rate').disabled=get(body,'vps-resume').disabled=!vps;
+      get(body,'vps-method').textContent=get(body,'vps-resume').checked?
+       t('Для докачки нужны sabredav-partialupdate, сильный ETag и MOVE. На VPS до проверки остаётся зашифрованный файл .part. При отсутствии поддержки используется обычный PUT с повтором целиком.','Resume requires sabredav-partialupdate, a strong ETag and MOVE. An encrypted .part file stays on the VPS until verified. Unsupported servers use a single PUT with a full retry.'):putMode;
       if(get(body,'vps').checked)get(body,'expire').value='0';
      }
      if(!clean)get(body,'destination').hidden=shared;
@@ -585,7 +600,11 @@ const usbManager=(()=>{
       if(+get(body,'keep').value!==12)spec.keep=+get(body,'keep').value;
       if(+get(body,'quota').value!==8192)spec.quota_mib=+get(body,'quota').value;
       if(+get(body,'expire').value)spec.expire_days=+get(body,'expire').value;
-      if(get(body,'vps').checked)spec.vps=true;
+      if(get(body,'vps').checked){
+       spec.vps=true;
+       if(get(body,'vps-resume').checked)spec.vps_resume=true;
+       if(+get(body,'vps-rate').value)spec.vps_rate_kib=+get(body,'vps-rate').value;
+      }
       if(get(body,'plan-resume').checked)spec.resume=true;
      }
      const data={revision:state.revision,spec};
@@ -597,7 +616,10 @@ const usbManager=(()=>{
        (spec.hours?'<br>'+t('Первый запуск после подтверждения в течение минуты. Расписание работает и после выхода из панели.','First run within a minute of confirmation. Scheduling continues after sign-out.'):'');
       if(spec.conflict)review.innerHTML+='<br>'+t('Объектов на этом роутере','Local items')+' · '+Number(s.outgoing)+' · '+conflicts[spec.conflict];
       if(spec.expire_days)review.innerHTML+='<br>'+t('В корзину через','Move to trash after')+' '+spec.expire_days+t(' дн.',' days');
-      if(spec.vps)review.innerHTML+='<br>VPS · HTTPS WebDAV · '+E(s.storage);
+      if(spec.vps){
+       review.innerHTML+='<br>VPS · HTTPS WebDAV · '+E(s.storage)+' · '+uploadRate(spec)+'<br>'+(spec.vps_resume?patchMode:putMode);
+       if(spec.vps_rate_kib&&s.bytes>=spec.vps_rate_kib*1024*1800)review.innerHTML+='<br>'+t('При этой скорости одной попытки не хватит. Для обычного PUT повысьте скорость.','This speed needs multiple attempts. Raise the limit for single PUT uploads.');
+      }
       save.hidden=false;preview.hidden=true;
      });
     };
@@ -788,17 +810,20 @@ const usbManager=(()=>{
    const signal=controller.signal;
    const volume=disk.id,name=row?.name||'',source=join(path,name);
    const titles={
+    'restore-tskf':t('Восстановить из .tskf','Restore from .tskf'),
     archive:t('Создать ZIP-архив','Create ZIP'),extract:t('Распаковать ZIP','Extract ZIP'),trash:t('В корзину','Move to trash'),
     more:t('Действия','Actions'),mkdir:t('Создать папку','New folder'),prepare:t('Создать папку Entware','Set up Entware folder'),
     upload:t('Загрузить файл','Upload file'),move:t('Переместить','Move'),rename:t('Переименовать','Rename'),send:t('Отправить через Taildrop','Send via Taildrop')
    };
    const submitLabel={
+    'restore-tskf':t('Проверить и восстановить','Verify and restore'),
     archive:titles.archive,extract:titles.extract,trash:titles.trash,
     mkdir:t('Создать','Create'),prepare:t('Создать','Create'),upload:t('Загрузить','Upload'),
     move:t('Переместить сюда','Move here'),rename:titles.rename,send:t('Отправить','Send')
    };
-   const zipped=mode==='archive'||mode==='extract';
-   const proposed=mode==='archive'?name+'.zip':mode==='extract'?name.slice(0,-4):name;
+   const importing=mode==='restore-tskf';
+   const zipped=mode==='archive'||mode==='extract'||importing;
+   const proposed=importing?'Restore-'+name.slice(8,16):mode==='archive'?name+'.zip':mode==='extract'?name.slice(0,-4):name;
    const input=zipped||['mkdir','rename','upload'].includes(mode);
    const target=mode==='prepare'?'/opt/share/tsk-public':'/'+(mode==='upload'||mode==='mkdir'?path:source);
    dialog.innerHTML=`<div class="dialog-head"><h2 id="fm-action">${titles[mode]}</h2>
@@ -808,9 +833,12 @@ const usbManager=(()=>{
      <div data-fm="details">
       ${mode==='more'?`<div class="fm-options">${button('rename',titles.rename)}${button('move',titles.move)}${row.dir?'':button('send',titles.send)}
        ${row.dir?button('permissions',t('Права устройств','Device permissions')):''}${button('archive',titles.archive)}${!row.dir&&name.toLowerCase().endsWith('.zip')?button('extract',titles.extract):''}
+       ${owner&&!row.dir&&/^tsk-usb-[a-f0-9]{32}\.tskf$/.test(name)?button('restore-tskf',titles['restore-tskf']):''}
        ${owner?button('plan-new',t('Копии и версии','Backups and versions')):''}
        ${button('trash',titles.trash)}</div>`:''}
-      ${input?`<label>${mode==='mkdir'||mode==='extract'?t('Имя папки','Folder name'):mode==='rename'?t('Новое имя','New name'):t('Имя файла','File name')}<input data-fm="name" maxlength="255" value="${E(proposed)}" required></label>`:''}
+      ${input?`<label>${mode==='mkdir'||mode==='extract'||importing?t('Имя папки','Folder name'):mode==='rename'?t('Новое имя','New name'):t('Имя файла','File name')}<input data-fm="name" maxlength="255" value="${E(proposed)}" required></label>`:''}
+      ${importing?`<label>${t('Пароль архива','Archive passphrase')}<input type="password" data-fm="archive-pass" autocomplete="off" minlength="12" maxlength="512" required></label>
+       <p class="muted small">${t('Новая папка появится рядом с архивом после полной проверки. Нужно исходное имя файла. Пароль не сохраняется.','A new folder will appear next to the archive after verification. Keep the original file name. The passphrase is not saved.')}</p>`:''}
       ${zipped?`<p class="muted small">${t('Не более 512 объектов и 2 ГиБ. Скрытые и системные файлы останавливают операцию. Существующие файлы сохранятся.','Up to 512 items and 2 GiB. Hidden or system files stop the job. Existing files are kept.')}</p>`:''}
       ${mode==='trash'?`<p>${t('Переместить в корзину этой папки? Восстановить можно здесь же.','Move to this folder’s trash? You can restore the item here.')}</p>`:''}
       ${row?.dir&&['move','rename'].includes(mode)?`<p class="muted small">${t('Папки с общим доступом, скрытыми или системными файлами нельзя перемещать и переименовывать.','Shared folders and folders with hidden or system files cannot be moved or renamed.')}</p>`:''}
@@ -832,7 +860,8 @@ const usbManager=(()=>{
    const field=get(form,'name'),to=get(form,'target'),cancel=get(form,'cancel'),progress=get(form,'pending');
    let destination,revision,uploadKey,finished=false;
    const live=()=>alive()&&modal===controller&&!signal.aborted&&dialog.open;
-   const close=()=>{controller.abort();dialog.close()};
+   const secret=get(form,'archive-pass');
+   const close=()=>{if(secret)secret.value='';controller.abort();dialog.close()};
    function dismiss(){
     if(!transfer){close();return}
     if(window.confirm(t('Прервать операцию? Перед повтором проверьте результат.','Stop the operation? Check its result before retrying.')))controller.abort();
@@ -844,7 +873,7 @@ const usbManager=(()=>{
    if(mode==='more'){
     if(owner)get(dialog,'plan-new').onclick=()=>{if(live()){close();void planDialog(disk,path,{kind:'backup',source:{volume,path:source,directory:!!row.dir}})}};
     if(row.dir)get(dialog,'permissions').onclick=()=>{if(live()){close();publish({volume,path:source,webdav:true})}};
-    for(const action of ['rename','move','send','archive','extract','trash']){
+    for(const action of ['rename','move','send','archive','extract','restore-tskf','trash']){
      const choice=get(dialog,action);
      if(choice)choice.onclick=()=>promptAction(action,disk,path,refresh,row);
     }
@@ -927,6 +956,7 @@ const usbManager=(()=>{
        mode==='trash'?{action:mode,volume,path:source,stamp:row.stamp,confirm:true}:
        mode==='send'?{action:mode,volume,path:source,stamp:row.stamp,target:to.value,revision}:
        {action:'move',volume,path:source,stamp:row.stamp,destination:mode==='rename'?join(path,value):destination};
+      if(importing){body.passphrase=secret.value;secret.value=''}
       const route=mode==='prepare'?'/api/share-usb-prepare':endpoint;
       result=await api(route,body,AbortSignal.any([signal,AbortSignal.timeout(mode==='send'?1800000:60000)]));
      }

@@ -20,6 +20,7 @@ type monitorArchive struct {
 	Revision string `json:"revision"`
 	Enabled  bool   `json:"enabled"`
 	Devices  bool   `json:"devices,omitempty"`
+	Lists    bool   `json:"lists,omitempty"`
 	saved    int64
 	fault    bool
 	skipped  int
@@ -27,10 +28,13 @@ type monitorArchive struct {
 }
 
 func (a monitorArchive) view() M {
-	return M{"enabled": a.Enabled, "devices": a.Devices, "revision": a.uiRevision(), "saved": a.saved, "error": a.fault, "skipped": a.skipped, "restored": a.restored}
+	return M{"enabled": a.Enabled, "devices": a.Devices, "lists": a.Lists, "revision": a.uiRevision(), "saved": a.saved, "error": a.fault, "skipped": a.skipped, "restored": a.restored}
 }
 
 func (a monitorArchive) uiRevision() string {
+	if a.Lists {
+		return policyRevision(M{"revision": a.Revision, "devices": a.Devices, "lists": true})
+	}
 	if a.Devices {
 		return policyRevision(M{"revision": a.Revision, "devices": true})
 	}
@@ -135,6 +139,9 @@ func (s *Service) openMonitorArchive(h *monitorHistory, now time.Time) {
 	}
 	dir := s.monitorArchiveDir(h.realm)
 	h.restoreDaily(dir, now)
+	if a.Lists {
+		h.archive.skipped += h.lists.restore(dir, h.realm, a.Revision, now)
+	}
 	if a.Devices {
 		h.archive.skipped += h.devices.restore(dir, h.realm, a.Revision, now)
 	}
@@ -275,6 +282,10 @@ func (s *Service) persistMonitor(h *monitorHistory, force bool) {
 		a.fault = true
 		return
 	}
+	if a.Lists && h.lists.persist(dir, h.realm, a.Revision, force) != nil {
+		a.fault = true
+		return
+	}
 	if (force || a.saved/3600 != last/3600 || a.saved == 0 || a.fault) && writeJSON(dailyPath(dir), dailyFile{h.realm, a.Revision, h.daily}) != nil {
 		a.fault = true
 		return
@@ -286,11 +297,15 @@ func (s *Service) persistMonitor(h *monitorHistory, force bool) {
 func (s *Service) setMonitorArchive(body M) (M, error) {
 	enabled, ok := body["enabled"].(bool)
 	devices, specified := body["devices"].(bool)
+	lists, hasLists := body["lists"].(bool)
 	n := 4
+	if hasLists {
+		n++
+	}
 	if specified {
 		n++
 	}
-	if !ok || devices && !enabled || len(body) != n || body["confirm"] != true || !s.profileGate.TryRLock() {
+	if !ok || (devices || lists) && !enabled || len(body) != n || body["confirm"] != true || !s.profileGate.TryRLock() {
 		return nil, E(archiveStale, 409)
 	}
 	defer s.profileGate.RUnlock()
@@ -313,20 +328,35 @@ func (s *Service) setMonitorArchive(body M) (M, error) {
 	if enabled && !specified {
 		devices = cfg.Devices
 	}
-	if enabled == cfg.Enabled && devices == cfg.Devices && !h.archive.fault {
+	if enabled && !hasLists {
+		lists = cfg.Lists
+	}
+	if enabled == cfg.Enabled && devices == cfg.Devices && lists == cfg.Lists && !h.archive.fault {
 		return h.archive.view(), nil
 	}
 	dir := s.monitorArchiveDir(realm)
-	next := monitorArchive{Enabled: enabled, Revision: randHex(32), Devices: devices}
+	next := monitorArchive{Enabled: enabled, Revision: randHex(32), Devices: devices, Lists: lists}
 	if cfg.Enabled && enabled {
 		next = h.archive
 		next.Devices = devices
+		next.Lists = lists
 	}
 	if e = writeJSON(filepath.Join(dir, "settings.json"), next); e != nil {
 		return nil, E(archiveFailure, 500)
 	}
 	h.archive = next
-	h.devices.saved = 0
+	if lists != cfg.Lists || !enabled {
+		h.lists.saved = 0
+	}
+	if !lists && (cfg.Lists || !enabled || h.archive.fault) && !removeListArchive(dir) {
+		h.archive.fault = true
+		if enabled {
+			return nil, E(archiveFailure, 500)
+		}
+	}
+	if devices != cfg.Devices || !enabled {
+		h.devices.saved = 0
+	}
 	if !devices && (cfg.Devices || !enabled || h.archive.fault) {
 		cleanupFault := false
 		for i := int64(0); i < 30; i++ {

@@ -86,6 +86,35 @@ test('after saving the policy keep the list and review it against the current re
 
 const catalog={version:'1.25.0',publish:true,catalog:true};
 const dlg='.pub-dialog[open]',save=dlg+' [type=submit]';
+test('conflicting policies show the original rows and jump to the selected line',async t=>{
+ const {page,state}=await fixture(t,{...catalog,width:390,lang:'en'});
+ for(const [i,name] of ['<Source>','Second'].entries()){
+  await page.click('[data-add=dns]');
+  await page.fill(dlg+' [name=labelText]',name);
+  await page.fill(dlg+' textarea',i?'8.8.8.0/24':'1.1.1.1\nvideo.example.org');
+  await page.click(save);
+  await page.click('[data-link="'+i+'"]');
+  if(i){
+   await page.click('#pub-policy [role=combobox]');
+   await page.keyboard.press('End');await page.keyboard.press('Enter');
+  }
+  await page.click(save);
+ }
+ await page.route('**/api/actions/plan',async r=>{
+  const {params}=r.request().postDataJSON();
+  const route_conflict=params.catalog.map(({policy},row)=>({row,entry:row?0:1,policy,address:'8.8.8.8'}));
+  await r.fulfill({status:409,json:{error:'Один адрес попадает под разные политики. Устраните пересечение списков.',route_conflict}});
+ });
+ await page.click(submit);
+ const button=page.locator('#public-error button').first();
+ await button.waitFor({timeout:5000});
+ assert.equal(await button.innerText(),'<Source> · line 2');
+ assert.match(await page.innerText('#public-error'),/video.example.org → 8.8.8.8/);
+ assert.match(await page.innerText('#public-error'),/Home WAN/);
+ await button.click();
+ assert.equal(await page.locator(dlg+' textarea').evaluate(x=>x.value.slice(x.selectionStart,x.selectionEnd)),'video.example.org');
+ assert.equal(state.applies.length,0);
+});
 test('switch direction by keyboard and choose a policy from the correct list row',async t=>{
  const {page,state}=await fixture(t,{...catalog,width:320});
  await page.focus('#pub-dns');

@@ -1,5 +1,19 @@
 # Изменения
 
+## 8.1.0
+
+**Русский**
+
+- **Маршруты**. При конфликте политик видны оба списка, исходные строки и общий адрес или префикс. Нажмите строку, чтобы перейти к исправлению. До подтверждения действующие правила остаются прежними.
+- **История трафика списков**. Суточные, недельные и 30-дневные показатели по минутным замерам. Запись почасовых итогов на накопитель включается отдельно. [Ограничения учёта](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.1.0/docs/lists-81.ru.md)
+- **Файлы и VPS**. Восстановление из отдельного архива `.tskf` на чистом роутере, лимит скорости отправки и необязательная докачка на совместимом WebDAV. При обычном PUT повторная отправка идёт с начала. [Как восстановить файлы](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.1.0/docs/usb-transfer.ru.md#tskf)
+
+**English**
+
+- **Routing**. Resolve a policy collision by jumping to either original entry, including matches from DNS and compacted ranges.
+- **List traffic**. Compare day, week and 30-day usage from minute samples. Hourly storage is opt-in. [Measurement details](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.1.0/docs/lists-81.md)
+- **Files and VPS**. Recover a standalone `.tskf` file on a different router. Limit upload speed and resume verified parts on compatible WebDAV servers. Standard PUT restarts from the beginning. [Recovery guide](https://github.com/Zhanchuraev/TailscaleKeen/blob/v8.1.0/docs/usb-transfer.md#tskf)
+
 ## 8.0.0
 
 **Русский**

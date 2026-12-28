@@ -343,6 +343,12 @@ function mountRouteTools(root,realm){
    <p class="muted small">${t('Учитываются открытые соединения с адресами списков. Сайт и фактический выход по одному IP определить нельзя.','Open connections to list addresses. IP alone does not identify a site or its actual exit.')}</p>
    <button type="button" data-rt-traffic>${t('Показать трафик','Show traffic')}</button>
    <div data-rt-meter role="status"></div>
+   <h4>${t('История трафика списков','List traffic history')}</h4>
+   <div class="pub-tools" role="group" aria-label="${t('Период истории','History period')}">
+    ${[['day',t('Сутки','Day')],['week',t('Неделя','Week')],['month',t('30 дней','30 days')]].map(([id,title])=>`<button type="button" aria-pressed="false" data-rt-period="${id}">${title}</button>`).join('')}
+   </div>
+   <p class="muted small">${t('Опрос раз в минуту. Короткие соединения и часть байтов до первого и после последнего замера могут не попасть в итог. Показаны действующие списки с текущим составом.','Sampled every minute. Short flows and bytes before the first or after the last sample may be missed. Only current versions of active lists are shown.')}</p>
+   <div data-rt-history role="status"></div>
    <h3>${t('Запросы DNS по спискам','List DNS queries')}</h3>
    <p>${Object.entries(state.totals||{}).map(([name,n])=>{
     const v=state.usage?.[name];
@@ -350,7 +356,7 @@ function mountRouteTools(root,realm){
    }).join('<br>')||'—'}</p>
    <p class="muted small">${t('Учитываются запросы имён списков через TailscaleKeen за текущий сеанс. Смена настроек сбрасывает статистику.','Counts list lookups through this panel in the current session. Changing settings resets counters.')}</p>
    <div class="pub-options">${(state.recent||[]).slice().reverse().map(x=>`<p>${esc(date(x.at))} · ${esc(x.device)} · ${esc(x.host)} → ${esc(x.via)} ${esc(x.list)} · ${health(x.ok?'ok':'failed')}</p>`).join('')}</div>
-   <button type="button" data-rt-clear>${t('Очистить статистику и журнал','Clear counters and log')}</button>`;
+   <button type="button" data-rt-clear>${t('Очистить статистику и журнал DNS','Clear DNS counters and log')}</button>`;
   main.oninput=e=>{if(e.target!==get('host'))dirty=true};
   const add=r=>{
    const box=document.createElement('div');box.className='route-sync-grid';
@@ -383,6 +389,59 @@ function mountRouteTools(root,realm){
    if(v.ambiguous)dest.append(t('Исключены пересечения · ','Ambiguous matches excluded · ')+Number(v.ambiguous));
    if(v.partial)dest.append(t(' Показана часть соединений.',' Partial connection table.'));
   });
+  const periods=[...main.querySelectorAll('[data-rt-period]')];
+  const loadHistory=(button,selector='')=>run(async()=>{
+   const period=button.dataset.rtPeriod,dest=get('history');
+   const report=await call('traffic_history',selector?{period,selector}:{period});
+   if(!root.isConnected)return;
+   for(const option of periods){
+    option.classList.toggle('primary',option===button);
+    option.setAttribute('aria-pressed',String(option===button));
+   }
+   const size=n=>Number(n).toLocaleString(panelLanguage)+t(' Б',' B');
+   const names=key=>{
+    const i=pairs.findIndex(([k])=>k===key);
+    return esc(i>=0?get('title-'+i).textContent:key);
+   };
+   const rows=report.rows||[],points=report.points||[];
+   const counts=[
+    ['unavailable',t('Неполные или недоступные замеры','Incomplete or unavailable scans')],
+    ['ambiguous',t('Совпадения с несколькими списками','Matches across multiple lists')],
+    ['unmetered',t('Без счётчиков','Missing byte counters')],
+    ['resets',t('Сбросы и скачки счётчиков','Counter resets or jumps')],
+    ['skipped',t('Лимит, повторы или неподдерживаемые соединения','Limit, duplicate or unsupported flows')],
+    ['baselines',t('Начальные замеры','Initial readings')]
+   ].filter(([key])=>report[key]>0).map(([key,title])=>title+' · '+Number(report[key]));
+   const gaps=Math.max(0,Number(report.expected)-Number(report.samples));
+   const hours={day:24,week:168,month:720}[period];
+   const byHour=new Map(points.map(p=>[Number(p.at),p]));
+   const peak=Math.max(1,...points.map(p=>Number(p.up)+Number(p.down)));
+   const bars=Array.from({length:hours},(_,i)=>{
+    const p=byHour.get(Number(report.start)+i*3600);
+    if(!p)return '';
+    const height=Math.max(2,Math.round((Number(p.up)+Number(p.down))*54/peak));
+    return `<rect x="${i}" width=".9" y="${55-height}" height="${height}"><title>${esc(date(p.at))} · ↓ ${size(p.down)} ↑ ${size(p.up)}</title></rect>`;
+   }).join('');
+   dest.innerHTML=`<p><b>${esc(date(report.start))} — ${esc(date(report.end))}</b><br>
+    ${t('Часовых интервалов с учётом текущего','Hourly intervals including this hour')} · ${hours}
+    <br>${t('Успешных замеров профиля','Successful profile scans')} · ${Number(report.samples)} · ${t('Минут без замера, примерно','Approx. minutes without a scan')} · ${gaps}</p>
+    ${gaps?`<p class="muted small">${t('В пропуски входит время до начала наблюдения и периоды без активных списков.','Gaps include time before sampling started and periods with no active lists.')}</p>`:''}
+    ${selector?`<button type="button" data-rt-all>${t('Все списки','All lists')}</button>`:''}
+    ${report.partial?`<p class="note warn">${t('Не удалось получить полный каталог списков.','Full list catalogue unavailable.')}</p>`:''}
+    ${rows.length?`<p><strong>↓ ${size(rows.reduce((n,x)=>n+Number(x.down),0))} ↑ ${size(rows.reduce((n,x)=>n+Number(x.up),0))}</strong></p>
+     <svg width="100%" height="56" viewBox="0 0 ${hours} 56" preserveAspectRatio="none" fill="currentColor" role="img" aria-label="${t('Измеренные байты по часам','Measured bytes by hour')}">${bars}</svg>
+     <p class="muted small">${t('Сумма по часам. Пустое место означает отсутствие измеренного трафика или пропуск.','Hourly totals. Blanks indicate no measured traffic or a missing sample.')}</p>
+     <div class="pub-options">${rows.map(r=>`<p><b>${names(r.name)}</b> · ${r.via?esc(r.via):t('Этот роутер','This router')}<br>↓ ${size(r.down)} ↑ ${size(r.up)}
+     ${!selector&&r.selector?`<button type="button" class="quiet" data-rt-single="${esc(r.selector)}">${t('График списка','List chart')}</button>`:''}</p>`).join('')}</div>`:
+     `<p>${t('Нет измеренного прироста. Для расчёта нужны два последовательных замера соединения со счётчиками.','No measured increase. Two consecutive samples of a metered flow are needed.')}</p>`}
+    ${counts.length?`<p class="muted small">${t('Исключено из подсчёта по всему профилю','Excluded across the profile')}<br>${counts.join('<br>')}</p>`:''}
+    <p class="muted small">${t('До 4096 соединений за замер и 64 версий списков за сутки UTC.','Up to 4,096 flows per sample and 64 list versions per UTC day.')}
+    ${report.archive?t('Сохранение на накопитель включено.','Storage archive enabled.'):t('В памяти до смены профиля или перезапуска. Сохранение доступно в архиве мониторинга.','Held in memory until a profile switch or restart. Enable storage in the monitoring archive.')}</p>
+    ${report.archive_error?`<p class="note warn">${t('Архив содержит пропуски или ошибку записи.','Archive has gaps or a write error.')}</p>`:''}`;
+   for(const item of dest.querySelectorAll('[data-rt-single]'))item.onclick=()=>loadHistory(button,item.dataset.rtSingle);
+   if(selector)get('all').onclick=()=>loadHistory(button);
+  });
+  for(const button of periods)button.onclick=()=>loadHistory(button);
   if(pairs.length)get('labels').onclick=()=>run(async()=>{
    for(const id of new Set(pairs.map(([k])=>state.primary[k]))){
     const res=await api('/api/peer-lists',{source:id,realm});

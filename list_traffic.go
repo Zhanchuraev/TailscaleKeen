@@ -15,15 +15,18 @@ import (
 // Ephemeral index of current lists. A match is evidence of traffic to an
 // address, not proof of the domain, egress policy or application using it.
 type trafficList struct {
-	Name    string `json:"name"`
-	Via     string `json:"via"`
-	Flows   int    `json:"flows"`
-	Metered int    `json:"metered"`
-	Up      uint64 `json:"up"`
-	Down    uint64 `json:"down"`
+	series   string
+	Selector string `json:"selector,omitempty"`
+	Name     string `json:"name"`
+	Via      string `json:"via"`
+	Flows    int    `json:"flows"`
+	Metered  int    `json:"metered"`
+	Up       uint64 `json:"up"`
+	Down     uint64 `json:"down"`
 }
 type trafficSources map[netip.Addr]map[*trafficList]bool
 type listMeter struct {
+	history  *listObservation
 	rows     []*trafficList
 	byPrefix map[netip.Prefix][]*trafficList
 	sources  trafficSources
@@ -112,7 +115,15 @@ func (m *listMeter) scan(ctx context.Context, r io.Reader) M {
 			row.Up += a
 			row.Down += b
 			row.Metered++
+			if m.history != nil {
+				m.history.capture(row.series, line[:pos], ip, addr, first, a, b)
+			}
+		} else if m.history != nil {
+			m.history.unmetered++
 		}
+	}
+	if m.history != nil {
+		m.history.ambiguous = ambiguous
 	}
 	return M{"available": true, "rows": m.rows, "ambiguous": ambiguous, "partial": m.partial || scanner.Err() != nil || limited.N <= 0}
 }
@@ -125,7 +136,7 @@ func tupleBytes(s string) (uint64, bool) {
 	n, e := strconv.ParseUint(raw, 10, 64)
 	return n, e == nil
 }
-func (s *Service) listTraffic(ctx context.Context, snap, lan M) M {
+func (s *Service) trafficIndex(snap, lan M, history bool) *listMeter {
 	m := listMeter{sources: trafficSources{}}
 	labels := map[string]string{}
 	pub := map[*trafficList]bool{}
@@ -137,8 +148,19 @@ func (s *Service) listTraffic(ctx context.Context, snap, lan M) M {
 		if e != nil {
 			m.partial = true
 		}
+		identities := map[string]string{}
+		if history {
+			for _, row := range nativeMaps(cfg["catalog"]) {
+				if gb(row, "enabled") && gs(row, "kind") == "list" {
+					name := gs(row, "name")
+					identities[name] = listSeriesID(name, gs(row, "policy"), "", strList(row["entries"]))
+				}
+			}
+		}
 		for _, l := range lists {
-			pub[m.add(l.Name, "", l.Routes)] = true
+			row := m.add(l.Name, "", l.Routes)
+			row.series = identities[l.Name]
+			pub[row] = true
 		}
 	}
 	for _, p := range nativeMaps(snap["peers"]) {
@@ -174,6 +196,9 @@ func (s *Service) listTraffic(ctx context.Context, snap, lan M) M {
 						label = id
 					}
 					remote[ref] = m.add(key, label, routes)
+					if history {
+						remote[ref].series = listSeriesID(key, "", id, routes)
+					}
 				}
 				allowed[remote[ref]] = true
 			}
@@ -186,6 +211,12 @@ func (s *Service) listTraffic(ctx context.Context, snap, lan M) M {
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
+	return &m
+}
+func (s *Service) listTraffic(ctx context.Context, snap, lan M) M {
+	return s.trafficIndex(snap, lan, false).read(ctx)
+}
+func (m *listMeter) read(ctx context.Context) M {
 	if m.partial || len(m.rows) == 0 {
 		return M{"available": !m.partial, "partial": m.partial, "rows": []M{}}
 	}

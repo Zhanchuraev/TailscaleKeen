@@ -14,6 +14,34 @@ func sampleList(name, policy string, values ...string) M {
 	return M{"kind": "list", "name": name, "entries": values, "policy": policy, "enabled": policy != ""}
 }
 
+func TestPublicationConflictWitness(t *testing.T) {
+	lookup := func(ctx context.Context, net, name string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("8.8.8.9")}, nil
+	}
+	for _, tc := range []struct{ entry, address string }{
+		{"site.example.org", "8.8.8.9"},
+		{"8.8.8.0/25", "8.8.8.0/25"},
+		{"8.8.8.0/24", "8.8.8.0/25"},
+	} {
+		a := sampleList("One", "policy:Policy0", "8.8.8.128/25", "8.8.8.0/25")
+		a["compact"] = true
+		rows := []any{sampleList("Off", "", "8.8.8.0/24"), a, sampleList("Two", "system", "1.1.1.1/32", tc.entry)}
+		_, err := resolveLists(t.Context(), rows, lookup, false)
+		clash, ok := err.(*listConflictError)
+		if !ok || len(clash.rows) != 2 || clash.rows[0]["row"] != 1 || clash.rows[1]["row"] != 2 {
+			t.Fatal(tc, err)
+		}
+		for _, row := range clash.rows {
+			if row["entry"] != 1 || row["address"] != tc.address {
+				t.Fatal(tc, row)
+			}
+		}
+		if typed, ok := asError(err); !ok || typed.Status != 409 || typed.Msg != listOverlap {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestNamedListsInactiveAndLegacyPlan(t *testing.T) {
 	s, snap, _ := publicFixture(t)
 	rows := []any{sampleList("Video", "", "64.15.112.0/20", "video.example.org", "2001:4860:4805::/48")}

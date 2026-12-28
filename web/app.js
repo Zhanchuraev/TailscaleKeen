@@ -8,11 +8,13 @@ const labels={accept_dns:uiText("Принимать DNS с сервера"),acce
 async function api(url,body,signal){
  const opt={headers:{},credentials:'same-origin',signal:signal||AbortSignal.timeout(45000)};
  if(url==='/api/dashboard'&&body===undefined)opt.headers['X-Panel-Jobs']='summary';
- if(url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
+ if(url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'||url==='/api/usb-manager'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
  if(body!==undefined){opt.method='POST';opt.headers={'Content-Type':'application/json','X-CSRF-Token':session.csrf||''};opt.body=JSON.stringify(body)}
  let r;try{r=await fetch(url,opt)}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw Error(uiText("Роутер не ответил вовремя. Проверьте состояние операции перед повтором."));throw Error(uiText("Нет связи с панелью. Проверьте подключение к роутеру."))}
  let d;try{d=await r.json()}catch{throw Error(uiText("Роутер вернул неполный ответ. Проверьте соединение."))}
- if(!r.ok){if(r.status===401&&!url.endsWith('/login')&&!credentialsBusy&&session.authenticated){session.authenticated=false;void boot()}const error=Error(panelMessage(d.error)||uiText("Не удалось выполнить запрос"));error.status=r.status;error.otp=d.otp_required===true;throw error}
+ if(!r.ok){if(r.status===401&&!url.endsWith('/login')&&!credentialsBusy&&session.authenticated){session.authenticated=false;void boot()}const error=Error(panelMessage(d.error)||uiText("Не удалось выполнить запрос"));error.status=r.status;error.otp=d.otp_required===true;
+  if(url==='/api/actions/plan'&&r.status===409&&body?.action==='public_routes')error.routeConflict=d.route_conflict;
+  throw error}
  return d
 }
 function toast(text,bad=false){const p=document.createElement('div');p.className='toast'+(bad?' bad':'');p.textContent=text;$('#toasts').append(p);setTimeout(()=>p.remove(),6500)}
@@ -2443,6 +2445,7 @@ async function plan(action,params={},revision,editor=null){
    if(!origin.isConnected||!session.authenticated||savedDraft?.snapshot!==editor?.snapshot())return;
    if(action==='public_routes'){
     $('#public-error').textContent=e.message;
+    if(editor?.showConflict?.(e.routeConflict))return;
     if(data.route_catalog)toast(e.message,true);
     return;
    }

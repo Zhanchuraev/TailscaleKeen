@@ -8,6 +8,23 @@ const folder={name:'Документы',dir:true,size:0,stamp:'c'.repeat(64)};
 const file={name:'Notes #1 <em>&.txt',dir:false,size:12,modified:1777777777,stamp:'d'.repeat(64)};
 const fm=key=>'#usb-manager [data-fm='+key+']';
 const submit='#usb-manager dialog button[type=submit]';
+test('USB encrypted archive can be restored locally without a schedule',async t=>{
+ const name='tsk-usb-'+'a'.repeat(32)+'.tskf';
+ const {page,s}=await open(t,'ru',{files:[{...file,name}]});
+ await page.route('**/api/usb-manager',async r=>{
+  const q=r.request().postDataJSON();
+  if(q.action!=='restore-tskf')return r.fallback();
+  assert.equal(r.request().headers()['x-csrf-token'],'test');
+  s.writes.push(q);
+  return r.fulfill({json:{id:'import',kind:q.action,phase:'done',queued:0,total:-1}});
+ });
+ await page.click(fm('more'));await page.click(fm('restore-tskf'));
+ assert.equal(await page.inputValue(fm('name')),'Restore-aaaaaaaa');
+ await page.fill(fm('archive-pass'),'test only passphrase');
+ await page.click(submit);await page.waitForSelector(fm('clear'));
+ assert.deepEqual(s.writes,[{action:'restore-tskf',volume,path:name,stamp:file.stamp,name:'Restore-aaaaaaaa',passphrase:'test only passphrase',confirm:true}]);
+ assert(!JSON.stringify(await page.context().storageState()).includes('test only passphrase'));
+});
 async function open(t,lang='en',options={}){
  const {page}=await fixture(t,lang);
  const s={volumes:[drive],files:[folder,file],reads:[],writes:[],targets:[{name:'Phone',ip:'100.64.1.5',id:'p1'}],...options};
@@ -667,6 +684,54 @@ test('USB plans · configurable version quota and encrypted VPS archive confirma
  page.once('dialog',d=>d.accept());
  await page.click(fm('vps-restore'));await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
  assert.deepEqual(s.writes[1],{action:'plan-vps-restore',id:'job1',revision:'v1',version:'first',confirm:true});
+});
+
+for(const lang of ['ru','en'])test('USB plans · optional VPS resume, upload rate, fallback and receipts · '+lang,async t=>{
+ const {page,s}=await open(t,lang);
+ let saved;
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(!q.action.startsWith('plan-'))return r.fallback();
+  if(q.action==='plan-preview')return r.fulfill({json:{proof:'review',count:1,bytes:1024**3,storage:'dav.example.org'}});
+  if(q.action==='plan-save'){
+   s.writes.push(q);
+   saved={...q.spec,id:'job1',last:1788000000,versions:[
+    {name:'unfinished',upload:'patch',at:1788000000,bytes:1024},
+    {name:'uploaded',remote:'file',upload:'put',at:1788000001,bytes:1024}
+   ]};
+  }
+  return r.fulfill({json:{revision:'v1',plans:saved?[saved]:[]}});
+ });
+ await page.setViewportSize({width:320,height:820});
+ await page.locator(fm('more')).first().click();await page.click(fm('plan-new'));
+ await page.click(fm('retention')+' summary');
+ assert.equal(await page.isDisabled(fm('vps-rate')),true);
+ await page.check(fm('vps'));
+ assert.equal(await page.isChecked(fm('vps-resume')),false);
+ assert.match(await page.textContent(fm('vps-method')),/PUT/);
+ await page.check(fm('vps-resume'));
+ assert.match(await page.textContent(fm('vps-method')),/sabredav-partialupdate/);
+ await page.fill(fm('vps-rate'),'-1');
+ await page.click(fm('preview-plan'));
+ assert.equal(await page.isVisible(fm('save-plan')),false);
+ await page.fill(fm('vps-rate'),'128');
+ await page.click(fm('preview-plan'));await page.waitForSelector(fm('save-plan'));
+ const text=await page.textContent(fm('plan-review'));
+ assert.match(text,/128 (КиБ|KiB)/);assert.match(text,/PATCH.*PUT/);
+ assert.match(text,/повысьте скорость|Raise the limit/);
+ await page.uncheck(fm('vps'));
+ assert.equal(await page.isVisible(fm('save-plan')),false);
+ assert.equal(await page.isDisabled(fm('vps-rate')),true);
+ await page.check(fm('vps'));
+ await page.click(fm('preview-plan'));await page.waitForSelector(fm('save-plan'));
+ assert.equal(await page.evaluate(()=>document.querySelector('#usb-manager dialog').scrollWidth<=document.querySelector('#usb-manager dialog').clientWidth),true);
+ assert.deepEqual(s.writes,[]);
+ await page.click(fm('save-plan'));await page.click('.fm-plan-card summary');
+ assert.equal(saved.vps_resume,true);assert.equal(saved.vps_rate_kib,128);
+ assert.equal('resume' in saved,false);
+ assert.equal(await page.locator(fm('vps-restore')).count(),1);
+ assert.match(await page.locator('.fm-version').first().textContent(),/PUT/);
+ assert.match(await page.locator('.fm-version').last().textContent(),/не подтверждён|unverified/);
 });
 
 test('USB plans · two-way nested folders require a subfolder and explicit conflict review',async t=>{

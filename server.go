@@ -972,6 +972,9 @@ func (a *App) doPost(r *http.Request) (response reply) {
 		return rp
 	case path == "/api/actions/plan":
 		result, err = svc.plan(data)
+		if conflict, ok := err.(*listConflictError); ok && gs(data, "action") == "public_routes" {
+			return jsonReply(409, M{"error": listOverlap, "route_conflict": conflict.rows})
+		}
 	case path == "/api/awg/generate", path == "/api/awg/export":
 		if len(data) != 0 {
 			return errReply(E("Это действие не принимает параметров"), generic)

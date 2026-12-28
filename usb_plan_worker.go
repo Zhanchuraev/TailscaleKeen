@@ -96,8 +96,26 @@ func (a *App) executeUSBPlan(ctx context.Context, disks usbDiskReader, id, revis
 		rt.mu.Unlock()
 	}()
 
+	// Persist the local version before contacting WebDAV. A restart during
+	// upload must recover the same name and independent content digest.
+	receipt := func() error {
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		latest, err := a.readUSBPlans()
+		q := latest.find(id)
+		if err != nil || q == nil || policyRevision(M{"plan": *q}) != before {
+			return E("usb_pending", 503)
+		}
+		*q = *p
+		q.Status = "interrupted"
+		if err = a.saveUSBPlans(latest); err != nil {
+			return E("usb_pending", 503)
+		}
+		before = policyRevision(M{"plan": *q})
+		return nil
+	}
 	p.Status = "done"
-	e = a.runUSBPlan(ctx, disks, p, restore, job, now)
+	e = a.runUSBPlan(ctx, disks, p, restore, job, now, receipt)
 	if e != nil {
 		p.Status = "failed"
 		if ctx.Err() != nil {
@@ -105,7 +123,7 @@ func (a *App) executeUSBPlan(ctx context.Context, disks usbDiskReader, id, revis
 		}
 		if err, ok := asError(e); ok {
 			switch err.Msg {
-			case "usb_changed", "usb_quota", "usb_archive", "usb_conflict", "usb_pending", "usb_source", "usb_pair", "usb_vps", "usb_checkpoint", "usb_busy":
+			case "usb_changed", "usb_quota", "usb_archive", "usb_conflict", "usb_pending", "usb_source", "usb_pair", "usb_vps", "usb_vps_partial", "usb_checkpoint", "usb_busy":
 				p.Status = err.Msg
 			case dropUSBSpace:
 				p.Status = "usb_full"
@@ -128,7 +146,8 @@ func (a *App) executeUSBPlan(ctx context.Context, disks usbDiskReader, id, revis
 	return e
 }
 
-func (a *App) runUSBPlan(ctx context.Context, disks usbDiskReader, p *usbPlan, restore string, job *usbFetchJob, now time.Time) error {
+func (a *App) runUSBPlan(ctx context.Context, disks usbDiskReader, p *usbPlan, restore string, job *usbFetchJob, now time.Time, receipt ...func() error) error {
+	ctx = usbPlanRateContext(ctx, p.VPSRateKiB)
 	vols, e := disks()
 	if e != nil {
 		return e
@@ -237,6 +256,11 @@ func (a *App) runUSBPlan(ctx context.Context, disks usbDiskReader, p *usbPlan, r
 		return E("usb_pending", 503)
 	}
 	if p.VPS {
+		if len(receipt) > 0 {
+			if e = receipt[0](); e != nil {
+				return e
+			}
+		}
 		return a.usbVPSOperation(ctx, v, p, &p.Versions[len(p.Versions)-1], "")
 	}
 	return nil

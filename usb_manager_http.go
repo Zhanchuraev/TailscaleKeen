@@ -171,10 +171,12 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 		http.ServeContent(w, r, path.Base(file), st.ModTime(), f)
 		return
 	}
-	if op == "/api/usb-manager" && (gs(p, "action") == "copy-batch" || gs(p, "action") == "resume-partial" || gs(p, "action") == "fetch" || gs(p, "action") == "archive" || gs(p, "action") == "extract") {
+	if op == "/api/usb-manager" && (gs(p, "action") == "copy-batch" || gs(p, "action") == "resume-partial" || gs(p, "action") == "fetch" || gs(p, "action") == "archive" || gs(p, "action") == "extract" || gs(p, "action") == "restore-tskf") {
 		var result M
 		var e error
 		switch gs(p, "action") {
+		case "restore-tskf":
+			result, e = a.startUSBImport(session, v, p)
 		case "copy-batch":
 			result, e = a.startUSBBatch(session, v, p)
 		case "resume-partial":

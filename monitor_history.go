@@ -25,6 +25,7 @@ type monitorPoint struct {
 	online, total, routes int
 }
 type monitorHistory struct {
+	lists         listTrafficLog
 	links         linkJournal
 	devices       deviceLedger
 	selection     string
@@ -84,6 +85,7 @@ func (h *monitorHistory) add(at time.Time, p monitorPoint, counts monitorCounter
 		h.points = nil
 		if wall <= 0 {
 			h.daily = dailyWindow{}
+			h.lists = listTrafficLog{}
 		}
 		h.events = monitorEvents{}
 		h.links = linkJournal{}

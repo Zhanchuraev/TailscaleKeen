@@ -67,6 +67,57 @@ type listResolution struct {
 	missing  []string
 }
 
+// A conflict can involve a compacted network covering multiple source rows.
+// Find two original entries by witness IP, using the same DNS snapshot as the
+// plan. Avoid retaining provenance for every address on the successful path.
+type listConflictError struct {
+	cause *Error
+	rows  []M
+}
+
+func (e *listConflictError) Error() string { return e.cause.Error() }
+func (e *listConflictError) Unwrap() error { return e.cause }
+
+func describeListOverlap(raw any, answers map[string][]string, witness netip.Addr, a, b string) error {
+	fail := E(listOverlap, 409)
+	var matches []M
+	var overlap netip.Prefix
+	address := witness.String()
+	for i, item := range raw.([]any) {
+		row := item.(M)
+		policy := gs(row, "policy")
+		if policy == "" {
+			policy = "system"
+		}
+		if !gb(row, "enabled") || policy != a && policy != b || len(matches) > 0 && gs(matches[0], "policy") == policy {
+			continue
+		}
+		for j, entry := range strList(row["entries"]) {
+			p, err := netip.ParsePrefix(entry)
+			if err != nil && slices.Contains(answers[entry], address) {
+				p = netip.PrefixFrom(witness, 32)
+			}
+			if p.Contains(witness) {
+				if p.Bits() > overlap.Bits() {
+					overlap = p
+				}
+				matches = append(matches, M{"row": i, "entry": j, "policy": policy})
+				if len(matches) == 2 {
+					if overlap.Bits() < 32 {
+						address = overlap.String()
+					}
+					for _, m := range matches {
+						m["address"] = address
+					}
+					return &listConflictError{fail, matches}
+				}
+				break
+			}
+		}
+	}
+	return fail
+}
+
 // A query is shared by every list containing the name. Never infer all
 // subdomains from an A record or expand an address to a wider prefix.
 func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool) (listResolution, error) {
@@ -169,7 +220,7 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 					continue
 				}
 				if prior, ok := pool[p]; ok && prior != policy {
-					return r, E(listOverlap, 409)
+					return r, describeListOverlap(raw, r.answers, p.Addr(), prior, policy)
 				}
 				pool[p] = policy
 				anyValid = true
@@ -179,7 +230,7 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 			compactIPv4(adjacent)
 			for p := range adjacent {
 				if prior, ok := pool[p]; ok && prior != policy {
-					return r, E(listOverlap, 409)
+					return r, describeListOverlap(raw, r.answers, p.Addr(), prior, policy)
 				}
 				pool[p] = policy
 			}
@@ -205,7 +256,7 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 	for _, t := range sorted {
 		if owner, ok := coveringPolicy(kept, t.prefix); ok {
 			if owner != t.policy {
-				return r, E(listOverlap, 409)
+				return r, describeListOverlap(raw, r.answers, t.prefix.Addr(), owner, t.policy)
 			}
 			continue
 		}

@@ -21,6 +21,13 @@ async function open(t,width,lang,role='owner'){
   assert.equal(q.revision,view.revision);
   if(q.op==='compare')return r.fulfill({json:{primary:{state:'ok',ms:222},backup:{state:'ok',ms:111}}});
   if(q.op==='traffic')return r.fulfill({json:{available:true,ambiguous:2,rows:[{name:key,via:'office <img>',down:123,up:60,flows:3,metered:2}]}});
+  if(q.op==='traffic_history'){
+   const hours={day:24,week:168,month:720}[q.period],start=1711112400;
+   assert.ok(hours);
+   return r.fulfill({json:{start,end:start+(hours-1)*3600+60,samples:2,expected:(hours-1)*60+2,
+    unavailable:1,unmetered:3,ambiguous:4,resets:5,skipped:6,baselines:7,archive:hours===720,
+    rows:[{name:key,selector:'d'.repeat(64),via:'office <img>',down:456,up:123}],points:[{at:start,down:456,up:123}]}});
+  }
   if(q.op==='test')return r.fulfill({json:{stage:'HTTPS',status:200,ip:'8.8.8.8',route:'wan',provider:'ISP',lists:['Video <x>'],resolver:'tls://dns.google'}});
   if(q.op==='save'&&q.confirm===true){
    view.settings=q.settings;view.revision='2'.repeat(64);view.ports=['127.0.0.1:42587'];
@@ -75,6 +82,22 @@ for(const [width,lang] of [[320,'ru'],[1024,'en']])test('list tools are lazy, ch
  await page.waitForFunction(()=>document.querySelector('[data-rt-meter]').textContent.includes('123'));
  assert.equal(await page.locator('[data-rt-meter] img').count(),0);
  assert.match(await page.innerText('[data-rt-meter]'),/Video <home>/);
+ for(const period of ['day','week','month']){
+  await page.click('[data-rt-period="'+period+'"]');
+  await page.waitForSelector('[data-rt-period="'+period+'"][aria-pressed=true]');
+  assert.deepEqual(calls.at(-1),{op:'traffic_history',period,realm:revision,revision});
+  const history=await page.innerText('[data-rt-history]');
+  assert.match(history,/Video <home>/);assert.match(history,/456/);
+  assert.match(history,/Сбросы и скачки счётчиков · 5|Counter resets or jumps · 5/);
+  assert.match(history,/Минут без замера|minutes without a scan/);
+  if(lang==='en')assert.doesNotMatch(history,/[а-яё]/i);
+  assert.equal(await page.locator('[data-rt-history] img').count(),0);
+  assert.equal(await page.locator('[data-rt-history] rect').count(),1);
+  await page.click('[data-rt-single]');await page.waitForSelector('[data-rt-all]');
+  assert.deepEqual(calls.at(-1),{op:'traffic_history',selector:'d'.repeat(64),period,realm:revision,revision});
+  await page.click('[data-rt-all]');await page.waitForSelector('[data-rt-single]');
+ }
+ assert.equal(state.plans.length,0);
  await page.click('[data-rt-add]');
  for(const theme of ['light','dark']){
   await page.evaluate(theme=>applyTheme(theme),theme);

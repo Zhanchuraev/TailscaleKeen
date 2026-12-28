@@ -241,6 +241,23 @@ func (s *Service) listTools(ctx context.Context, p M) (M, error) {
 			return nil, E(dnsSettingsBad)
 		}
 		return s.listTraffic(ctx, snap, lan), nil
+	case "traffic_history":
+		hours := map[string]int64{"day": 24, "week": 168, "month": 720}[gs(p, "period")]
+		selector, single := p["selector"].(string)
+		if hours == 0 || single && (!serviceScopeRE.MatchString(selector) || len(p) != 5) || !single && len(p) != 4 {
+			return nil, E(dnsSettingsBad)
+		}
+		index := s.trafficIndex(snap, lan, true)
+		if single {
+			index.rows = slices.DeleteFunc(index.rows, func(row *trafficList) bool { return row.series != selector })
+			if len(index.rows) != 1 {
+				return nil, E(fleetStale, 409)
+			}
+		}
+		s.monitor.historyMu.Lock()
+		defer s.monitor.historyMu.Unlock()
+		h := s.bindMonitor(realm)
+		return h.lists.view(time.Now().Unix(), hours, index, h.archive), nil
 	case "compare":
 		k, host, id := gs(p, "key"), gs(p, "host"), gs(p, "backup")
 		primary := gs(gm(lan, "public_primary"), k)

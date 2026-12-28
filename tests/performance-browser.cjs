@@ -47,7 +47,7 @@ async function monitor(t,width,lang){
   state.writes.push({method:r.method(),csrf:r.headers()['x-csrf-token'],body});
   if(state.failure==='lost')return route.abort('connectionreset');
   if(state.failure)return route.fulfill({status:409,json:{error:'Conflict'}});
-  state.archive={enabled:body.enabled,revision:'next',saved:now,restored:3};
+  state.archive={enabled:body.enabled,revision:'next',saved:now,restored:3,lists:!!body.lists,devices:false};
   return route.fulfill({json:state.archive});
  });
  await page.goto('http://router.test/?lang='+lang+'&perf=1#monitor');
@@ -124,6 +124,21 @@ for(const [width,lang] of cases){
  });
 }
 
+test('list archives need separate consent and do not change device archives',async t=>{
+ const {page,state}=await monitor(t,360,'ru');
+ assert.equal(await page.locator('#mon-list-archive').count(),0);
+ await confirm(page,true);
+ await page.waitForSelector('#mon-list-archive:not(:checked)');
+ page.once('dialog',d=>d.dismiss());await page.click('#mon-list-archive');
+ assert.equal(state.writes.length,1);
+ for(const lists of [true,false]){
+  page.once('dialog',d=>d.accept());await page.click('#mon-list-archive');
+  await page.waitForSelector('#mon-list-archive:enabled'+(lists?':checked':':not(:checked)'));
+  assert.deepEqual(state.writes.at(-1).body,{enabled:true,lists,confirm:true,revision:'next',epoch});
+  assert.equal(await page.isChecked('#mon-device-archive'),false);
+  await fit(page,'#mon-performance');
+ }
+});
 for(const failure of ['lost',409])test('archive error never replays a POST '+failure,async t=>{
  const {page,state}=await monitor(t,360,'ru');
  state.failure=failure;

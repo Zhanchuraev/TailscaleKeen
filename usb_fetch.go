@@ -464,7 +464,7 @@ func (f *usbFetchState) drain(job *usbFetchJob) {
 			job.failure = "usb_source"
 			if e, ok := asError(err); ok {
 				switch e.Msg {
-				case "usb_archive", "usb_conflict", "usb_changed", "usb_pending", "usb_exists", "usb_checkpoint", "usb_quota", "usb_busy", "usb_vps", "usb_pair":
+				case "usb_archive", "usb_conflict", "usb_changed", "usb_pending", "usb_exists", "usb_checkpoint", "usb_quota", "usb_busy", "usb_vps", "usb_vps_partial", "usb_pair", "usb_import":
 					job.failure = e.Msg
 				case dropUSBExists:
 					job.failure = "usb_exists"

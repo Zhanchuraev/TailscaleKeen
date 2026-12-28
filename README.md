@@ -6,6 +6,12 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 8.1.0
+
+- **Route publishing**. A policy conflict points to both original list entries. Select a list name to highlight its matching line. Under “DNS, site health and statistics” review list traffic for a day, a week or 30 days. [How sampling works](docs/lists-81.md)
+- **Files**. An owner can restore an encrypted USB `.tskf` file on another router without the original job. VPS backups now support upload limits and optional resume on compatible WebDAV storage. [Restore and resume](docs/usb-transfer.md#tskf)
+- Persistent list history and resumable uploads are opt-in. Existing routes and schedules are preserved.
+
 ## TailscaleKeen 8.0.0
 
 - **Route publishing**. Compare two permitted sources for one list. Optionally select by response time. Inspect live connection counters grouped by list.
