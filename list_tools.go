@@ -38,6 +38,7 @@ type toolRuntime struct {
 	logging         bool
 	journal         []M
 	totals          map[string]uint64
+	usage           map[string]*listUsage
 	health          map[string]sourceHealth
 	ports           []string
 	wake            chan struct{}
@@ -121,6 +122,7 @@ func (t *toolRuntime) set(realm string, c resolverSettings) {
 		t.logging = c.Journal
 		t.journal = nil
 		t.totals = map[string]uint64{}
+		t.usage = nil
 		t.ports = nil
 		t.health = map[string]sourceHealth{}
 	}
@@ -132,6 +134,7 @@ func (t *toolRuntime) observe(realm, device, host, via, list string, ok bool) {
 		t.realm = realm
 		t.revision = resolverSettings{Clients: []string{}, Checks: []probeRule{}, Rules: []dnsRule{}}.stamp()
 		t.totals = map[string]uint64{}
+		t.usage = nil
 		t.health = map[string]sourceHealth{}
 		t.pool = newDNSPool()
 	}
@@ -140,6 +143,13 @@ func (t *toolRuntime) observe(realm, device, host, via, list string, ok bool) {
 	}
 	if list != "" && (len(t.totals) < 1024 || t.totals[list] != 0) {
 		t.totals[list]++
+		if t.usage == nil {
+			t.usage = map[string]*listUsage{}
+		}
+		if t.usage[list] == nil {
+			t.usage[list] = &listUsage{}
+		}
+		t.usage[list].add(time.Now().Unix(), ok)
 	}
 	if t.logging {
 		if len(t.journal) == 128 {
@@ -221,7 +231,7 @@ func (s *Service) listTools(ctx context.Context, p M) (M, error) {
 		}
 		s.tools.mu.Lock()
 		defer s.tools.mu.Unlock()
-		return M{"revision": rev, "settings": c, "clients": clients, "primary": lan["public_primary"], "peers": labels, "pairs": pairs, "ports": slices.Clone(s.tools.ports), "health": maps.Clone(s.tools.health), "recent": slices.Clone(s.tools.journal), "totals": maps.Clone(s.tools.totals)}, nil
+		return M{"revision": rev, "settings": c, "clients": clients, "primary": lan["public_primary"], "peers": labels, "pairs": pairs, "ports": slices.Clone(s.tools.ports), "health": maps.Clone(s.tools.health), "recent": slices.Clone(s.tools.journal), "totals": maps.Clone(s.tools.totals), "usage": s.tools.listUsage(time.Now().Unix())}, nil
 	case "clear":
 		if len(p) != 4 || !gb(p, "confirm") {
 			return nil, E(dnsSettingsBad)
@@ -229,6 +239,7 @@ func (s *Service) listTools(ctx context.Context, p M) (M, error) {
 		s.tools.mu.Lock()
 		s.tools.journal = nil
 		s.tools.totals = map[string]uint64{}
+		s.tools.usage = nil
 		s.tools.mu.Unlock()
 	case "save":
 		var next resolverSettings
@@ -427,4 +438,44 @@ func (s *Service) markStandby(c, routes M) {
 			routes["!standby:"+r.Key] = []string{r.Backup}
 		}
 	}
+}
+
+// Already under toolRuntime.mu. Keep counters, not a second query log.
+type listUsage struct {
+	last     int64
+	failures uint64
+	buckets  [24]struct {
+		hour     int64
+		requests uint64
+	}
+}
+
+func (v *listUsage) add(at int64, ok bool) {
+	if at <= 0 {
+		return
+	}
+	v.last = at
+	if !ok {
+		v.failures++
+	}
+	hr := at / 3600
+	b := &v.buckets[hr%24]
+	if b.hour != hr {
+		b.hour = hr
+		b.requests = 0
+	}
+	b.requests++
+}
+func (t *toolRuntime) listUsage(now int64) M {
+	result := M{}
+	for name, v := range t.usage {
+		var n uint64
+		for _, b := range v.buckets {
+			if age := now/3600 - b.hour; age >= 0 && age < 24 {
+				n += b.requests
+			}
+		}
+		result[name] = M{"last": v.last, "failed": v.failures, "recent": n}
+	}
+	return result
 }

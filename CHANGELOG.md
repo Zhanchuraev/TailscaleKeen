@@ -1,5 +1,23 @@
 # Изменения
 
+## 7.0.0
+
+**Русский**
+
+- **Публикация маршрутов**. Объединяйте до четырёх подписок TXT, GeoSite и GeoIP. Перед сохранением проверьте исключения, пересечения и содержимое. Автозамена активного списка требует отдельного разрешения.
+- **Мои роутеры**. Групповой доступ для 1–16 клиентов, копирование политики, управление DNS. При пробном изменении сети локальная или удалённая панель вернёт настройки через две минуты, если вы не подтвердите результат.
+- **Файлы**. Односторонняя синхронизация папок с версиями, расписания копирования, восстановление в новую папку и очистка корзины по сроку. Все задания создаёт владелец.
+- **Диагностика**. Сводка за 90 дней, статистика DNS по спискам, проверка соединений клиента и изменения Netfilter по компонентам. В меню шестерёнки можно настроить столбцы таблиц текущей страницы.
+- Сохраните резервную копию перед обновлением. Установка не включает автоматические действия и не выдаёт новых прав.
+
+**English**
+
+- **Route publishing**. Merge up to four TXT, GeoSite or GeoIP feeds. Review exclusions, overlaps and entries before saving. Updating an active list requires explicit opt-in.
+- **My routers**. Apply a policy to 1–16 clients, copy group policies and manage DNS. Unconfirmed local and remote network trials revert after two minutes.
+- **Files**. One-way folder synchronization with version history, scheduled copies, recovery into a new folder and optional trash retention. Only the owner can set up jobs.
+- **Diagnostics**. 90 days of daily summaries, per-list DNS counters, observed LAN connections and Netfilter changes by component. Use the gear menu to customize columns for the current page.
+- Keep a backup before upgrading. Installation grants no new permissions and enables no new automatic actions.
+
 ## 6.0.0
 
 **Русский**

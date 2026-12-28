@@ -18,7 +18,7 @@ const routeSyncPanel=(()=>{
   return {start,end:start+size,family:digits.length};
  }
  // An ordered interval sweep finds a containing network without comparing
- // every pair. Exact hostnames only, no speculative expansion of DNS suffixes.
+ // every pair. Report parent domains with a real label boundary.
  function conflicts(rows){
   const entries=new Map(),nets=[],issues=[];
   let count=0;
@@ -29,6 +29,13 @@ const routeSyncPanel=(()=>{
    entries.set(value,item);
    const p=blocks(value);
    if(p)nets.push({...p,...item});
+  }
+  for(const [v,entry] of entries){
+   if(v.includes('/'))continue;
+   for(let dot=v.indexOf('.');dot>=0;dot=v.indexOf('.',dot+1)){
+    const parent=entries.get(v.slice(dot+1));
+    if(parent){found(entry,parent);break}
+   }
   }
   nets.sort((a,b)=>a.family-b.family|| (a.start===b.start?a.end>b.end?-1:1:a.start<b.start?-1:1));
   let cover;
@@ -78,7 +85,8 @@ const routeSyncPanel=(()=>{
    const peers=state.peers,items=Object.entries(state.drafts);
    const peerName=id=>peers.find(p=>p.id===id)?.name||id;
    const option=(id,title)=>`<option value="${esc(id)}">${esc(title)}</option>`;
-   body.innerHTML=`<p class="muted small">${t('По умолчанию обновляются черновики. Для опубликованного списка TXT можно отдельно включить автозамену.','Drafts sync by default. Published TXT lists can opt into automatic replacement.')}</p>
+   body.innerHTML=`<p class="muted small">${t('По умолчанию обновляются черновики. Для опубликованного списка TXT, GeoSite или GeoIP можно отдельно включить автозамену.','Drafts sync by default. Published TXT, GeoSite or GeoIP lists can opt into automatic replacement.')}</p>
+   <details data-sync-versions><summary>${t('Предыдущие публикации с запуска панели','Previous publications since startup')}</summary><div data-sync-archive></div></details>
    <div class="route-sync-grid"><label>${t('Действие','Action')}<select data-sync-kind>
     ${['url','push','pull'].map(k=>option(k,labels()[k])).join('')}</select></label>
    <label>${t('Обновление','Refresh interval')}<select data-sync-hours>${[0,1,6,24].map(h=>option(h,hours(h))).join('')}</select></label></div>
@@ -88,7 +96,13 @@ const routeSyncPanel=(()=>{
    <div data-sync-file-box hidden><label>${t('Файл на устройстве или ссылка ниже','Local file or URL below')}<input type="file" data-sync-file accept=".dat"></label>
    <p class="muted small">${t('База V2Fly до 48 МиБ. Импортируются домены RootDomain и Full, публичные сети IPv4 /14–/32 и IPv6 для хранения. Шаблоны и неподходящие сети пропускаются. DNS списков учитывает поддомены даже у Full. Проверьте результат перед публикацией.','V2Fly up to 48 MiB. Imports RootDomain and Full names, public IPv4 /14–/32 and stored IPv6. Patterns and unsupported networks are skipped. List DNS includes subdomains even for Full entries. Review before publishing.')}</p></div>
    <label>HTTPS<input data-sync-url type="url" autocomplete="off" placeholder="https://example.org/list.txt"></label>
-   <p class="muted small">${t('Публичный HTTPS без паролей, параметров и переадресации. Списки TXT до 512 КиБ, по одной записи в строке.','Public HTTPS without credentials, query strings or redirects. TXT up to 512 KiB, one entry per line.')}</p></div>
+   <p class="muted small">${t('Публичный HTTPS без паролей, параметров и переадресации. Списки TXT до 512 КиБ, по одной записи в строке.','Public HTTPS without credentials, query strings or redirects. TXT up to 512 KiB, one entry per line.')}</p>
+   <details class="sync-merge"><summary>${t('Объединить подписки и задать исключения','Merge subscriptions and exclude entries')}</summary>
+    <p class="muted small">${t('До трёх дополнительных адресов. Укажите по одному на строку. Для базы слева добавьте формат и код группы.','Up to three more URLs, one per line. Prefix a database URL with format and group code.')}</p>
+    <label>${t('Другие источники','Additional feeds')}<textarea rows="3" data-sync-extra spellcheck="false" placeholder="https://example.org/a.txt&#10;geosite VIDEO https://example.org/site.dat"></textarea></label>
+    <label>${t('Исключить из записей','Exclude entries')}<textarea data-sync-exclude rows="3" spellcheck="false" placeholder="example.org&#10;8.8.8.8"></textarea></label>
+    <p class="muted small">${t('Исключения действуют на записи подписки. Домен включает поддомены. Адрес может снова появиться при разрешении DNS другого имени.','Exclusions apply to feed entries. Domains include subdomains. DNS for another name may still return an excluded IP.')}</p>
+   </details></div>
    <div data-sync-network hidden>
     <label>${t('Роутер','Router')}<select data-sync-peer ${peers.length?'':'disabled'}>${peers.map(p=>option(p.id,p.name+' · '+p.ip)).join('')}</select></label>
     <p class="muted small">${t('На другом роутере разрешите управление и обмен списками для этого узла. Копируются сохранённые записи до 56 КиБ за раз, без правил и политик.','Grant this node management and list exchange on the other router. Up to 56 KiB of saved entries per transfer, without rules or policies.')}</p>
@@ -103,9 +117,12 @@ const routeSyncPanel=(()=>{
      ${d.failed?' · '+t('Ошибка обновления','Refresh failed'):''}</summary>
      <p class="muted small">${hours(f.hours)} · ${esc(new Date(d.changed*1000).toLocaleString())} ${esc(f.url)}</p>
      ${f.format?`<p>${esc(f.format)} · ${esc(f.group)}</p>`:''}
+     ${f.extra?.length?`<p>${f.extra.map(p=>esc([p.format,p.group,p.url].filter(Boolean).join(' '))).join('<br>')}</p>`:''}
+     ${f.exclude?.length?`<p>${t('Исключения','Exclusions')} · ${esc(f.exclude.join(', '))}</p>`:''}
      ${listsHTML(d.lists)}
+     ${(d.history||[]).map((v,n)=>`<details><summary>${t('Версия','Version')} · ${esc(new Date(v.changed*1000).toLocaleString())} · ${v.entries.length}</summary>${listsHTML([{name:f.names[0],entries:v.entries}])}<button type="button" data-sync-restore="${n}">${t('Восстановить черновик','Restore draft')}</button></details>`).join('')}
      ${d.bound?`<p class="${d.paused?'error':'muted'}">${d.paused?t('Автозамена приостановлена. Проверьте список, политику и DNS.','Replacement paused. Check entries, policy and DNS.'):t('Автозамена включена','Automatic replacement enabled')}</p>`:''}
-     ${f.kind==='url'&&f.hours&&!f.format?`<button type="button" data-follow>${d.bound?t('Отключить автозамену','Disable replacement'):t('Обновлять опубликованный список','Follow this feed on the live list')}</button>`:''}
+     ${f.kind==='url'&&f.hours?`<button type="button" data-follow>${d.bound?t('Отключить автозамену','Disable replacement'):t('Обновлять опубликованный список','Follow this feed on the live list')}</button>`:''}
      <div class="pub-tools">
       ${f.kind==='push'?'':`<button type="button" data-use>${t('В редактор','Load in editor')}</button>`}
       ${f.hours?`<button type="button" data-pause>${t('Остановить обновление','Stop syncing')}</button>`:''}
@@ -117,6 +134,24 @@ const routeSyncPanel=(()=>{
     ${state.managers.length||state.allow.length?`<div class="pub-options">${state.managers.map(p=>`<label><input type="checkbox" data-sync-allow value="${esc(p.id)}" ${state.allow.includes(p.id)?'checked':''}>${esc(p.name)} · ${esc(p.ip)}</label>`).join('')}</div>
     <button type="button" data-sync-grant>${t('Сохранить доступ','Save access')}</button>`:`<p>${t('Сначала разрешите управление в «Мои роутеры».','First grant management in My routers.')}</p>`}
    </details>`;
+   get('versions').ontoggle=()=>{
+    if(!get('versions').open)return;
+    run(async()=>{
+     const {realm:scope,versions}=await call('versions');
+     if(scope!==state.realm||!root.isConnected)throw stale();
+     const panel=get('archive');
+     panel.innerHTML=versions.map((v,i)=>`<details><summary>${esc(new Date(v.changed*1000).toLocaleString())} · ${v.catalog.length}</summary>${listsHTML(v.catalog)}
+      <button type="button" data-undo="${i}">${t('Загрузить в редактор','Load in editor')}</button></details>`).join('')||t('Нет сохранённых версий','No previous versions');
+     panel.querySelectorAll('[data-undo]').forEach(button=>button.onclick=()=>run(()=>{
+      if(!confirm(t('Заменить содержимое редактора, включая правила? Для публикации потребуется проверка.','Replace the editor contents including rules? Publishing requires review.')))return;
+      const next=structuredClone(versions[button.dataset.undo].catalog);
+      const problem=replace(next);
+      if(problem)throw Error(uiText(problem));
+      get('conflicts').innerHTML=conflicts(next);
+      return t('Версия загружена. Проверьте политики и примените изменения.','Loaded. Review policies before applying.');
+     }));
+    });
+   };
    const kind=get('kind'),peer=get('peer'),names=get('names'),out=get('output');
    const clear=()=>{out.replaceChildren();message('')};
    const options=values=>{
@@ -150,6 +185,19 @@ const routeSyncPanel=(()=>{
     const spec={kind:kind.value,hours:Number(get('hours').value),...(url?{url:get('url').value.trim(),names:[get('name').value.trim()]}:
      {peer:peer.value,names:[...names.querySelectorAll('input:checked')].map(e=>e.value)})};
     if(!spec.names.length||!spec.names[0])throw Error(t('Укажите имя или выберите списки.','Enter a name or select lists.'));
+    if(url){
+     const lines=k=>get(k).value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+     const extra=lines('extra'),exclude=lines('exclude');
+     if(extra.length>3||exclude.length>128)throw Error(t('До трёх дополнительных подписок и 128 исключений.','Up to three extra feeds and 128 exclusions.'));
+     if(extra.length)spec.extra=extra.map(line=>{
+      const v=line.split(/\s+/);
+      if(v.length===1)return {url:v[0]};
+      if(v.length===3&&/^geo(site|ip)$/i.test(v[0]))return {format:v[0].toLowerCase(),group:v[1].toUpperCase(),url:v[2]};
+      throw Error(t('Проверьте дополнительную подписку.','Check the additional feed.'))
+     });
+     if(exclude.length)spec.exclude=exclude;
+     if((exclude.length||extra.length)&&get('file').files.length)throw Error(t('Для объединения и исключений укажите ссылку вместо файла.','Use a URL for merging and exclusions.'));
+    }
     if(url&&get('format').value){
      spec.format=get('format').value;spec.group=get('group').value.trim().toUpperCase();
      if(!/^[A-Z0-9_!.-]{1,80}$/.test(spec.group))throw Error(t('Укажите код группы.','Enter a group code.'));
@@ -177,7 +225,7 @@ const routeSyncPanel=(()=>{
     const unchanged=spec.kind==='push'?[]:local().filter(r=>!selected.has(r.name.toLowerCase()));
     out.innerHTML=`<h3>${esc(dest)} · ${hours(spec.hours)}</h3>${listsHTML(q.lists)}
       ${conflicts([...unchanged,...q.lists])}
-      <p class="muted small">${t('Заменит одноимённый черновик этого источника. Действующие правила сохранятся.','Replaces a matching draft from this source. Active rules stay unchanged.')}</p>
+      <p class="muted small">${t('Та же подписка заменит свой черновик и отключит автозамену. Изменение источников или исключений создаёт отдельный черновик. Правила сохранятся.','Saving the same feed replaces its draft and stops auto-replacement. Changing sources or exclusions creates a separate draft. Active rules stay unchanged.')}</p>
       <button type="button" class="primary" data-sync-save>${spec.kind==='push'?t('Отправить черновик','Send draft'):t('Сохранить черновик','Save draft')}</button>`;
     get('save').onclick=()=>run(async()=>{
      out.replaceChildren();
@@ -192,8 +240,12 @@ const routeSyncPanel=(()=>{
    }));
    items.forEach(([id,d],i)=>{
     const row=body.querySelector('[data-sync-draft="'+i+'"]');
+    row.querySelectorAll('[data-sync-restore]').forEach(button=>button.onclick=()=>run(async()=>{
+     if(!confirm(t('Восстановить эту версию в черновик и остановить обновление? Публикация останется прежней.','Restore the draft and stop updates? The live list will stay unchanged.')))return;
+     await call('restore',{id,version:button.dataset.syncRestore,confirm:true});await reload()
+    }));
     row.querySelector('[data-follow]')?.addEventListener('click',()=>run(async()=>{
-     if(!d.bound&&!confirm(t('Доверять этому адресу? Будущие изменения TXT заменят содержимое опубликованного списка без дополнительного запроса. Для начала опубликуйте точную копию черновика. Ручная правка приостановит замену.','Trust this URL? Future TXT updates will replace the active entries without another prompt. First publish an identical copy. Manual edits pause replacement.')+'\n'+d.spec.names[0]+' · '+d.spec.url))return;
+     if(!d.bound&&!confirm(t('Доверять всем источникам? Будущие изменения заменят содержимое опубликованного списка без дополнительного запроса. Для начала опубликуйте точную копию черновика. Ручная правка приостановит замену.','Trust all sources? Future updates will replace the active entries without another prompt. First publish an identical copy. Manual edits pause replacement.')+'\n'+d.spec.names[0]+' · '+[d.spec.url,...(d.spec.extra||[]).map(x=>x.url)].join('\n')))return;
      await call(d.bound?'unfollow':'follow',{id,confirm:true});await reload();
     }));
     for(const action of ['delete','pause'])row.querySelector('[data-'+action+']')?.addEventListener('click',()=>run(async()=>{
@@ -282,7 +334,10 @@ function mountRouteTools(root,realm){
    }).join('')}
    <div class="form-actions"><button class="primary" data-rt-save type="button">${t('Сохранить настройки','Save settings')}</button></div>
    <h3>${t('Запросы DNS по спискам','List DNS queries')}</h3>
-   <p>${Object.entries(state.totals||{}).map(([name,n])=>esc(name)+' · '+esc(n)).join('<br>')||'—'}</p>
+   <p>${Object.entries(state.totals||{}).map(([name,n])=>{
+    const v=state.usage?.[name];
+    return esc(name)+' · '+esc(n)+(v?' · '+t('за 24 часовых интервала ','in 24 hourly buckets ')+esc(v.recent)+' · '+t('ошибок всего ','total errors ')+esc(v.failed)+' · '+esc(date(v.last)):'');
+   }).join('<br>')||'—'}</p>
    <p class="muted small">${t('Учитываются запросы имён списков через TailscaleKeen за текущий сеанс. Смена настроек сбрасывает статистику.','Counts list lookups through this panel in the current session. Changing settings resets counters.')}</p>
    <div class="pub-options">${(state.recent||[]).slice().reverse().map(x=>`<p>${esc(date(x.at))} · ${esc(x.device)} · ${esc(x.host)} → ${esc(x.via)} ${esc(x.list)} · ${health(x.ok?'ok':'failed')}</p>`).join('')}</div>
    <button type="button" data-rt-clear>${t('Очистить статистику и журнал','Clear counters and log')}</button>`;

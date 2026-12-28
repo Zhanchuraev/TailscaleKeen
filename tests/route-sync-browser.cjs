@@ -100,3 +100,25 @@ test('dynamic subnet groups only include matching allowed rows',async t=>{
  assert.equal(group.scope,'subnet');
  assert.deepEqual(group.members,['192.168.10.5/32']);
 });
+
+test('combined web subscription remains a preview, with exclusions and a separate undo',async t=>{
+ const {page,calls,state}=await open(t,390,'ru');
+ await page.click('#route-sync>summary');
+ await page.fill('[data-sync-name]','Video');
+ await page.fill('[data-sync-url]','https://example.org/list.txt');
+ await page.click('.sync-merge>summary');
+ await page.fill('[data-sync-extra]','geosite video https://example.org/site.dat\nhttps://example.org/second.txt');
+ await page.fill('[data-sync-exclude]','example.com\n8.8.8.8');
+ await page.click('[data-sync-preview]');
+ await page.waitForSelector('[data-sync-save]');
+ assert.deepEqual(calls.at(-1).spec.extra,[{format:'geosite',group:'VIDEO',url:'https://example.org/site.dat'},{url:'https://example.org/second.txt'}]);
+ assert.deepEqual(calls.at(-1).spec.exclude,['example.com','8.8.8.8']);
+ await page.route('**/api/route-sync',r=>r.fulfill({json:{realm:revision,versions:[{changed:1740000000,catalog:[{name:'Previous',kind:'list',enabled:false,policy:'',entries:['example.org']}]}]}}));
+ await page.click('[data-sync-versions]>summary');
+ await page.click('[data-sync-archive]>details>summary');
+ page.once('dialog',d=>d.accept());
+ await page.click('[data-undo]');
+ await page.waitForFunction(()=>document.querySelector('[data-sync-status]').textContent.includes('Версия загружена'));
+ assert.equal(state.plans.length,0);
+ assert.equal(calls.length,2);
+});

@@ -91,3 +91,25 @@ for (const [width,lang,theme] of [[320,'ru','dark'],[390,'en','light']]) {
         await p.locator('#appearance').waitFor({state:'hidden'});
     });
 }
+
+for(const [width,lang,theme] of [[320,'ru','dark'],[1440,'en','light']]){
+ test('table columns survive a refresh and reset at '+width,async t=>{
+  const p=await phone(t,width,lang,theme);
+  await p.click('#theme');
+  const box=p.locator('.drawer-columns');
+  await box.locator('summary').click();
+  const control=box.locator('label').first();
+  const label=await control.innerText();
+  await control.click();
+  const cells=p.locator('#main .peer-table thead th[data-tsk-hidden]');
+  assert.equal((await cells.first().textContent()).trim(),label.trim());
+  await p.reload();
+  await p.locator('#peer-search').waitFor();
+  await cells.first().waitFor({state:'attached'});
+  assert.equal(await cells.first().isVisible(),false);
+  await p.click('#theme');
+  await box.locator('summary').click();
+  await box.locator('button').first().click();
+  assert.equal(await cells.count(),0);
+ });
+}

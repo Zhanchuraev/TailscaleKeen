@@ -15,7 +15,7 @@ const fleetPanel=(()=>{
   ${items.map(([id,text,hint])=>`<button type="button" data-fleet-${key}="${id}" aria-pressed="${active===id}"${hint?` title="${E(hint)}"`:''}>${E(text)}</button>`).join('')}</div>`;
  const title=t('Мои роутеры','My routers');
  const refreshText=t('Обновить','Refresh');
- const aggregateTitles={inventory:t('Клиенты','Clients'),publications:t('Публикации','Publications')};
+ const aggregateTitles={inventory:t('Клиенты','Clients'),publications:t('Публикации','Publications'),dns:'DNS'};
  function render(){
   return intro(title,'',
    `<button type="button" data-fleet-refresh>${icon('refresh')} ${refreshText}</button>`)+
@@ -51,9 +51,9 @@ const fleetPanel=(()=>{
  function quickLinks(r,local){
   if(!canRead(r)||(!local&&!r.online))return '';
   const items=[['clients',t('Клиенты','Clients')],['routes',t('Маршруты','Routes')]];
-  if(!local&&r.role==='admin'){
+  if(local||r.role==='admin'){
    items.push(['control',adminTitle]);
-   if(speedSupported(r))items.push(['speed',t('Скорость','Speed')]);
+   if(!local&&speedSupported(r))items.push(['speed',t('Скорость','Speed')]);
   }
   const title=t('Действия','Actions');
   return `<details class="fleet-quick" data-router="${E(r.id)}">
@@ -204,8 +204,8 @@ const fleetPanel=(()=>{
  }
  function details(state,r){
   const {body,s}=state,local=r.id===s.self.id,v=r.report;
-  const admin=!local&&r.role==='admin';
-  if(['control','speed'].includes(state.view)&&!admin)state.view='clients';
+  const admin=local||r.role==='admin';
+  if(['control','speed'].includes(state.view)&&!admin||local&&state.view==='speed')state.view='clients';
   if(['files','services'].includes(state.view)&&!r.extras?.[state.view])state.view='clients';
   const other=peerList(s).filter(canRead);
   const warnings=r.compare?.overlaps?.length||0;
@@ -215,7 +215,7 @@ const fleetPanel=(()=>{
    <p class="muted">${local?t('Этот роутер','This router'):E(statusText(r))} · TailscaleKeen ${E(r.version)} · Tailscale ${E(v.client_version)}</p>
    ${panelRecovery.summary(v.recovery,true)}
    <dl class="fleet-stats">${[[t('Время работы','Uptime'),durationText(v.uptime)],[t('Нагрузка за 1 мин','1 min load'),load(v)],[t('Занято памяти','Memory used'),memory(v)],[thermalLabel,temperature(r,local)],[t('Маршруты','Routes'),v.route_count]].map(([k,value])=>`<div><dt>${k}</dt><dd>${E(value)}</dd></div>`).join('')}</dl>
-   ${tabs([['clients',t('Клиенты','Clients')],['routes',t('Маршруты','Routes')+(warnings?' · '+warnings:''),warnings?t('Пересечений маршрутов','Route overlaps')+' · '+warnings:''],['settings',local?t('Настройки','Settings'):t('Сравнение','Compare')],...(admin?[['control',adminTitle],['speed',t('Скорость','Speed')]]:[]),...(r.extras?.files?[['files',t('Файлы','Files')]]:[]),...(r.extras?.services?[['services',t('Порты и сервисы','Ports and services')]]:[])],'view',state.view)}
+   ${tabs([['clients',t('Клиенты','Clients')],['routes',t('Маршруты','Routes')+(warnings?' · '+warnings:''),warnings?t('Пересечений маршрутов','Route overlaps')+' · '+warnings:''],['settings',local?t('Настройки','Settings'):t('Сравнение','Compare')],...(admin?[['control',adminTitle]]:[]),...(admin&&!local?[['speed',t('Скорость','Speed')]]:[]),...(r.extras?.files?[['files',t('Файлы','Files')]]:[]),...(r.extras?.services?[['services',t('Порты и сервисы','Ports and services')]]:[])],'view',state.view)}
    ${!admin&&!local?`<p class="muted">${t('Чтобы менять настройки, на удалённом роутере в разделе «Доступ к роутеру» дайте право «Администратор роутера» этому устройству','To change settings, open Router access on the other router and grant Router administrator to this device')} · ${E(label(s.self))}.</p>`:''}
    ${!local&&(!r.extras?.files||!r.extras?.services||!r.extras?.publish)?note(r.extras?t('Для работы с USB, публичными ссылками и портами выдайте отдельные права на этом роутере в разделе «Доступ к роутеру».','To use USB, public links and ports, grant separate permissions on this router under Router access.'):t('Для управления файлами и портами нужна панель 1.47.0 или новее.','Files and ports require panel version 1.47.0 or later.')):''}
    <div data-fleet-detail></div>`;
@@ -254,6 +254,8 @@ const fleetPanel=(()=>{
  const controlTopics={
   settings:t('Подсети и DNS','Subnets and DNS'),routes:t('Публикация подсетей','Advertise subnets'),
   list:t('Списки маршрутов','Route lists'),exit:'Exit Node',device:t('Доступ устройств','Device access'),
+  devices:t('Групповой доступ LAN','Batch LAN access'),policy:t('Копирование политики доступа','Copy access policy'),
+  dns:t('DNS роутера и клиентов','Router and client DNS'),sync:t('Обмен списками маршрутов','Route list exchange'),
   copy:t('Копирование настроек','Copy settings'),backups:t('Резервные копии','Backups'),
   health:t('Диагностика и журнал','Diagnostics and log'),restart:t('Перезапуск служб','Restart services')
  };
@@ -280,7 +282,8 @@ const fleetPanel=(()=>{
  }
  async function control(state,r,pane,topic='settings',notice='',listID=''){
   leaveControl(state);
-  if(!alive(state)||state.selected!==r.id||r.role!=='admin'||r.id===state.s.self.id||!pane.isConnected)return;
+  const local=r.id===state.s.self.id;
+  if(!alive(state)||state.selected!==r.id||!local&&r.role!=='admin'||!pane.isConnected)return;
   const c=state.control={abort:new AbortController(),topic};
   const active=()=>alive(state)&&state.control===c&&pane.isConnected&&state.selected===r.id;
   const target={realm:state.s.realm,source:r.id};
@@ -305,7 +308,13 @@ const fleetPanel=(()=>{
   if(!active())return;
   info.textContent=notice;
   if(view.pending){pendingTrial(c,content,info,target,view.pending,active,refresh);return}
-  content.innerHTML=chooser('topic',t('Раздел','Section'),Object.entries(controlTopics).map(([id,name])=>option(id,name,c.topic===id)))+
+  const topics=Object.entries(controlTopics).filter(([id])=>{
+   if(id==='sync')return !local&&session.role==='owner';
+   if(local&&['backups','restart'].includes(id))return false;
+   return !['devices','policy'].includes(id)||!!view.network.access;
+  });
+  content.innerHTML=(local?note(t('Пробные изменения на этом роутере действуют две минуты. Проверьте связь и подтвердите их здесь. При потере связи настройки вернутся автоматически.','Trial changes on this router expire in two minutes. Check connectivity and confirm here. Connection loss triggers automatic rollback.')):'')+
+   chooser('topic',t('Раздел','Section'),topics.map(([id,name])=>option(id,name,c.topic===id)))+
    '<div data-control-section></div>';
   const picker=$('[name=topic]',content),section=$('[data-control-section]',content);
   decorateFields(content);
@@ -371,6 +380,15 @@ const fleetPanel=(()=>{
      break;
     case 'device':
      selectRule(n.devices||[],section,form,true);
+     break;
+    case 'devices':
+     batchClients(section,n,form);break;
+    case 'dns':
+     dnsClients(section,n,form,run,local,r);break;
+    case 'policy':
+     copyPolicy(state,r,section,n,form,readView,live,scope);break;
+    case 'sync':
+     if(!local&&session.role==='owner')exchangeLists(state,r,section,live,scope);
      break;
     case 'exit':{
      const exits=n.exits||[];
@@ -463,8 +481,203 @@ const fleetPanel=(()=>{
   if(first<0){section.innerHTML=note(t('Список изменился. Вернитесь к публикациям и обновите данные.','The list has changed. Return to Publications and refresh.'),true);return}
   show(first);
  }
+ // All clients are selected explicitly on the destination. Do not retain
+ // IP/MAC selections when the operator changes router, source or policy.
+ function clientChoices(rows,selected=null){
+  return rows.map((d,i)=>'<label class="check-row"><input type="checkbox" name="client'+i+'"'+
+   (selected?' disabled'+(selected.includes(d.id)?' checked':''):'')+'><span>'+E(d.id)+(d.note?' · '+E(d.note):'')+'</span></label>').join('');
+ }
+ const pickedClients=(el,rows)=>rows.filter((_,i)=>el['client'+i].checked).map(d=>d.id);
+ function batchClients(section,n,form){
+  const rows=n.devices||[];
+  if(!rows.length){section.innerHTML=note(t('Сначала добавьте устройства в правила доступа LAN.','First enroll devices in LAN access.'));return}
+  const options={deny:t('Запретить доступ','Deny access'),all:t('Все подсети','All subnets'),
+   off:t('Закрыть внешние маршруты','Block external routes'),on:t('Внешние маршруты по режиму доступа','External routes by access mode')};
+  const markup=chooser('operation',t('Действие для выбранных клиентов','Action for selected clients'),
+   [option('',t('Выберите действие','Choose an action')),...Object.entries(options).map(([v,title])=>option(v,title))])+
+   note(t('Смена режима сбрасывает индивидуальные подсети. Запрет удалит также источники, списки и DNS выбранных устройств. Настройки групп и расписания меняются отдельно.','Changing mode clears individual subnets. Denying access also clears sources, lists and DNS for the selected devices. Group settings and schedules are separate.'),true)+
+   clientChoices(rows.map(d=>({...d,note:d.grouped?t('Группа','Group'):d.filtered?t('Свои источники','Custom sources'):d.limited?t('Ограничения','Limits'):''})));
+  const el=form(markup,'devices',fields=>{
+   const op=fields.operation.value,ids=pickedClients(fields,rows);
+   if(!op||!ids.length)return null;
+   return ['deny','all'].includes(op)?{ids,mode:op}:{ids,external:op==='on'};
+  });
+  el.elements.operation.onchange=()=>{
+   const op=el.elements.operation.value;
+   rows.forEach((d,i)=>{
+    const box=el.elements['client'+i];
+    box.disabled=op==='deny'&&(d.limited||d.mode==='deny')||op==='all'&&d.mode==='all'||
+     ['off','on'].includes(op)&&(d.grouped||d.filtered||d.mode==='deny'||d.external===(op==='on'));
+    if(box.disabled)box.checked=false;
+   });
+  };
+ }
+ function dnsClients(section,n,form,run,local,r){
+  const rows=(n.devices||[]).filter(d=>typeof n.access?.dns?.[d.id]==='boolean').map(d=>({...d,note:flagText(n.access.dns[d.id])}));
+  const on=n.settings.accept_dns;
+  const head='<h3>Tailscale DNS · '+flagText(on)+'</h3><button type="button" data-router-dns>'+
+   t(on?'Отключить приём DNS':'Принимать DNS',on?'Stop accepting DNS':'Accept DNS')+'</button>'+
+   note(t('Правила защищённого DNS на порту 42587 настраивает владелец в разделе «Публикация маршрутов» выбранной панели.','Only the owner can edit secure resolver rules on port 42587 under Route publication on the selected panel.'))+
+   (local?'<a href="#publish">'+t('Публикация маршрутов','Route publication')+'</a>':panelLink(r))+
+   '<h3>'+t('DNS для списков LAN','LAN list DNS')+' · 42588</h3>'+
+   note(t('Для клиентов с собственными именованными списками. Задайте порт 42588 на клиенте или пересылку DNS. Правила группы сохранятся.','For clients with individual named lists. Configure port 42588 or DNS forwarding on the client. Group rules remain unchanged.'));
+  if(rows.length){
+   form(head+chooser('dns',t('Изменение DNS','Change DNS'),[option('',t('Выберите действие','Choose an action')),option('on',flagText(true)),option('off',flagText(false))])+clientChoices(rows),
+    'devices',fields=>{
+     const dns=fields.dns.value==='on',ids=pickedClients(fields,rows).filter(id=>n.access.dns[id]!==dns);
+     return fields.dns.value&&ids.length?{ids,dns}:null;
+    });
+  }else section.innerHTML=head+note(n.access?t('Нет отдельных клиентов с именованными списками.','No individual clients with named lists.'):t('Для доступа к DNS клиентов обновите панель и проверьте профиль.','Update the panel and check the profile for client DNS access.'));
+  $('[data-router-dns]',section).onclick=()=>{if(discard())run('settings',{accept_dns:!on},()=>!on)};
+ }
+ async function dnsOverview(state){
+  const {s,body}=state,scope=startExtra(state);
+  const routers=peerList(s),queue=routers.filter(r=>r===s.self||s.ready&&r.online&&canRead(r)&&r.role==='admin');
+  const results=new Map();
+  body.innerHTML=note(waiting);
+  async function collect(){
+   while(scope.alive()&&queue.length){
+    const r=queue.shift();
+    try{
+     const v=await api('/api/fleet-control',{realm:s.realm,source:r.id},AbortSignal.any([scope.abort.signal,AbortSignal.timeout(30000)]));
+     results.set(r,checkView(v,r.id));
+    }catch{/* Leave the unavailable router visible. */}
+   }
+  }
+  await Promise.all(Array.from({length:Math.min(3,queue.length)},collect));
+  if(!scope.alive())return;
+  const h=[t('Роутер','Router'),'Tailscale DNS',t('Личные правила LAN · 42588','Individual LAN rules · 42588'),adminTitle];
+  body.innerHTML='<h2>DNS</h2>'+note(t('Приём DNS для нескольких роутеров можно изменить в «Групповой настройке». В таблице показаны включённые личные правила и число клиентов, которым доступна настройка.','Use Group settings to change DNS acceptance on multiple routers. Counts show enabled individual DNS rules and eligible clients.'))+
+   table(h,routers.map((r,i)=>{
+    const v=results.get(r),n=v?.network,dns=Object.values(n?.access?.dns||{});
+    return '<tr><td>'+E(label(r))+'<small>'+E(r.ip)+'</small></td>'+cell(h[1],v?flagText(n.settings.accept_dns):'—')+
+     cell(h[2],n?.access?dns.filter(Boolean).length+' / '+dns.length:'—')+'<td>'+
+     (v?'<button type="button" data-dns-router="'+i+'">'+(v.pending?t('Проверить','Check'):adminTitle)+'</button>':
+      t('Нет связи или права управления','Unavailable or missing administrator access'))+'</td></tr>';
+   }),'review');
+  for(const btn of $$('[data-dns-router]',body))btn.onclick=()=>{
+   if(!scope.alive()||!btn.isConnected||state.busy||preparingPlan||pendingPlan)return;
+   const r=routers[Number(btn.dataset.dnsRouter)];
+   leaveExtra(state);state.selected=r.id;state.view='control';
+   body.innerHTML=backLink(state)+'<div data-dns-control></div>';
+   void control(state,r,$('[data-dns-control]',body),'dns');
+  };
+ }
+ function copyPolicy(state,r,section,n,form,readView,live,scope){
+  const sources=peerList(state.s).filter(x=>x.id!==r.id&&(x===state.s.self||x.online&&canRead(x)&&x.role==='admin'));
+  const devices=(n.devices||[]).filter(d=>d.mode!=='deny');
+  const caption=t('Выберите роутер','Select a router');
+  function show(from='',view=null,index=-1){
+   const policies=view?.network?.access?.policies||[],rule=policies[index];
+   const group=rule&&Object.hasOwn(n.access.members||{},rule.name)?n.access.members[rule.name]:null;
+   const rows=devices.filter(d=>group?group.includes(d.id):!d.grouped);
+   let markup=chooser('source',t('Источник политики','Policy source'),[option('',caption,!from),...sources.map(x=>option(x.id,label(x)+' · '+x.ip,x.id===from))])+
+    note(t('Копируются источники внешних маршрутов, фильтры списков и DNS группы. Состав одноимённой группы сохраняется. Для новой группы выберите местных клиентов вне групп.','Copies external sources, list filters and group DNS. Existing groups retain their members. For a new group choose ungrouped local clients.'))+
+    '<p role="status" data-policy-status></p>';
+   if(view)markup+=policies.length?chooser('group',t('Группа','Group'),[option('',t('Выберите группу','Select a group'),!rule),...policies.map((g,i)=>option(i,g.name,index===i))]):
+    note(t('Нет доступных групп. Проверьте профиль и версию панели источника.','No available groups. Check the source profile and panel version.'));
+   const locked=rule&&!group&&n.access.policies.some(g=>g.name===rule.name);
+   if(rule){
+    markup+=note(t('Источники','Sources')+' · '+(rule.sources.join(', ')||'—')+' · DNS '+flagText(rule.dns));
+    if(rule.sources.length)markup+='<details><summary>'+t('Проверить фильтры списков','Review list filters')+'</summary>'+
+     rule.sources.map(id=>note(id+' · '+(Object.hasOwn(rule.lists,id)?rule.lists[id].join(', '):t('Все списки источника','All source lists')))).join('')+'</details>';
+    markup+=locked||!rows.length?note(t('Проверьте состав группы и доступные устройства на получателе.','Check target membership and eligible clients.'),true):clientChoices(rows,group);
+   }
+   const el=form(markup,'policy',fields=>{
+    if(!rule||locked||!rows.length)return null;
+    const ids=pickedClients(fields,rows);
+    return ids.length?{from,revision:view.revision,name:rule.name,ids}:null;
+   });
+   el.elements.source.onchange=async e=>{
+    if(!discard()){e.target.value=from;return}
+    scope.copyRequest?.abort();
+    const id=e.target.value;
+    show(id);
+    if(!id)return;
+    const request=scope.copyRequest=new AbortController();
+    const status=$('[data-policy-status]',section);status.textContent=waiting;
+    try{
+     const source=await readView(id,request.signal);
+     if(!live()||request.signal.aborted)return;
+     if(source.pending!==null){status.textContent=retryRead;return}
+     show(id,source);
+    }catch(err){if(live()&&!request.signal.aborted)status.textContent=err.message}
+   };
+   if(el.elements.group)el.elements.group.onchange=e=>{
+    if(!discard()){e.target.value=rule?String(index):'';return}
+    show(from,view,e.target.value===''?-1:Number(e.target.value));
+   };
+   decorateFields(el);
+  }
+  show();
+ }
+ // Route exchange has its own owner permission, revision and receipt.
+ // Never feed drafts into a publication or change exchange grants here.
+ function exchangeLists(state,r,section,live,scope){
+  const realm=state.s.realm,peer=r.id,other=label(r)+' · '+r.ip,here=label(state.s.self);
+  const request=scope.copyRequest=new AbortController();
+  const call=(op,q={})=>api('/api/route-sync',{op,...q},AbortSignal.any([request.signal,AbortSignal.timeout(30000)]));
+  const stale=()=>Error(t('Проверьте права обмена и обновите данные.','Check exchange permissions and refresh.'));
+  section.innerHTML=note(t('Обмениваются только черновики до 56 КиБ. Действующие списки и политики сохранятся. На втором роутере отдельно разрешите обмен списками для этой панели.','Only drafts up to 56 KiB are exchanged. Active lists and policies stay unchanged. Allow list exchange separately for this panel on the other router.'))+
+   '<a href="#publish">'+t('Черновики, задания и права обмена','Drafts, jobs and exchange permissions')+'</a>'+
+   '<fieldset class="fleet-sync">'+chooser('direction',t('Направление','Direction'),[option('push',here+' → '+other),option('pull',other+' → '+here)])+
+   chooser('hours',t('Обновление черновика','Draft refresh interval'),[option('0',t('Однократно','Once')),...[1,6,24].map(h=>option(h,h+t(' ч',' h')))])+
+   '<button type="button" data-sync-load>'+t('Показать списки','Show lists')+'</button><div data-sync-options></div><div data-sync-check></div></fieldset><p role="status" data-sync-info></p>';
+  const box=$('fieldset',section),kind=$('[name=direction]',box),hours=$('[name=hours]',box),names=$('[data-sync-options]',box),out=$('[data-sync-check]',box),status=$('[data-sync-info]',section);
+  const view=async()=>{
+   const v=await call('view');
+   if(!live()||v?.realm!==realm||!v.revision||!v.peers?.some(x=>x.id===peer&&x.ip===r.ip&&x.online)||!v.drafts)throw stale();
+   return v;
+  };
+  const act=async fn=>{
+   if(box.disabled||!live())return;
+   box.disabled=true;status.textContent=waiting;
+   try{const msg=await fn();if(live())status.textContent=msg||''}
+   catch(e){if(live())status.textContent=e.message}
+   finally{if(live())box.disabled=false}
+  };
+  kind.onchange=()=>names.replaceChildren();
+  box.onchange=()=>{out.replaceChildren();status.textContent=''};
+  settingsEditors.set('fleet',{changed:()=>live()&&!!$('[data-sync-save]',out)});
+  $('[data-sync-load]',box).onclick=()=>act(async()=>{
+   names.replaceChildren();out.replaceChildren();
+   const {revision}=await view(),direction=kind.value;
+   // Index is a read-only check of the peer's separate exchange ACL.
+   const index=await call('index',{revision,peer});
+   let options=index.names;
+   if(direction==='push'){
+    const local=await api('/api/public-routes',undefined,AbortSignal.any([request.signal,AbortSignal.timeout(30000)]));
+    if(local?.list_realm!==realm||local.pending)throw stale();
+    options=(local.catalog||[]).filter(row=>row.kind!=='ipv4').map(row=>row.name);
+   }
+   if(!live()||!Array.isArray(options))throw stale();
+   if(!options.length)return t('Нет сохранённых списков.','No saved lists.');
+   names.innerHTML=options.map((name,i)=>toggle('list'+i,name,false)).join('')+'<button type="button" data-sync-preview>'+review+'</button>';
+   $('[data-sync-preview]',names).onclick=()=>act(async()=>{
+    out.replaceChildren();
+    const chosen=options.filter((_,i)=>$('[name=list'+i+']',names).checked);
+    if(!chosen.length)return t('Выберите списки.','Select lists.');
+    const spec={kind:direction,peer,names:chosen,hours:Number(hours.value)};
+    const preview=await call('preview',{revision,spec});
+    if(!live()||!preview?.receipt||!Array.isArray(preview.lists)||preview.lists.length!==chosen.length||preview.lists.some((v,i)=>v.name!==chosen[i]||!Array.isArray(v.entries)))throw stale();
+    out.innerHTML=note(t('Заменит соответствующий черновик. Получатель','Replaces a matching draft. Destination')+' · '+(direction==='push'?other:here)+' · '+hours.selectedOptions[0].textContent,true)+
+     preview.lists.map(row=>'<details><summary>'+E(row.name)+' · '+row.entries.length+'</summary><textarea readonly aria-label="'+E(row.name)+'">'+E(row.entries.join('\n'))+'</textarea></details>').join('')+
+     '<button type="button" class="primary" data-sync-save>'+t('Подтвердить обмен','Confirm exchange')+'</button>';
+    $('[data-sync-save]',out).onclick=()=>act(async()=>{
+     out.replaceChildren();names.replaceChildren();
+     try{
+      const saved=await call('save',{revision,spec,receipt:preview.receipt,confirm:true});
+      if(!saved?.saved)throw stale();
+      const after=await view();
+      if(!Object.values(after.drafts).some(d=>d.spec?.peer===peer&&d.spec.kind===direction&&d.spec.hours===spec.hours&&JSON.stringify(d.spec.names)===JSON.stringify(chosen)&&JSON.stringify(d.lists)===JSON.stringify(preview.lists)))throw stale();
+      return t('Черновик сохранён и проверен.','Draft saved and verified.');
+     }catch{throw Error(t('Результат не подтверждён. Проверьте черновики на обоих роутерах перед повтором.','Outcome unconfirmed. Check drafts on both routers before retrying.'))}
+    });
+   });
+  });
+ }
  function copySettings(state,r,section,form,readView,live,to,scope){
-  const sources=[state.s.self,...state.s.peers.filter(x=>x.id!==r.id&&canRead(x)&&x.role==='admin')];
+  const sources=peerList(state.s).filter(x=>x.id!==r.id&&(x===state.s.self||canRead(x)&&x.role==='admin'));
   let selected='';
   function show(source,from){
    const keys=from?prefs.filter(k=>from[k]!==to[k]):[];
@@ -1230,6 +1443,7 @@ const fleetPanel=(()=>{
   if(tab==='access')access(state);
   else if(tab==='updates')updates(state);
   else if(tab==='journal')void journal(state);
+  else if(tab==='dns')void dnsOverview(state);
   else if(Object.hasOwn(aggregateTitles,tab))void aggregate(state,tab==='publications');
   else if(tab==='performance'){
    const routers=peerList(s);

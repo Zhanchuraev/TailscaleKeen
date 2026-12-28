@@ -112,7 +112,47 @@ func (v usbVolume) trashWalk(ctx context.Context, parent *os.File, name, origina
 	return nil
 }
 
+func (v usbVolume) trashFingerprint(ctx context.Context, parent *os.File, name, original string, left *int) (string, error) {
+	if *left <= 0 || ctx.Err() != nil || !usbComponent(name) || !v.allows(original) {
+		return "", E("usb_changed", 409)
+	}
+	*left--
+	fd, e := syscall.Openat(int(parent.Fd()), name, usbOPath|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
+	if e != nil {
+		return "", E("usb_changed", 409)
+	}
+	st, ok := v.safeFD(fd)
+	syscall.Close(fd)
+	if !ok {
+		return "", E("usb_changed", 409)
+	}
+	children := M{}
+	if st.Mode&syscall.S_IFMT == syscall.S_IFDIR {
+		dir, e := v.privateSubdir(parent, name, false)
+		if e != nil {
+			return "", e
+		}
+		defer dir.Close()
+		names, e := dir.Readdirnames(*left + 1)
+		if e != nil && e != io.EOF || len(names) > *left {
+			return "", E("usb_changed", 409)
+		}
+		for _, sub := range names {
+			digest, e := v.trashFingerprint(ctx, dir, sub, path.Join(original, sub), left)
+			if e != nil {
+				return "", e
+			}
+			children[sub] = digest
+		}
+	}
+	return policyRevision(M{"item": v.managerStamp(original, st), "children": children}), nil
+}
+
 func (a *App) usbTrash(ctx context.Context, v usbVolume, p M) (M, error) {
+	return a.usbTrashChecked(ctx, v, p, "")
+}
+
+func (a *App) usbTrashChecked(ctx context.Context, v usbVolume, p M, fingerprint string) (M, error) {
 	action, dir := gs(p, "action"), gs(p, "path")
 	if !v.allows(dir) {
 		return nil, E("usb_invalid")
@@ -229,6 +269,13 @@ func (a *App) usbTrash(ctx context.Context, v usbVolume, p M) (M, error) {
 				return nil, usbManagerError(e)
 			}
 		} else {
+			if fingerprint != "" {
+				left = usbTreeLimit
+				current, e := v.trashFingerprint(ctx, bin, name, original, &left)
+				if e != nil || current != fingerprint {
+					return nil, E("usb_changed", 409)
+				}
+			}
 			left = usbTreeLimit
 			if e = v.trashWalk(ctx, bin, name, original, &left, true); e != nil {
 				return nil, E("usb_pending", 503)

@@ -17,6 +17,7 @@ import (
 // deadline. URLs, paths and external credentials are never saved in a job
 // snapshot, audit event, browser storage or the service configuration.
 type usbFetchState struct {
+	plans   usbPlanRuntime
 	mu      sync.Mutex
 	job     *usbFetchJob
 	waiting []*usbFetchJob
@@ -462,7 +463,7 @@ func (f *usbFetchState) drain(job *usbFetchJob) {
 			job.failure = "usb_source"
 			if e, ok := asError(err); ok {
 				switch e.Msg {
-				case "usb_archive", "usb_conflict", "usb_changed", "usb_pending", "usb_exists", "usb_checkpoint":
+				case "usb_archive", "usb_conflict", "usb_changed", "usb_pending", "usb_exists", "usb_checkpoint", "usb_quota", "usb_busy":
 					job.failure = e.Msg
 				case dropUSBExists:
 					job.failure = "usb_exists"

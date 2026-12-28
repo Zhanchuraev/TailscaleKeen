@@ -60,6 +60,68 @@ async function fits(page){
 async function switchTo(page,value){
  await page.selectOption(topic,value);
 }
+test('Local control uses a guarded ticket, survives reload and never exposes maintenance commands',async t=>{
+ const {page,plans,decisions}=await setup(t);
+ await page.click('[data-fleet-open=self1]');
+ await page.click('[data-fleet-view=control]');
+ await page.waitForSelector(topic);
+ assert.equal(await page.locator(topic+' option[value=restart], '+topic+' option[value=backups]').count(),0);
+ await page.uncheck(pick('accept_dns'));await page.click(review);
+ await page.waitForSelector('#confirm[open]');
+ assert.deepEqual(plans[0].params,{source:'self1',realm:'scope1',revision:'123',action:'settings',values:{accept_dns:false}});
+ await page.click('#confirm-apply');await page.waitForSelector('[data-decision=undo]');
+ await page.click('[data-control-refresh]');await page.waitForSelector('[data-decision=undo]');
+ assert.deepEqual(decisions,[]);
+ await page.click('[data-decision=undo]');await page.waitForSelector(topic);
+ assert.deepEqual(decisions,[{realm:'scope1',source:'self1',id:trial.id,decision:'undo'}]);
+});
+test('Batch access, DNS and copying a group submit only selected local clients for a review',async t=>{
+ const ctx=await setup(t,'ru'),{page,network,applied}=ctx;
+ page.on('dialog',d=>d.accept());
+ const ids=network.devices.map(d=>d.id);
+ network.devices[1].limited=false;
+ network.access={dns:{[ids[0]]:false},policies:[{name:'Home',sources:['gw3'],lists:{},dns:false}],members:{Home:[ids[1]]}};
+ await page.click('[data-fleet-tab=dns]');
+ await page.click('[data-dns-router="1"]');
+ await page.waitForSelector(pick('dns'));
+ await page.selectOption(pick('dns'),'on');
+ await page.check(pick('client0'));
+ await preview(ctx,'devices',{ids:[ids[0]],dns:true});
+ await switchTo(page,'devices');
+ await page.selectOption(pick('operation'),'deny');
+ await page.check(pick('client0'));await page.check(pick('client1'));
+ await preview(ctx,'devices',{ids,mode:'deny'});
+ await switchTo(page,'policy');await page.selectOption(pick('source'),'self1');
+ await page.selectOption(pick('group'),'0');
+ assert.equal(await page.isDisabled(pick('client0')),true);
+ await preview(ctx,'policy',{from:'self1',revision:'123',name:'Home',ids:[ids[1]]});
+ await fits(page);
+ assert.deepEqual(applied,[]);
+});
+test('List exchange binds the reviewed peer and receipt and verifies the draft without publishing',async t=>{
+ const {page,plans,applied}=await setup(t);
+ await page.route('**/api/session',route=>route.fulfill({json:{configured:true,authenticated:true,csrf:'test',version:'7.0.0',role:'owner'}}));
+ await page.reload();
+ const calls=[],drafts={},lists=[{name:'Office',entries:['example.org']}];
+ await page.route('**/api/route-sync',route=>{
+  const q=route.request().postDataJSON();calls.push(q);
+  if(q.op==='save')drafts.one={lists,spec:q.spec};
+  return route.fulfill({json:q.op==='view'?{realm:'scope1',revision:'rev',drafts,peers:[{id:'office',ip:'100.64.1.2',online:true}]}:
+   q.op==='index'?{names:['Office']}:q.op==='preview'?{lists,receipt:'reviewed'}:{saved:true}});
+ });
+ await page.click(admin);await switchTo(page,'sync');
+ await page.selectOption(pick('direction'),'pull');
+ await page.click('[data-sync-load]');await page.check(pick('list0'));
+ await page.click('[data-sync-preview]');await page.waitForSelector('[data-sync-save]:enabled');
+ assert.equal(calls.some(q=>q.op==='save'),false);
+ await page.selectOption(pick('hours'),'6');assert.equal(await page.locator('[data-sync-save]').count(),0);
+ await page.click('[data-sync-preview]');await page.click('[data-sync-save]');
+ await page.getByText('Draft saved and verified.').waitFor();
+ assert.deepEqual(calls.filter(q=>q.op==='save'),[{op:'save',revision:'rev',spec:{kind:'pull',peer:'office',names:['Office'],hours:6},receipt:'reviewed',confirm:true}]);
+ assert.equal(calls.at(-1).op,'view');
+ await fits(page);
+ assert.deepEqual(plans,[]);assert.deepEqual(applied,[]);
+});
 async function preview(ctx,action,values,button=review){
  const {page,plans}=ctx;
  await page.click(button);await page.waitForSelector('#confirm[open]');

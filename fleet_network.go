@@ -40,7 +40,7 @@ func (s *Service) fleetNetworkPlan(snap, p M) (M, M, []M, error) {
 		changes, err = s.fleetNetSettingsPlan(snap, view, kind, values, record, undo)
 	case "list":
 		changes, err = s.fleetNetListPlan(snap, view, values, record, undo)
-	case "device":
+	case "device", "devices", "policy":
 		changes, err = s.fleetNetDevicePlan(snap, values, record, undo)
 	default:
 		return nil, nil, nil, E(fleetNetInvalid)
@@ -70,9 +70,21 @@ func (s *Service) fleetNetworkApply(record M) error {
 	default:
 		return E(fleetNetInvalid)
 	}
+	if values := gm(record, "policy_patch"); values != nil {
+		patch, _, e := fleetPolicyPatch(s.lanCurrent(), snap, values)
+		if e != nil || !netEqual(patch, gm(record, "params")) {
+			return E(fleetStale, 409)
+		}
+	}
 	defer s.ts.invalidate()
 	if _, err = s.executePlan(record, func(string) {}); err != nil {
 		return err
+	}
+	if gs(record, "action") == "lan_access" {
+		actual := s.lanCurrent()
+		if policyRevision(fleetNetDeviceInput(actual)) != gs(record, "lan_expected") || policyRevision(M{"primary": actual["public_primary"]}) != gs(record, "primary_revision") {
+			return E(fleetStale, 409)
+		}
 	}
 	if gs(record, "action") == "settings" {
 		after, e := s.ts.snapshot(true)
@@ -101,7 +113,7 @@ func (s *Service) fleetNetworkRestore(undo M) error {
 	switch gs(undo, "kind") {
 	case "settings", "routes":
 		return s.fleetNetSettingsRestore(snap, undo)
-	case "device":
+	case "device", "devices", "policy":
 		return s.fleetNetDeviceRestore(snap, undo)
 	case "list":
 		return s.fleetNetListRestore(snap, undo)

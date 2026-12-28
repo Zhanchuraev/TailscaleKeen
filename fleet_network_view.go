@@ -100,9 +100,13 @@ func (s *Service) fleetNetworkView(snap M) M {
 		}
 		lists = append(lists, M{"id": fleetNetListID(row), "name": name, "enabled": gb(row, "enabled"), "policy": fleetLabel(strings.TrimPrefix(gs(row, "policy"), "policy:")), "available": pub["pending"] == nil && fleetNetListAllowed(row)})
 	}
-	return M{"revision": fleetNetRevision(snap, lan, pub, egress, failover), "settings": fleetNetSettings(snap),
+	view := M{"revision": fleetNetRevision(snap, lan, pub, egress, failover), "settings": fleetNetSettings(snap),
 		"exits": exits, "failover": fleetNetExitLocked(snap, failover), "routes": routes, "routes_locked": locked,
 		"devices": fleetNetDevices(lan), "lists": lists}
+	if !lanDynamic(lan) || gs(lan, "peer_realm") == lanPeerRealm(snap) {
+		view["access"] = fleetLANAccess(lan)
+	}
+	return view
 }
 
 func fleetNetBooleans(m M, keys ...string) bool {
@@ -115,7 +119,14 @@ func fleetNetBooleans(m M, keys ...string) bool {
 }
 
 func fleetNetworkValid(m M) bool {
-	if len(m) != 8 || !serviceScopeRE.MatchString(gs(m, "revision")) || !fleetNetBooleans(m, "failover", "routes_locked") {
+	fields := 8
+	if _, ok := m["access"]; ok {
+		fields++
+		if !fleetLANAccessValid(gm(m, "access"), nativeMaps(m["devices"])) {
+			return false
+		}
+	}
+	if len(m) != fields || !serviceScopeRE.MatchString(gs(m, "revision")) || !fleetNetBooleans(m, "failover", "routes_locked") {
 		return false
 	}
 	p := gm(m, "settings")

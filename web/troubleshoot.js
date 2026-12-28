@@ -79,6 +79,7 @@ const troublePanel=(function(){
    return `<article class="tr-result"><details ${i?'':'open'}>
     <summary><b>${E(p.ip)}</b> <span class="status-badge ${p.access==='denied'?'warn':''}">${E(kinds[p.kind]||t('Не определено','Undetermined'))}</span> ${p.access==='denied'?E(access.denied):''}</summary>
     <dl>${label(t('Маршрут ядра','Kernel route'),path||'—')}${label(t('Проверка','Lookup'),lookup[p.lookup])}
+    ${x.source==='router'?'':label(t('Соединения клиента с этим IP','Client connections to this IP'),p.observed?(p.observed.connections+' · '+t('с ответом ','with replies ')+p.observed.replies+(p.observed.partial?t(' (частичные данные)',' (partial)'):'')):t('Нет доступа к таблице соединений','Connection table unavailable'))}
     ${label(t('Подключение провайдера','WAN connection'),wan)}
     ${label(t('Политика клиента','Client policy'),policy|| (x.source!=='router'?t('По умолчанию или не указана','Default or unspecified'):''))}
     ${label(t('Маршрут политики','Policy route'),choice)}
@@ -200,10 +201,19 @@ const troublePanel=(function(){
    ${r.hints.length?'<ul>'+r.hints.map(k=>'<li>'+E(hints[k])+'</li>').join('')+'</ul>':`<p>${r.samples?t('По доступным замерам признаков перегрузки нет.','No overload indicated by the available samples.'):t('Пока нет замеров.','No samples yet.')}</p>`}
    ${r.attempts?`<p>${t('Ответы узла','Peer replies')} · ${r.answers} / ${r.attempts}</p>`:''}
    <h3>${title}</h3>${chart}
+   ${x.daily?.length?`<details><summary>${t('Температура и нагрузка за 90 дней','Temperature and load over 90 days')} · ${x.daily.length}</summary>
+    <p class="muted small">${t('Среднее и максимум за сутки по UTC. После перезапуска данные сохраняются при включённом архиве.','Average and peak per UTC day. Enable the archive to keep data across restarts.')}</p>
+    <div class="table-wrap"><table class="table"><thead><tr><th>${t('Дата','Date')}</th><th>°C</th><th>CPU</th><th>RAM</th><th>${t('Замеры','Samples')}</th></tr></thead><tbody>
+    ${x.daily.map(d=>{const pct=v=>Number.isFinite(v)?(v/100).toFixed(1)+'%':'—';return `<tr><td>${E(new Date(d.day*1000).toISOString().slice(0,10))}</td><td>${deg(d.temp)} / ${deg(d.peak)}</td><td>${pct(d.cpu)} / ${pct(d.busy)}</td><td>${pct(d.ram)} / ${pct(d.memory)}</td><td>${E(d.samples)}</td></tr>`}).join('')}</tbody></table></div></details>`:''}
    ${continuity(x)}
+   ${h.check?`<h3>${t('Автопроверка Entware','Entware check')}</h3>
+   <p>${t('Возможные пересечения','Potential overlaps')} · ${Object.values(h.check.findings||{}).filter(Boolean).length}
+   ${h.check.partial?t(' · часть таблиц недоступна',' · partial data'):''}</p>
+   ${Object.entries(h.check.effects||{}).map(([app,tags])=>`<p>${E(app)} · ${tags.map(k=>E(({mark:t('Метки','Marks'),dns:'DNS',proxy:'TPROXY',tunnel:t('Туннель','Tunnel'),redirect:t('Перенаправление','Redirect')})[k]||k)).join(', ')}</p>`).join('')}
+   <p class="muted small">${t('Сверьте порядок и маски в проверке совместимости. Присутствие компонента само по себе не означает конфликт.','Review rule order and masks in the compatibility check. A detected component alone does not establish a conflict.')}</p>`:''}
    <h3>${t('Изменения правил','Rule changes')} · ${recent.length}</h3>
    <p class="muted small">${h.at?t('Последняя проверка','Last sample')+' '+E(date(h.at)):t('Ожидание первой проверки','Waiting for the first check')} · ${t('До 64 изменений с запуска панели. Интервал 5 минут. Краткие изменения могут не попасть в журнал.','Up to 64 changes since startup, sampled every 5 minutes. Brief changes may be missed.')}</p>
-   ${recent.length?`<div class="table-wrap"><table class="table"><thead><tr><th>${t('Время','Time')}</th><th>${t('Таблица','Table')}</th><th>${t('Строки','Lines')}</th></tr></thead><tbody>${recent.map(row=>`<tr><td>${E(date(row.at))}</td><td>${E(row.table.replace(/^rules/,t('Правила','Rules')).replace(/-([46])$/,' IPv$1'))}</td><td>${row.from===row.to?t('Изменилось содержимое','Content changed'):E(row.from)+' → '+E(row.to)}</td></tr>`).join('')}</tbody></table></div>`:''}
+   ${recent.length?`<div class="table-wrap"><table class="table"><thead><tr><th>${t('Время','Time')}</th><th>${t('Таблица','Table')}</th><th>${t('Строки','Lines')}</th></tr></thead><tbody>${recent.map(row=>`<tr><td>${E(date(row.at))}</td><td>${E(row.table.replace(/^rules/,t('Правила','Rules')).replace(/-([46])$/,' IPv$1'))}</td><td>${row.from===row.to?t('Изменилось содержимое','Content changed'):E(row.from)+' → '+E(row.to)}${Object.entries(row.components||{}).map(([id,delta])=>' · '+E(id)+' '+(delta>0?'+':'')+E(delta)).join('')}</td></tr>`).join('')}</tbody></table></div>`:''}
   </div>`;
  }
  function errorText(e){

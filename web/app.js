@@ -3525,3 +3525,81 @@ async function watchPanelUpdate(){
  }finally{if(updateWatcher===task)updateWatcher=null;}
 }
 if(panelUpdateTask)openUpdateStatus();
+
+// Column choices belong to this browser. Retain only layout fingerprints
+// and numeric indexes, never the contents of tables or client names.
+;(()=>{
+ const main=document.querySelector('#main'),drawer=document.querySelector('#appearance');
+ if(!main||!drawer)return;
+ const key='tsk.columns.v1',el=(name,text)=>{const e=document.createElement(name);if(text)e.textContent=text;return e};
+ let prefs={};
+ try{const p=JSON.parse(localStorage.getItem(key));if(p&&typeof p==='object'&&!Array.isArray(p))prefs=p}catch{}
+ const words=(ru,en)=>panelLanguage==='en'?en:ru;
+ const schemas=()=>{
+  const models=new Map();
+  for(const table of main.querySelectorAll('table.table')){
+   if(table.closest('dialog')||table.tHead?.rows.length!==1||!table.getClientRects().length)continue;
+   const cols=Array.from(table.tHead.rows[0].cells);
+   if(cols.length<4||cols.length>24||cols.some(c=>c.colSpan!==1||c.rowSpan!==1))continue;
+   const labels=cols.map(c=>c.textContent.trim().replace(/\s+/g,' '));
+   let signature=0;
+   for(const c of [page,...labels].join('\n'))signature=Math.imul(31,signature)+c.charCodeAt(0)|0;
+   const id='v'+(signature>>>0);
+   if(!models.has(id))models.set(id,{labels,tables:[]});
+   models.get(id).tables.push(table);
+  }
+  return models;
+ };
+ function render(){
+  main.querySelectorAll('[data-tsk-hidden]').forEach(x=>x.removeAttribute('data-tsk-hidden'));
+  if(!Object.keys(prefs).length)return;
+  for(const [id,{tables,labels}] of schemas()){
+   if(!Array.isArray(prefs[id]))continue;
+   for(const table of tables)for(const row of table.rows){
+    if(row.cells.length!==labels.length)continue;
+    for(const i of prefs[id])if(Number.isInteger(i)&&i>0&&i<labels.length-1&&labels[i])
+     row.cells[i].setAttribute('data-tsk-hidden','');
+   }
+  }
+ }
+ function update(id,hidden){
+  delete prefs[id];
+  if(hidden.length)prefs[id]=hidden;
+  for(const k of Object.keys(prefs).slice(0,-80))delete prefs[k];
+  try{localStorage.setItem(key,JSON.stringify(prefs))}catch{}
+  render();
+ }
+ function configure(){
+  drawer.querySelector('.drawer-columns')?.remove();
+  const box=el('details');box.className='drawer-columns';
+  box.append(el('summary',words('Столбцы таблиц','Table columns')));
+  for(const [id,{labels}] of schemas()){
+   const group=el('fieldset');group.append(el('legend',labels[0]||labels[1]));
+   const hidden=new Set(Array.isArray(prefs[id])?prefs[id]:[]);
+   for(let i=1;i<labels.length-1;i++){
+    if(!labels[i])continue;
+    const label=el('label'),input=el('input');input.type='checkbox';input.checked=!hidden.has(i);
+    input.onchange=()=>{if(input.checked)hidden.delete(i);else hidden.add(i);update(id,[...hidden])};
+    label.append(input,document.createTextNode(labels[i]));group.append(label);
+   }
+   if(group.children.length<2)continue;
+   const reset=el('button',words('Показать все','Show all'));reset.type='button';
+   reset.onclick=()=>{hidden.clear();update(id,[]);group.querySelectorAll('input').forEach(c=>c.checked=true)};
+   group.append(reset);box.append(group);
+  }
+  if(box.children.length>1)drawer.querySelector('.drawer-links')?.before(box);
+ }
+ document.querySelector('#theme')?.addEventListener('click',configure);
+ let frame=0;
+ function queue(){
+  if(!frame&&Object.keys(prefs).length)frame=requestAnimationFrame(()=>{frame=0;render()});
+ }
+ new MutationObserver(records=>{
+  if(!Object.keys(prefs).length)return;
+  for(const r of records)for(const node of r.addedNodes){
+   if(node.nodeType===1&&(node.matches('table,tr,tbody,thead')||node.querySelector('table'))){queue();return}
+  }
+ }).observe(main,{childList:true,subtree:true});
+ main.addEventListener('toggle',queue,true);
+ queue();
+})();

@@ -19,22 +19,45 @@ import (
 // Per-boot and per-network. No raw rule, host name, address or credential
 // survives an observation. Missing data can never mean an empty table.
 type ruleStamp struct {
-	sum   [32]byte
-	count int
+	sum        [32]byte
+	count      int
+	components [5]int
 }
 type ruleScan map[string]ruleStamp
 type ruleTimeline struct {
-	mu      sync.Mutex
-	realm   string
-	last    ruleScan
-	at      int64
-	changes []M
+	mu          sync.Mutex
+	realm       string
+	last        ruleScan
+	at          int64
+	changes     []M
+	diagnostics M
 }
 
 func (v ruleScan) capture(key, text string) {
-	v[key] = ruleStamp{sha256.Sum256([]byte(text)), strings.Count(strings.TrimSuffix(text, "\n"), "\n") + 1}
+	stamp := ruleStamp{sum: sha256.Sum256([]byte(text)), count: strings.Count(strings.TrimSuffix(text, "\n"), "\n") + 1}
+	if !strings.HasPrefix(key, "rules") {
+		for line := range strings.SplitSeq(text, "\n") {
+			fields := strings.Fields(line)
+			for i, tok := range fields {
+				if i > 0 && (fields[i-1] == "-A" || fields[i-1] == "-j" || fields[i-1] == "-N" || fields[i-1] == "-g") {
+					name := coexistComponent(tok)
+					if strings.HasPrefix(tok, "TSK_") || strings.HasPrefix(tok, "ts-") || strings.HasPrefix(tok, "TSK-") {
+						name = "tailscale"
+					}
+					if idx := slices.Index(ruleFamilies[:], name); idx >= 0 {
+						stamp.components[idx]++
+						break
+					}
+				}
+			}
+		}
+	}
+	v[key] = stamp
 }
-func (h *ruleTimeline) record(realm string, at int64, scan ruleScan) {
+
+var ruleFamilies = [...]string{"xkeen", "hydraroute", "neofit", "zerotier", "tailscale"}
+
+func (h *ruleTimeline) record(realm string, at int64, scan ruleScan, diagnostics ...M) {
 	if realm == "" || len(scan) == 0 {
 		return
 	}
@@ -57,12 +80,26 @@ func (h *ruleTimeline) record(realm string, at int64, scan ruleScan) {
 	for _, k := range keys {
 		cur := scan[k]
 		if old, ok := h.last[k]; ok && old != cur {
-			h.changes = append(h.changes, M{"at": at, "table": k, "from": old.count, "to": cur.count})
+			ev := M{"at": at, "table": k, "from": old.count, "to": cur.count}
+			components := map[string]int{}
+			for i, name := range ruleFamilies {
+				if delta := cur.components[i] - old.components[i]; delta != 0 {
+					components[name] = delta
+				}
+			}
+			if len(components) > 0 {
+				ev["components"] = components
+			}
+			h.changes = append(h.changes, ev)
 		}
 		h.last[k] = cur
 	}
 	if len(h.changes) > 64 {
 		h.changes = slices.Clone(h.changes[len(h.changes)-64:])
+	}
+	h.diagnostics = nil
+	if len(diagnostics) > 0 {
+		h.diagnostics = diagnostics[0]
 	}
 	h.at = at
 }
@@ -73,7 +110,11 @@ func (h *ruleTimeline) view(realm string) M {
 	if realm == "" || h.realm != realm {
 		return M{"at": 0, "tables": 0, "events": []M{}}
 	}
-	return M{"at": h.at, "tables": len(h.last), "events": append([]M{}, h.changes...)}
+	v := M{"at": h.at, "tables": len(h.last), "events": append([]M{}, h.changes...)}
+	if h.diagnostics != nil {
+		v["check"] = h.diagnostics
+	}
+	return v
 }
 
 // Reuse the read-only compatibility scanner. The periodic pass is independent of
@@ -221,6 +262,7 @@ func (s *Service) networkInsights(ctx context.Context, q M) (M, error) {
 	}
 	now := time.Now().Unix()
 	resources := h.insightView(now, period)
+	v["daily"] = h.daily.view(now)
 	v["resources"] = resources
 	v["continuity"] = h.links.view(resources["start"].(int64), now)
 	v["archive"] = h.archive.view()

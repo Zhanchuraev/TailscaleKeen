@@ -533,3 +533,102 @@ test('USB manager · folder action edits the matching WebDAV rule and filtering 
  assert.equal(await page.locator('[data-drive-peer]:visible').count(),2);
  assert.deepEqual(s.writes,[]);
 });
+
+for(const lang of ['en','ru'])test('USB plans · '+lang+' · preview, revision, version recovery, trash scope and narrow widths',async t=>{
+ const {page,s}=await open(t,lang);
+ const plans=[];
+ let revision='v1';
+ await page.route('**/api/usb-manager',route=>{
+  const q=route.request().postDataJSON();
+  if(!q.action.startsWith('plan-'))return route.fallback();
+  assert.equal(route.request().headers()['x-csrf-token'],'test');
+  if(q.action==='plan-list')return route.fulfill({json:{revision,plans}});
+  assert.equal(q.revision,revision);
+  if(q.action==='plan-preview')return route.fulfill({json:{proof:'review',count:2,bytes:9}});
+  s.writes.push(q);
+  if(q.action==='plan-save'){
+   assert.equal(q.proof,'review');
+   plans.push({...q.spec,id:'job1',status:'done',versions:[{name:'first <em>',at:1788000000,bytes:9}]});
+   revision='v2';
+   return route.fulfill({json:{revision,plans}});
+  }
+  return route.fulfill({json:{id:'saved',phase:'done',kind:'snapshot'}});
+ });
+ await page.locator(fm('more')).first().click();await page.click(fm('plan-new'));
+ await page.waitForSelector(fm('preview-plan'));
+ assert.equal(await page.inputValue(fm('plan-hours')),'0');
+ await page.selectOption(fm('plan-hours'),'24');
+ await page.click(fm('preview-plan'));await page.waitForSelector(fm('save-plan'));
+ await page.fill(fm('plan-label'),'Archive');
+ assert.equal(await page.isVisible(fm('save-plan')),false);
+ assert.deepEqual(s.writes,[]);
+ await page.click(fm('preview-plan'));await page.waitForSelector(fm('save-plan'));
+ const fits=async()=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector('#usb-manager dialog').scrollWidth<=document.querySelector('#usb-manager dialog').clientWidth),true);
+ for(const width of [320,390,1024,1440]){
+  await page.setViewportSize({width,height:820});
+  await page.evaluate(w=>document.documentElement.dataset.theme=w<420?'dark':'light',width);
+  await fits();
+ }
+ await page.locator(fm('save-plan')).evaluate(b=>{b.click();b.click()});
+ await page.waitForSelector(fm('plan-run'));
+ assert.deepEqual(s.writes,[{action:'plan-save',revision:'v1',proof:'review',confirm:true,spec:{kind:'backup',label:'Archive',volume,path:'',hours:24,days:0,source:{volume,path:folder.name,directory:true}}}]);
+ await page.keyboard.press('Escape');
+ await page.click(fm('plans'));await page.click('.fm-plan-card summary');
+ await page.setViewportSize({width:320,height:780});await fits();
+ assert.equal(await page.locator('#usb-manager em').count(),0);
+ page.once('dialog',d=>d.dismiss());
+ await page.click(fm('plan-remove'));
+ await page.click(fm('plan-clean'));
+ assert.equal(await page.inputValue(fm('plan-days')),'30');
+ await page.click(fm('preview-plan'));await page.waitForSelector(fm('save-plan'));await page.click(fm('cancel'));
+ assert.equal(s.writes.length,1);
+ await page.click('.fm-plan-card summary');
+ page.once('dialog',d=>d.accept());
+ await page.click(fm('version-restore'));await page.waitForSelector('#usb-manager dialog',{state:'hidden'});
+ assert.deepEqual(s.writes[1],{action:'plan-restore',id:'job1',revision:'v2',version:'first <em>',confirm:true});
+});
+
+test('USB plans · WebDAV permissions draft uses the exact saved version without granting access',async t=>{
+ const {page,s}=await open(t);
+ const name='Version-20261227';
+ await page.route('**/api/usb-manager',route=>{
+  if(route.request().postDataJSON().action!=='plan-list')return route.fallback();
+  return route.fulfill({json:{revision:'v',plans:[{id:'p',label:'Archive',kind:'backup',volume,path:'',source:{volume,path:'Photos'},versions:[{name,at:1788000000,bytes:42}]}]}});
+ });
+ await page.route('**/api/taildrive',r=>r.fulfill({json:{revision:'dav1',ip:'100.64.0.2',ready:true,suggest:{dav:18091},rules:[],peers:[{id:'p1',name:'test',ip:'100.64.0.5'}],native:{reason:'permission'}}}));
+ await page.route('**/api/share-usb-list',r=>r.fulfill({json:{volumes:[drive],path:name,entries:[]}}));
+ await page.click(fm('plans'));await page.click('.fm-plan-card summary');await page.click(fm('version-dav'));
+ await page.waitForSelector('#drive-edit form');
+ assert.equal(await page.inputValue('#drive-edit [name=title]'),name);
+ assert.equal(await page.isChecked('#drive-edit [name=enabled]'),false);
+ assert.equal(await page.inputValue('[data-right="0"]'),'');
+ assert.deepEqual(s.writes,[]);
+});
+
+test('USB plans · saved peer folders stay bound to the exact router and realm',async t=>{
+ const {page,s}=await open(t);
+ const source='router1',realm='b'.repeat(64),requests=[];
+ await page.route('**/api/fleet',r=>r.fulfill({json:{ready:true,realm,self:{id:'self'},peers:[{id:source,name:'Remote',status:'ready',online:true,extras:{files:true}}]}}));
+ await page.route('**/api/fleet-extra',r=>{
+  const q=r.request().postDataJSON();requests.push(q);
+  return r.fulfill({json:{volumes:[drive],path:q.params.path,directory_stamp:folder.stamp,entries:q.params.path?[]:[folder]}});
+ });
+ let plans=[];
+ await page.route('**/api/usb-manager',r=>{
+  const q=r.request().postDataJSON();
+  if(!q.action.startsWith('plan-'))return r.fallback();
+  if(q.action==='plan-preview')return r.fulfill({json:{proof:'review',count:1,bytes:0}});
+  if(q.action==='plan-save'){plans=[{...q.spec,id:'job1'}];s.writes.push(q)}
+  return r.fulfill({json:{revision:'v1',plans}});
+ });
+ await page.click(fm('fetch-peer'));await page.selectOption(fm('router'),source);
+ await page.click(fm('peer-drive'));await page.click(fm('peer-file'));
+ await page.click(fm('plan-source'));await page.selectOption(fm('plan-kind'),'shared');
+ assert.equal(await page.isVisible(fm('plan-hours')),false);
+ await page.click(fm('preview-plan'));await page.click(fm('save-plan'));await page.click(fm('plan-open'));
+ await page.waitForSelector(fm('plan-source'));
+ assert.deepEqual(s.writes[0].spec.source,{peer:source,realm,volume,path:folder.name,directory:true});
+ assert.equal(s.writes[0].spec.kind,'shared');
+ assert.equal(s.writes.length,1);
+ assert.deepEqual(requests.at(-1),{source,realm,kind:'files',params:{action:'list',volume,path:folder.name}});
+});

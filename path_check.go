@@ -568,6 +568,9 @@ func (s *Service) checkTrafficPath(ctx context.Context, data M) (M, error) {
 		paths = append(paths, ev.describe(ip, lookupTraffic(read, ev.source, ip), access, cause))
 	}
 	if q.source != "router" {
+		if s.state == liveState {
+			readObservedTraffic(ctx, q, ips, paths)
+		}
 		latest, err := netState(filepath.Join(s.state, "lan-access.json"))
 		if err != nil || !netEqual(config, latest) || fileExists(filepath.Join(s.state, "lan-access-pending.json")) {
 			return nil, E("changed", 409)

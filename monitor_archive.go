@@ -134,6 +134,7 @@ func (s *Service) openMonitorArchive(h *monitorHistory, now time.Time) {
 		return
 	}
 	dir := s.monitorArchiveDir(h.realm)
+	h.restoreDaily(dir, now)
 	if a.Devices {
 		h.archive.skipped += h.devices.restore(dir, h.realm, a.Revision, now)
 	}
@@ -274,6 +275,10 @@ func (s *Service) persistMonitor(h *monitorHistory, force bool) {
 		a.fault = true
 		return
 	}
+	if (force || a.saved/3600 != last/3600 || a.saved == 0 || a.fault) && writeJSON(dailyPath(dir), dailyFile{h.realm, a.Revision, h.daily}) != nil {
+		a.fault = true
+		return
+	}
 	a.saved = last
 	a.fault = false
 }
@@ -344,6 +349,9 @@ func (s *Service) setMonitorArchive(body M) (M, error) {
 	if enabled {
 		s.persistMonitor(h, true)
 	} else {
+		if err := os.Remove(dailyPath(dir)); err != nil && !os.IsNotExist(err) {
+			h.archive.fault = true
+		}
 		for i := int64(0); i < archiveHours; i++ {
 			path := archiveSlot(dir, i)
 			info, err := os.Lstat(path)

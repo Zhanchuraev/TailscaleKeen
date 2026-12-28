@@ -40,6 +40,9 @@
 #fleet-content .fleet-dot.up{background:var(--good)}
 #fleet-content .fleet-warning{color:var(--danger)}
 #fleet-content .fleet-control{max-width:760px;padding-bottom:24px}
+#fleet-content .fleet-sync{border:none;padding:0;min-width:0;margin:20px 0}
+#fleet-content .fleet-sync button,#fleet-content .fleet-sync details{margin:12px 0}
+#fleet-content .fleet-control .check-row span,#fleet-content .fleet-control p,#fleet-content .fleet-sync summary{min-width:0;overflow-wrap:anywhere}
 #fleet-content .fleet-control .section-heading{margin-bottom:20px}
 #fleet-content .fleet-control [data-control-info]:empty{display:none}
 #fleet-content .fleet-control .outlined-field{max-width:460px;margin:0 0 20px}

@@ -6,6 +6,16 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 7.0.0
+
+- **Route publishing**. Merge up to four TXT, GeoSite or GeoIP feeds. Review exclusions, overlaps and entries before saving. Updating an active list requires explicit opt-in.
+- **My routers**. Apply a policy to 1–16 clients, copy group policies and manage DNS. Unconfirmed local and remote network trials revert after two minutes.
+- **Files**. One-way folder synchronization with version history, scheduled copies, recovery into a new folder and optional trash retention. Only the owner can set up jobs.
+- **Diagnostics**. 90 days of daily summaries, per-list DNS counters, observed LAN connections and Netfilter changes by component. Use the gear menu to customize columns for the current page.
+- Keep a backup before upgrading. Installation grants no new permissions and enables no new automatic actions.
+
+[Subscriptions and diagnostics](docs/network-7.md) · [My routers](docs/fleet-center.md) · [USB backups](docs/usb-transfer.md)
+
 ## TailscaleKeen 6.0.0
 
 - **Route publishing**. Import GeoSite and GeoIP from a file or HTTPS. An opt-in TXT subscription can replace one active list on a schedule. Manual changes to its entries or policy require a fresh confirmation.

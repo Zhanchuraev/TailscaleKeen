@@ -26,6 +26,7 @@ const (
 type fleetThermalKey struct{}
 type fleetRecoveryKey struct{}
 type fleetPerformanceKey struct{}
+type fleetLANKey struct{}
 
 func (v *fleetReport) limitFeatures(ctx context.Context) {
 	if ctx.Value(fleetPerformanceKey{}) != true {
@@ -182,6 +183,9 @@ func (a *App) serveFleetPeer(r *http.Request) reply {
 		return no
 	}
 	ctx := r.Context()
+	if r.Header.Get("X-Fleet-LAN") == "1" {
+		ctx = context.WithValue(ctx, fleetLANKey{}, true)
+	}
 	if r.Header.Get("X-Fleet-Performance") == "1" {
 		ctx = context.WithValue(ctx, fleetPerformanceKey{}, true)
 	}
@@ -287,6 +291,14 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 	}
 	if q.Control != nil {
 		response.Control = s.runFleetControl(ctx, after, q, fresh)
+		// Old readers enforce a closed schema. Keep their network view and
+		// represent an advanced pending LAN change as a device trial.
+		if ctx.Value(fleetLANKey{}) != true {
+			delete(response.Control.Network, "access")
+			if p := response.Control.Pending; p != nil && (p.Action == "devices" || p.Action == "policy") {
+				p.Action = "device"
+			}
+		}
 		rp := jsonReply(200, response)
 		if len(rp.body) > fleetMaxReply {
 			return no
@@ -360,6 +372,7 @@ func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port in
 	req.Header.Set("X-Fleet-Recovery", "1")
 	req.Header.Set("X-Fleet-Performance", "1")
 	req.Header.Set("X-Fleet-Extras", "1")
+	req.Header.Set("X-Fleet-LAN", "1")
 	req.Header.Set("Content-Type", "application/json")
 	// RoundTrip never follows redirects and never retries this POST.
 	resp, e := transport.RoundTrip(req)

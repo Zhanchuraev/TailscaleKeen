@@ -23,22 +23,25 @@ type routeCopy struct {
 	Entries []string `json:"entries"`
 }
 type routeFeed struct {
-	Format string   `json:"format,omitempty"`
-	Group  string   `json:"group,omitempty"`
-	Kind   string   `json:"kind"` // url, pull, push, inbox
-	Peer   string   `json:"peer,omitempty"`
-	URL    string   `json:"url,omitempty"`
-	Names  []string `json:"names"`
-	Hours  int      `json:"hours"`
+	Extra   []feedSource `json:"extra,omitempty"`
+	Exclude []string     `json:"exclude,omitempty"`
+	Format  string       `json:"format,omitempty"`
+	Group   string       `json:"group,omitempty"`
+	Kind    string       `json:"kind"` // url, pull, push, inbox
+	Peer    string       `json:"peer,omitempty"`
+	URL     string       `json:"url,omitempty"`
+	Names   []string     `json:"names"`
+	Hours   int          `json:"hours"`
 }
 type routeDraft struct {
-	Bound        string      `json:"bound,omitempty"`
-	LinkedChange bool        `json:"linked_change,omitempty"`
-	Paused       bool        `json:"paused,omitempty"`
-	Spec         routeFeed   `json:"spec"`
-	Lists        []routeCopy `json:"lists"`
-	Changed      int64       `json:"changed"`
-	Failed       bool        `json:"failed,omitempty"`
+	History      []feedVersion `json:"history,omitempty"`
+	Bound        string        `json:"bound,omitempty"`
+	LinkedChange bool          `json:"linked_change,omitempty"`
+	Paused       bool          `json:"paused,omitempty"`
+	Spec         routeFeed     `json:"spec"`
+	Lists        []routeCopy   `json:"lists"`
+	Changed      int64         `json:"changed"`
+	Failed       bool          `json:"failed,omitempty"`
 }
 type routeBook struct {
 	Realm  string                `json:"realm"`
@@ -49,13 +52,19 @@ type routeBook struct {
 
 const (
 	routeSyncInvalid = "Проверьте источник, имена и содержимое списков."
-	routeFeedFailed  = "Список не загружен. Проверьте HTTPS, формат TXT и доступ к источнику."
+	routeFeedFailed  = "Список не загружен. Проверьте HTTPS, формат данных и доступ к источнику."
 	routeSyncBudget  = "До 16 заданий, 1 МиБ черновиков и 56 КиБ за обмен между роутерами."
 	routeSyncAccess  = "Для обмена владелец второго роутера должен разрешить этому узлу управление и обмен списками."
 )
 
 func (f routeFeed) id() string {
 	v := M{"kind": f.Kind, "peer": f.Peer, "url": f.URL, "names": f.Names}
+	if len(f.Extra) > 0 {
+		v["extra"] = f.Extra
+	}
+	if len(f.Exclude) > 0 {
+		v["exclude"] = f.Exclude
+	}
 	if f.Format != "" {
 		v["format"] = f.Format
 		v["group"] = f.Group
@@ -63,6 +72,9 @@ func (f routeFeed) id() string {
 	return policyRevision(v)
 }
 func (f routeFeed) valid(self string) bool {
+	if !f.validParts() {
+		return false
+	}
 	if f.Format != "" || f.Group != "" {
 		if f.Kind != "url" || f.Format != "geoip" && f.Format != "geosite" || !geoName.MatchString(f.Group) {
 			return false
@@ -129,7 +141,7 @@ func (b routeBook) valid(self string) bool {
 		if d.Bound != "" && (!serviceScopeRE.MatchString(d.Bound) || d.Spec.Kind != "url" || d.Spec.Hours == 0) {
 			return false
 		}
-		if d.Spec.id() != k || !d.Spec.valid(self) || !validCopies(d.Lists, d.Spec.Names) {
+		if d.Spec.id() != k || !d.Spec.valid(self) || !validCopies(d.Lists, d.Spec.Names) || !d.historyValid() {
 			return false
 		}
 	}
@@ -385,7 +397,7 @@ func (s *Service) routeTransfer(ctx context.Context, snap M, f routeFeed, send b
 	var err error
 	switch f.Kind {
 	case "url":
-		rows, err = routeText(ctx, f)
+		rows, err = collectFeeds(ctx, f, routeText)
 	case "pull":
 		var out M
 		out, err = s.routePeer(ctx, snap, f.Peer, M{"action": "read", "names": f.Names})
@@ -462,6 +474,8 @@ func (s *Service) routeSync(ctx context.Context, p M) (M, error) {
 	}
 	self := idOf(gm(snap, "self"))
 	switch op {
+	case "versions":
+		return M{"versions": s.catalogs.get(lanPeerRealm(snap)), "realm": b.Realm}, nil
 	case "view":
 		peers, choices := fleetCandidates(snap, acl)
 		managers := []M{}
@@ -505,6 +519,13 @@ func (s *Service) routeSync(ctx context.Context, p M) (M, error) {
 			return nil, E(fleetStale, 409)
 		}
 		b.ACL = stamp
+	case "restore":
+		if len(p) != 5 || !gb(p, "confirm") {
+			return nil, E(routeSyncInvalid)
+		}
+		if e := b.restoreFeed(gs(p, "id"), gs(p, "version")); e != nil {
+			return nil, e
+		}
 	case "follow", "unfollow":
 		key := gs(p, "id")
 		d, ok := b.Drafts[key]
@@ -519,7 +540,7 @@ func (s *Service) routeSync(ctx context.Context, p M) (M, error) {
 			if err != nil {
 				return nil, err
 			}
-			if d.Failed || d.Spec.Format != "" || !autoRouteReady(snap) {
+			if d.Failed || !autoRouteReady(snap) {
 				return nil, E(routeSyncInvalid)
 			}
 			for _, other := range b.Drafts {
@@ -554,11 +575,18 @@ func (s *Service) routeSync(ctx context.Context, p M) (M, error) {
 			op == "preview" && len(p) != 3 {
 			return nil, E(routeSyncInvalid)
 		}
+		if f.Kind == "url" {
+			for id, other := range b.Drafts {
+				if id != f.id() && other.Bound != "" && strings.EqualFold(other.Spec.Names[0], f.Names[0]) {
+					return nil, E("Сначала отключите автозамену прежней подписки с этим именем.", 409)
+				}
+			}
+		}
 		rows, sum, e := s.routeTransfer(ctx, snap, f, false, gs(p, "receipt"))
 		if e != nil {
 			return nil, e
 		}
-		b.Drafts[f.id()] = routeDraft{Spec: f, Lists: rows, Changed: time.Now().Unix()}
+		b.remember(f.id(), routeDraft{Spec: f, Lists: rows, Changed: time.Now().Unix()})
 		if !b.valid(self) {
 			return nil, E(routeSyncBudget)
 		}
@@ -655,7 +683,7 @@ func (s *Service) checkRouteSync(parent context.Context, now time.Time, due map[
 			d.Changed = now.Unix()
 			d.Failed = false
 		}
-		b.Drafts[key] = d
+		b.remember(key, d)
 		if err = s.writeRouteBook(snap, b); err != nil {
 			s.event("route_sync_error", M{})
 			return

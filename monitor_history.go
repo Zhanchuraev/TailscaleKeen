@@ -34,6 +34,7 @@ type monitorHistory struct {
 	realm, target string
 	generation    uint64
 	events        monitorEvents
+	daily         dailyWindow
 	points        []monitorPoint
 	next          int
 	prev          monitorCounters
@@ -81,6 +82,9 @@ func (h *monitorHistory) add(at time.Time, p monitorPoint, counts monitorCounter
 	if !h.last.IsZero() && (wall <= 0 || wall > 7*86400) {
 		h.next = 0
 		h.points = nil
+		if wall <= 0 {
+			h.daily = dailyWindow{}
+		}
 		h.events = monitorEvents{}
 		h.links = linkJournal{}
 	}
@@ -97,6 +101,7 @@ func (h *monitorHistory) add(at time.Time, p monitorPoint, counts monitorCounter
 // Start with an hour of storage. Grow on demand, bounding the final backing
 // array at exactly one week even when append would reserve spare capacity.
 func (h *monitorHistory) appendPoint(p monitorPoint) {
+	h.daily.add(p.at, p.resources)
 	if len(h.points) < monitorCapacity {
 		if len(h.points) == cap(h.points) {
 			grown := make([]monitorPoint, len(h.points), min(monitorCapacity, max(64, 2*len(h.points))))

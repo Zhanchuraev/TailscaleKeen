@@ -44,7 +44,7 @@ type fleetControlResponse struct {
 
 func fleetNetworkAction(a string) bool {
 	switch a {
-	case "routes", "device", "list", "settings":
+	case "routes", "device", "list", "settings", "devices", "policy":
 		return true
 	}
 	return false
@@ -195,7 +195,6 @@ func (s *Service) fleetViewOnce(ctx context.Context, p M) (M, error) {
 	id := gs(p, "source")
 	var v *fleetControlResponse
 	if id == idOf(gm(snap, "self")) {
-		// This is a read-only source for copying selected preferences.
 		v = s.fleetControlSnapshot(snap, id, "")
 	} else {
 		v, e = s.fleetRemote(ctx, snap, id, fleetControlCommand{Step: "read"})
@@ -222,7 +221,15 @@ func (s *Service) fleetDecision(ctx context.Context, p M) (M, error) {
 	if e != nil || lanPeerRealm(snap) != gs(p, "realm") {
 		return nil, E(fleetStale, 409)
 	}
-	_, e = s.fleetRemote(ctx, snap, gs(p, "source"), fleetControlCommand{Step: step, ID: gs(p, "id")})
+	id := gs(p, "source")
+	if !lanPeerID.MatchString(id) {
+		return nil, E(fleetStale, 409)
+	}
+	if id == idOf(gm(snap, "self")) {
+		e = s.fleetLocalDecision(ctx, p, id)
+	} else {
+		_, e = s.fleetRemote(ctx, snap, id, fleetControlCommand{Step: step, ID: gs(p, "id")})
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -235,14 +242,33 @@ func (s *Service) planFleetControl(p, snap, record, preview M) error {
 		return E(fleetStale, 409)
 	}
 	cmd := fleetControlCommand{Step: "plan", Action: gs(p, "action"), Values: gm(p, "values"), Revision: gs(p, "revision")}
-	v, e := s.fleetRemote(context.Background(), snap, id, cmd)
-	if e != nil {
-		return e
+	if !cmd.valid() {
+		return E(fleetNetInvalid)
+	}
+	var e error
+	if cmd.Action == "policy" {
+		cmd.Values, e = s.fleetCopyPolicy(snap, p)
+		if e != nil {
+			return e
+		}
+		record["fleet_policy"] = policyRevision(cmd.Values)
 	}
 	_, known := lanServicePeerRows(snap)
 	addr := catalogPeer(snap, id).String()
+	name := known[id]
+	var v *fleetControlResponse
+	if id == idOf(gm(snap, "self")) {
+		addr, name = listIP(gm(snap, "self")).String(), "Этот роутер"
+		record["fleet_local"] = true
+		v, e = s.fleetLocalControl(id, gs(p, "realm"), addr, cmd)
+	} else {
+		v, e = s.fleetRemote(context.Background(), snap, id, cmd)
+	}
+	if e != nil {
+		return e
+	}
 	record["fleet_peer"], record["fleet_ticket"], record["fleet_trial"] = addr, v.Ticket, v.Trial
-	preview["changes"] = append([]M{{"name": "Роутер", "before": known[id], "after": addr}}, v.Changes...)
+	preview["changes"] = append([]M{{"name": "Роутер", "before": name, "after": addr}}, v.Changes...)
 	preview["message"] = fleetControlCheck
 	if v.Trial {
 		preview["message"] = fleetControlTrial
@@ -258,10 +284,24 @@ func (s *Service) applyFleetControl(record M) (any, error) {
 	snap, e := s.ts.snapshot(true)
 	id := gs(gm(record, "params"), "source")
 	ip, e2 := netip.ParseAddr(gs(record, "fleet_peer"))
-	if e != nil || e2 != nil || lanPeerRealm(snap) != gs(record, "realm") || catalogPeer(snap, id) != ip {
+	if e != nil || e2 != nil || lanPeerRealm(snap) != gs(record, "realm") {
 		return nil, E(fleetStale, 409)
 	}
-	v, e := s.fleetRemote(context.Background(), snap, id, fleetControlCommand{Step: "apply", ID: gs(record, "fleet_ticket")})
+	if gs(gm(record, "params"), "action") == "policy" {
+		values, err := s.fleetCopyPolicy(snap, gm(record, "params"))
+		if err != nil || policyRevision(values) != gs(record, "fleet_policy") {
+			return nil, E(fleetStale, 409)
+		}
+	}
+	cmd := fleetControlCommand{Step: "apply", ID: gs(record, "fleet_ticket")}
+	var v *fleetControlResponse
+	if gb(record, "fleet_local") {
+		v, e = s.fleetLocalControl(id, gs(record, "realm"), ip.String(), cmd)
+	} else if catalogPeer(snap, id) == ip {
+		v, e = s.fleetRemote(context.Background(), snap, id, cmd)
+	} else {
+		return nil, E(fleetStale, 409)
+	}
 	if e != nil {
 		return nil, e
 	}

@@ -125,7 +125,18 @@ func (s *Service) fleetNetDevicePlan(snap, values, record, undo M) ([]M, error) 
 	if lanDynamic(prior) && gs(prior, "peer_realm") != lanPeerRealm(snap) {
 		return nil, E(lanChangedRealm, 409)
 	}
-	patch, changes, e := fleetNetDevicePatch(prior, values)
+	var patch M
+	var changes []M
+	var e error
+	switch gs(undo, "kind") {
+	case "devices":
+		patch, changes, e = fleetBatchPatch(prior, values)
+	case "policy":
+		patch, changes, e = fleetPolicyPatch(prior, snap, values)
+		record["policy_patch"] = values
+	default:
+		patch, changes, e = fleetNetDevicePatch(prior, values)
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -139,6 +150,9 @@ func (s *Service) fleetNetDevicePlan(snap, values, record, undo M) ([]M, error) 
 	if e != nil {
 		return nil, e
 	}
+	if !netEqual(prior["public_primary"], next["public_primary"]) {
+		return nil, E(fleetStale, 409)
+	}
 	record["action"] = "lan_access"
 	record["params"] = patch
 	record["revision"] = lanRevision(prior)
@@ -146,6 +160,9 @@ func (s *Service) fleetNetDevicePlan(snap, values, record, undo M) ([]M, error) 
 	// A restoring peer may be offline, so undo cannot depend on a new lookup.
 	undo["prior"] = prior
 	undo["expected"] = policyRevision(fleetNetDeviceInput(next))
+	undo["primary_revision"] = policyRevision(M{"primary": next["public_primary"]})
+	record["lan_expected"] = undo["expected"]
+	record["primary_revision"] = undo["primary_revision"]
 	accepted := gb(gm(snap, "prefs"), "RouteAll")
 	restore, ok := prior["restore_accept_routes"].(bool)
 	if !ok || lanDenyOnly(prior) {
@@ -175,6 +192,9 @@ func (s *Service) fleetNetDeviceRestore(snap, undo M) error {
 	actual := n.lanCurrent()
 	if lanRevision(actual) == lanRevision(before) {
 		return nil
+	}
+	if rev := gs(undo, "primary_revision"); rev != "" && rev != policyRevision(M{"primary": actual["public_primary"]}) {
+		return E(fleetStale, 409)
 	}
 	if policyRevision(fleetNetDeviceInput(actual)) != gs(undo, "expected") {
 		return E(fleetStale, 409)

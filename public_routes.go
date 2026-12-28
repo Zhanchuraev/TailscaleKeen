@@ -389,6 +389,7 @@ func (s *Service) applyPublicMode(record M, restoreOnly bool) (M, error) {
 		}
 		return nil, E(publicUnknown, 502)
 	}
+	s.catalogs.retain(lanPeerRealm(snap), cfg["catalog"], after["catalog"])
 	return M{"saved": true, "count": len(prefixes)}, nil
 }
 

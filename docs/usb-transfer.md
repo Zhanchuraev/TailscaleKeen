@@ -44,7 +44,29 @@ Choose **Actions → Device permissions** beside a folder. The panel opens the e
 
 **Disk space** shows filesystem usage and free space. Writable space accounts for a reserve of 8 MiB, or 240 MiB on the Entware drive. On request the panel identifies up to eight largest visible files in the current folder and its subfolders. The scan covers up to 2,048 directory entries within five seconds. Open a subfolder to refine a partial result.
 
-Select a file name to go to its folder. Choose which items to move to trash and confirm permanent deletion separately under **Trash and downloads**. File sizes are logical and can differ from actual space reclaimed. Nothing is deleted automatically.
+Select a file name to go to its folder. Choose which items to move to trash and confirm permanent deletion separately under **Trash and downloads**. File sizes are logical and can differ from actual space reclaimed. Automatic cleanup is off by default.
+
+## Backups and shared folders
+
+The panel owner can save up to 12 plans under **Files → File manager → Backups and shared folders**. Upgrading the panel enables no plans. Select **Preview**, check the source, destination and schedule, then select **Confirm**. Reopen the form if anything changes during review.
+
+- **Local backup.** On a file or folder select **Actions → Backups and versions**. Choose a drive and an existing folder. Leave the path empty for the root of a regular drive. Use a private destination outside the source. Pick a separate drive to protect against drive failure.
+- **Folder sync.** On the receiving router select **From another router** and open the source folder. Select **Sync or add shared folder**. The panel checks the existing USB grant, network profile, peer identity and drive ID. Sync is one-way. When source entries or metadata change, the receiver saves a full new version in a separate folder. Versions include files and folders visible to the manager. Changes and deletions at the receiver never propagate upstream. Avoid reciprocal plans targeting a source folder.
+- **Shared folder.** In the same form select **Shared folder**. Save folders on several routers under different names. **Browse on router** checks access again and shows live contents. Copy selected items to the current drive. These shortcuts leave WebDAV permissions unchanged and create no mounts or public links.
+
+Backup and sync default to manual runs. With a 1, 6, 24 or 168 hour interval, a plan becomes due on confirmation. The panel checks schedules once per minute and starts one plan at a time. Busy drives can delay the start. Schedules survive restarts and continue after sign-out. Manual runs and restores use the current session’s queue. You can pause a schedule or stop a running job.
+
+### Version history and recovery
+
+Each run can copy up to 512 items and 2 GiB in 30 minutes. At 12 versions or 8 GiB per plan, further copies pause. Existing versions stay on disk. To start a new history, check the copies, remove the plan and create a new one. **Remove plan** clears its settings and history entries. The actual folders stay on disk.
+
+Use **Open latest version** or expand **Version history**. To recover one file, open the desired version and download the file. **Restore to new folder** checks the SHA-256 digest of the contents and creates a sibling folder starting with `Restore-`. The original stays in place. After a lost connection or restart check the destination and plan status before retrying.
+
+**WebDAV permissions** opens a separate permissions form for the selected version. Check the path and devices. Choose **Read** if recipients only need to view the files. Changes require separate confirmation. New versions do not inherit that rule.
+
+### Automatic trash cleanup
+
+Open the relevant folder and select **Backups and shared folders → Automatic trash cleanup**. Choose 7, 30 or 90 days and confirm. The panel checks only this folder’s trash once a day. Retention starts when the panel first observes an item and restarts if the contents change. One check removes up to eight expired entries and scans up to 512 objects. **Expired items are deleted permanently**, including the contents of trashed folders. Live files, incomplete uploads and trash in other folders stay untouched. Pause or remove the plan to disable cleanup.
 
 ## ZIP and trash
 

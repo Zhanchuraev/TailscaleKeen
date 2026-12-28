@@ -49,6 +49,21 @@ func (a *App) serveUSBManager(w http.ResponseWriter, r *http.Request, disks func
 			fail(err)
 			return
 		}
+		if strings.HasPrefix(gs(p, "action"), "plan-") {
+			if session.role != "owner" {
+				fail(E("Недостаточно прав", 403))
+				return
+			}
+			short, stop := context.WithTimeout(ctx, 40*time.Second)
+			defer stop()
+			result, e := a.usbPlanAction(short, session, p, disks)
+			if e != nil {
+				fail(e)
+				return
+			}
+			a.write(w, r, jsonReply(200, result))
+			return
+		}
 		if strings.HasPrefix(gs(p, "action"), "fetch-") {
 			result, e := a.usbFetch.state(session.publicID, p)
 			if e != nil {

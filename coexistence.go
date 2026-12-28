@@ -393,7 +393,7 @@ func (s *Service) scanRuleState(ctx context.Context, routing M, realm string) M 
 		}
 	}
 	if ctx.Err() == nil {
-		s.ruleHistory.record(realm, started, stamps)
+		s.ruleHistory.record(realm, started, stamps, M{"findings": scan.hits, "effects": scan.effects, "partial": len(scan.unread) > 0})
 	}
 	return M{"components": scan.signs, "effects": scan.effects, "overlay_prefixes": scan.overlay, "findings": scan.hits, "unread": scan.unread}
 }

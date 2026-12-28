@@ -101,3 +101,20 @@
 @media(prefers-reduced-motion:reduce){
  #main :is(.page-index,details,button,.tr-result,summary),#nav a{transition:none}
 }
+
+#main table.table :is(th,td)[data-tsk-hidden] {display:none!important}
+.settings-drawer .drawer-columns{margin:0 0 16px;flex:none;min-width:0}
+.drawer-columns summary{cursor:pointer;line-height:32px;color:var(--primary)}
+.drawer-columns fieldset{margin:8px 0;min-width:0;border:0;padding:0}
+.drawer-columns legend{font-weight:600;overflow-wrap:anywhere;padding:0}
+.settings-drawer .drawer-columns label{display:flex;align-items:center;gap:12px;min-height:36px;margin:0;cursor:pointer;overflow-wrap:anywhere}
+.drawer-columns input[type=checkbox]{width:18px;height:18px;flex:none}
+.drawer-columns button{margin:8px 0}
+.sync-merge{margin:12px 0}
+.sync-merge summary,[data-sync-versions] summary{cursor:pointer;padding:8px 0}
+@media(max-width:760px){
+ .drawer-columns summary,.settings-drawer .drawer-columns label,.drawer-columns button{min-height:44px}
+ .route-sync :is(label,details,summary,textarea){min-width:0;max-width:100%;overflow-wrap:anywhere}
+ .route-sync :is(summary,button){min-height:44px;align-content:center}
+ .route-sync .route-sync-grid{display:grid;grid-template-columns:minmax(0,1fr)}
+}

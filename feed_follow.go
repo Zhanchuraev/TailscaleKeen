@@ -21,7 +21,7 @@ func feedBinding(pub M, list routeCopy) string {
 	return ""
 }
 func feedUpdate(pub M, d routeDraft) (M, string, error) {
-	if d.Bound == "" || d.Paused || d.Failed || d.Spec.Kind != "url" || d.Spec.Format != "" || d.Spec.Hours == 0 || !validCopies(d.Lists, d.Spec.Names) || len(d.Lists) != 1 || gb(pub, "pending") || gb(pub, "drift") || gb(pub, "degraded") {
+	if d.Bound == "" || d.Paused || d.Failed || d.Spec.Kind != "url" || !d.Spec.valid("") || d.Spec.Hours == 0 || !validCopies(d.Lists, d.Spec.Names) || len(d.Lists) != 1 || gb(pub, "pending") || gb(pub, "drift") || gb(pub, "degraded") {
 		return nil, "", E(feedConflict, 409)
 	}
 	entries := d.Lists[0].Entries

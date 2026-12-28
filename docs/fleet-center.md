@@ -20,6 +20,26 @@ In **Group settings**, select remote routers with administrator access, choose t
 
 Click **Review changes** to see differences by router. Choose **Apply in sequence** and confirm or undo each trial. Before each new plan, the panel verifies the four source settings again. Mismatches, lost connectivity or pending trials stop the queue. Previously confirmed changes remain in place. Leaving the page stops the queue. Nothing runs in the background.
 
+## Network trials and automatic rollback
+
+Open **My routers**, choose a router and select **Manage**. Remote network edits require **Router administrator**. Starting with 7.0.0 you can also run a trial on the managing router itself. The trial covers Tailscale settings, exit node selection, private subnets, list toggles, access policies and LAN edits in this section.
+
+Review the plan before applying. Reopen the panel, check the intended service from a client and choose **Keep changes** within two minutes or **Undo changes**. If the connection drops or the page closes without confirmation, the target router attempts to restore its previous settings. Its private rollback journal survives a panel restart. Check the target directly if the profile changed, another edit conflicts or restoration failed. Check the outcome before retrying. Other panel editors retain their own apply procedures.
+
+### LAN clients and policies
+
+In **Batch LAN access**, select one operation and clients on one router. Every selected IPv4 and MAC pair must pass validation. Denying access clears individual subnet assignments, sources, lists and DNS. Groups and individual limits remain in place. **All subnets** also includes future Tailscale subnets.
+
+In **Copy access policy**, choose a source router and an external route group. Compatible 7.0.0 panels recheck access and the source revision at preview and apply. The name, route sources, list filters and DNS flag are copied. The receiving router must be able to reach each route source on Tailscale. Choose ungrouped local clients for a new group. Updating an existing group requires an exact name match and all explicitly selected local members. Broad groups, subnets and exclusions can serve as sources only. IPs, MACs, segments, priorities, schedules and administrative grants stay local.
+
+### DNS
+
+The **DNS** tab compares Tailscale DNS acceptance and individual LAN list DNS rules. Choose **Manage** for one router or use **Group settings** to change DNS acceptance across routers. Clients with individual named lists can enable or disable DNS on port 42588 together. Check DNS forwarding separately on each client. Secure resolver configuration on port 42587 remains available only to the respective panel owner.
+
+### List exchange
+
+As the managing panel owner, open **Manage → Route list exchange** on a remote router. That router must grant the managing node both administrator access and separate list exchange permission. Pick a direction, choose one transfer or a 1, 6 or 24 hour interval, then review the names and entries. Confirmation saves a draft of up to 56 KiB and schedules refreshes if selected. Active publications stay unchanged. Review drafts and stop jobs under **Route publication**. Check both panels after a lost response before retrying.
+
 ## Journal
 
 The **Journal** tab combines recent alerts, network events and management entries, including Wake-on-LAN requests and update starts. Filter by router, category and time or search by name. Time filters apply to the available entries. History depends on the local logs. Remote journals require a compatible panel and administrator access. The shared journal receives only the management event type and time.

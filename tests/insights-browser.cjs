@@ -13,7 +13,8 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1440]])test('connection t
    resources:{start:1700000000,step:60,hints:['cpu','delay'],peak:750,mean:700,latest:740,samples:4,attempts:5,answers:5,points:[700,750,null,740]},
    continuity:{providers:[{name:'WAN <img>',connected:1,samples:2,drops:1}],changes:[{at:1700000001,name:'Test',from:'direct',to:'derp'}]},
    outages:{samples:2,offline:1,drops:1,gaps:0,invalid:0},
-   rules:{at:1700000010,events:[{at:1700000001,table:'mangle-4',from:15,to:16},{at:1700000005,table:'filter-6',from:8,to:8}]}
+   daily:[{day:1699920000,samples:17,temp:420,peak:520,cpu:250,busy:3100,ram:5400,memory:5710}],
+   rules:{at:1700000010,check:{findings:{dns:1},effects:{hydraroute:['mark']},partial:true},events:[{at:1700000001,table:'mangle-4',from:15,to:16,components:{hydraroute:1}},{at:1700000005,table:'filter-6',from:8,to:8}]}
   }});
  });
  assert.equal(calls.length,0);
@@ -24,9 +25,12 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1440]])test('connection t
  assert.equal(await page.locator('#insight-result img').count(),0);
  assert.equal(await page.locator('#insight-result [data-site-advice] li').count(),2);
  await page.click('#insight-refresh');
- await page.waitForSelector('#insight-log table');
+ await page.waitForSelector('#insight-log table:visible');
  assert.equal(await page.locator('.thermal-bars rect').count(),3);
  assert.match(await page.innerText('#insight-log'),/mangle IPv4/);
+ assert.match(await page.innerText('#insight-log'),/hydraroute \+1/);
+ await page.click('#insight-log details:has(table) > summary');
+ assert.match(await page.innerText('#insight-log'),/42 °C \/ 52 °C/);
  assert.match(await page.innerText('[data-continuity]'),/Direct → DERP/);
  assert.equal(await page.locator('[data-continuity] img').count(),0);
  await page.selectOption('#insight-period','week');

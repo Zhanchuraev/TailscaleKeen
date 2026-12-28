@@ -68,3 +68,19 @@
 #usb-manager [data-fm=locate] {flex:none;white-space:normal;height:auto;gap:6px}
 #usb-manager [data-fm=usage] h3 {margin-top:22px}
 #usb-manager .fm-trash .actions {flex-wrap:wrap}
+#usb-manager .fm-plans {margin-block:16px;min-width:0}
+#usb-manager .fm-plans [hidden] {display:none!important}
+#usb-manager .fm-plans[aria-busy=true] {opacity:.72}
+#usb-manager .fm-plans .actions {display:flex;gap:8px 14px;margin:12px 0}
+#usb-manager .fm-plans button {white-space:normal;height:auto;min-height:36px;max-width:100%;overflow-wrap:anywhere}
+#usb-manager .fm-plans [data-fm=details] label {display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-block:12px}
+#usb-manager .fm-plans input,#usb-manager .fm-plans select {width:100%;min-width:0}
+#usb-manager .fm-plan-card {padding-block:14px;border-top:1px solid var(--line);line-height:1.45}
+#usb-manager .fm-plan-card h3 {margin:0 0 6px}
+#usb-manager .fm-plan-card summary {cursor:pointer;color:var(--blue)}
+#usb-manager .fm-plan-card details {margin-top:8px}
+#usb-manager .fm-version {border-top:1px solid var(--line);padding-block:10px}
+#usb-manager .fm-version small {display:block}
+#usb-manager .fm-version .actions {margin:2px 0}
+#usb-manager [data-fm=plan-source] {height:auto;min-height:40px;white-space:normal}
+#usb-manager .fm-toolbar [data-fm=plans] {height:auto;min-height:40px;white-space:normal;max-width:100%}

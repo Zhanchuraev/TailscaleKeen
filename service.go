@@ -22,6 +22,7 @@ type Plan struct {
 
 type Service struct {
 	tools       toolRuntime
+	catalogs    catalogUndo
 	routeSyncMu sync.Mutex
 	ruleHistory ruleTimeline
 	pathChoice  pathChoiceRuntime
