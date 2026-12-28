@@ -26,6 +26,20 @@ func (r probeRule) allowed(ids []string) bool {
 }
 func (r probeRule) eligible(ids []string) bool { return len(ids) > 0 && r.allowed(ids) }
 
+// Keep the configured order after a peer stops sharing its list. Only
+// probe the remaining pairs, without promoting a peer to a new slot.
+func (r probeRule) measureGranted(ctx context.Context, ids []string, probe func(context.Context, string, string) routeTiming) map[string]routeTiming {
+	if !slices.ContainsFunc(r.sources()[1:], func(id string) bool { return slices.Contains(ids, id) }) {
+		return nil
+	}
+	return r.measure(ctx, func(ctx context.Context, id, host string) routeTiming {
+		if id != r.Primary && !slices.Contains(ids, id) {
+			return routeTiming{State: "unknown"}
+		}
+		return probe(ctx, id, host)
+	})
+}
+
 func (r probeRule) measure(ctx context.Context, probe func(context.Context, string, string) routeTiming) map[string]routeTiming {
 	bounded, cancel := context.WithTimeout(ctx, 13*time.Second)
 	defer cancel()

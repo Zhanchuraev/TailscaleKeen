@@ -1,7 +1,7 @@
 'use strict';
 
-// Keep the queue in this view. Only the current router has a ticket or a
-// trial. Leaving the view never commits a trial and never starts another one.
+// The ordinary queue has one trial at a time. Site-to-Site holds both
+// leases until the reviewed pair is explicitly confirmed or undone.
 const fleetBatch=(()=>{
  const t=serveText;
  const fields=['accept_dns','accept_routes','snat','stateful'];
@@ -14,7 +14,7 @@ const fleetBatch=(()=>{
  const waiting=t('В очереди','Queued');
  const id32=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
  const eligible=node=>node.online&&node.status==='ready'&&node.role==='admin';
- const same=(settings,expected)=>Object.keys(expected).every(k=>settings[k]===expected[k]);
+ const same=(settings,expected)=>!!settings&&Object.keys(expected).every(k=>settings[k]===expected[k]);
  const trialOK=p=>p?.owner===true&&id32(p.id)&&p.action==='settings'&&p.failed===false&&
   Number.isInteger(p.seconds)&&p.seconds>0&&p.seconds<=120;
  const label=node=>[node.name||node.id,node.ip].join(' · ');
@@ -179,6 +179,7 @@ const fleetBatch=(()=>{
     verifySite(row,v);
     if(!row.trial){if(v.pending)throw Error(busy);continue}
     if(!trialOK(v.pending)||v.pending.id!==row.trial||Date.now()>=row.deadline)throw Error(uncertain);
+    row.deadline=Math.min(row.deadline,Date.now()+v.pending.seconds*1000);
    }
   }
   async function applySites(){
@@ -205,7 +206,7 @@ const fleetBatch=(()=>{
     }
     await checkSites();
     phase='site-trial';
-    showSites(t('Проверьте связь с обеих площадок. До автоматического возврата','Check connectivity at both sites. Automatic rollback in'),
+    showSites(t('Проверьте связь с обеих площадок. Подтвердите с запасом в 25 секунд. До автоматического возврата','Check both sites. Allow 25 seconds to confirm. Automatic rollback in'),
      button('site-keep',t('Подтвердить обе стороны','Confirm both sites'),true)+button('site-undo',t('Отменить','Undo')),true);
     const deadline=Math.min(...pair.filter(r=>r.trial).map(r=>r.deadline));
     const tick=()=>{
@@ -221,20 +222,35 @@ const fleetBatch=(()=>{
   async function finishSites(keep,error){
    if(!active()||!['site-trial','site-apply'].includes(phase))return;
    phase='site-finishing';clearInterval(clock);showSites(t('Сверяю результат…','Verifying result…'));
-   if(keep)try{await checkSites()}catch(e){error=e;keep=false}
+   if(keep)try{
+    await checkSites();
+    if(pair.some(r=>r.trial&&Date.now()+25000>=r.deadline)){
+     throw Error(t('Мало времени на подтверждение обеих сторон. Запрошена отмена.','Insufficient time to confirm both sites. Requested rollback.'));
+    }
+   }catch(e){error=e;keep=false}
+   let sent=false;
    for(const row of pair){
     if(!active()||!row.trial)continue;
     current=row;
     try{
-     if(keep&&Date.now()+2000>=row.deadline){keep=false;error=Error(uncertain)}
-     const answer=await request('/api/fleet-decision',{...scope(row),id:row.trial,decision:keep?'confirm':'undo'});
+     sent=sent||keep;
+     const answer=await request('/api/fleet-decision',{...scope(row),id:row.trial,decision:keep?'confirm':'undo'},keep?11000:45000);
      if(answer?.ok!==true)throw Error(uncertain);
-     const v=await read(row);
-     if(v.pending)throw Error(uncertain);
-     verifySite(row,v,!keep);
-     row.status=keep?t('Сохранено','Saved'):t('Возвращено','Reverted');
+     row.confirmed=keep;
     }catch(e){row.status=uncertain;error=e;keep=false}
    }
+   // Readback can be slow. Do not spend the other lease waiting for it.
+   for(const row of pair){
+    if(!active()||row.confirmed===undefined)continue;
+    current=row;
+    try{
+     const v=await read(row);
+     if(v.pending)throw Error(uncertain);
+     verifySite(row,v,!row.confirmed);
+     row.status=row.confirmed?t('Сохранено','Saved'):t('Возвращено','Reverted');
+    }catch(e){row.status=uncertain;error=e}
+   }
+   if(error&&sent)return siteDone(t('Настройки могли сохраниться только на одной стороне. Проверьте оба роутера. Для возврата сохранённой стороны воспользуйтесь историей изменений.','Changes may have persisted at just one site. Check both routers and use change history to undo a confirmed site.'),true);
    siteDone(error?error.message+' '+uncertain:keep?t('Параметры сверены. Проверьте одобрения, доступ клиентов и обратный маршрут.','Settings verified. Check subnet approvals, client access and return routing.'):t('Пробные изменения отменены.','Trial changes reverted.'),!!error);
   }
 

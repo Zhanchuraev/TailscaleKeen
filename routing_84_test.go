@@ -51,6 +51,20 @@ func TestEightListRankingGuards(t *testing.T) {
 	if h.Selected != "two" {
 		t.Fatal("availability must respect order", h)
 	}
+	times = r.measureGranted(context.Background(), []string{"three"}, func(_ context.Context, id, host string) routeTiming {
+		if id == "main" {
+			return routeTiming{"failed", 32}
+		}
+		if id != "three" {
+			t.Errorf("called a revoked peer %q", id)
+		}
+		return routeTiming{"ok", 100}
+	})
+	h = r.step(h, times, 1150)
+	h = r.step(h, times, 1240)
+	if h.Selected != "three" || times["two"].State != "unknown" {
+		t.Fatal("remaining backup", h)
+	}
 }
 func TestEightGroupChoiceGrantsAndDrift(t *testing.T) {
 	const dst = "10.44.0.0/24"
@@ -67,6 +81,14 @@ func TestEightGroupChoiceGrantsAndDrift(t *testing.T) {
 	if cfg.desired(v)[key] != "zt" {
 		t.Fatal("new member")
 	}
+	cfg.Owned = map[string]string{key: "ts"}
+	delete(v.eligible, dst)
+	row := cfg.groupInfo(v)[0]
+	if !gb(row, "held") || gb(row, "inactive") {
+		t.Fatal("active backup must not be removed", row)
+	}
+	v.eligible[dst] = "zt0"
+	cfg.Owned = nil
 	cfg.Trial = &choiceTrial{Group: "Team A", Prefix: dst, Clients: cfg.members(v, dst, "Team A"), Next: choicePreference{"ts", "zt0"}, Target: "10.44.0.5"}
 	if !cfg.stableTrial(v) || cfg.desired(v)[key] != "ts" {
 		t.Fatal("preview")

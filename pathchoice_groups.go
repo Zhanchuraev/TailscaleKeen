@@ -108,8 +108,19 @@ func (cfg *choiceState) groupInfo(v *choiceScan) []M {
 	for _, key := range netSorted(cfg.Groups) {
 		g := cfg.Groups[key]
 		dst, name, _ := strings.Cut(key, "|")
-		n := len(cfg.members(v, dst, name))
-		rows = append(rows, M{"key": key, "group": name, "prefix": dst, "mode": g.Mode, "target": g.Target, "failover": g.Failover, "members": n, "inactive": n == 0 || g.Device != v.eligible[dst] || v.realm != cfg.Realm})
+		members := cfg.members(v, dst, name)
+		inactive := len(members) == 0 || g.Device != v.eligible[dst] || v.realm != cfg.Realm
+		held := false
+		if inactive {
+			for k := range cfg.Owned {
+				network, _, br := choiceParts(k)
+				if network == dst && br != "lo" && cfg.LAN[k].MAC == "" && (members[k] != "" || v.groupOf(k) == "") {
+					held = true
+					break
+				}
+			}
+		}
+		rows = append(rows, M{"key": key, "group": name, "prefix": dst, "mode": g.Mode, "target": g.Target, "failover": g.Failover, "members": len(members), "inactive": inactive && !held, "held": held})
 	}
 	return rows
 }

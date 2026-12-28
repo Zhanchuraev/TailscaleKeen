@@ -441,7 +441,7 @@ func (s *Service) probeLists(ctx context.Context) {
 	}
 	for _, r := range c.Checks {
 		lan := s.lanCurrent()
-		if gs(lan, "peer_realm") != realm || gs(gm(lan, "public_primary"), r.Key) != r.Primary || !r.eligible(checkPairs(lan)[r.Key]) {
+		if gs(lan, "peer_realm") != realm || gs(gm(lan, "public_primary"), r.Key) != r.Primary {
 			continue
 		}
 		s.tools.mu.Lock()
@@ -450,7 +450,7 @@ func (s *Service) probeLists(ctx context.Context) {
 		if !valid || ctx.Err() != nil {
 			return
 		}
-		times := r.measure(ctx, probe)
+		times := r.measureGranted(ctx, checkPairs(lan)[r.Key], probe)
 		if ctx.Err() != nil {
 			return
 		}
@@ -478,6 +478,7 @@ func (s *Service) markStandby(c, routes M) {
 	if s.tools.realm != realm || s.tools.revision != rev {
 		return
 	}
+	pairs := checkPairs(c)
 	for _, r := range cfg.Checks {
 		h := s.tools.health[r.Key]
 		id := r.Backup
@@ -487,7 +488,7 @@ func (s *Service) markStandby(c, routes M) {
 				continue
 			}
 		}
-		if age := time.Since(time.Unix(h.Last, 0)); h.Switched && age >= 0 && age < 240*time.Second && gs(gm(c, "public_primary"), r.Key) == r.Primary && slices.ContainsFunc(strList(routes[listRouteKey(id, r.Key)]), namedPublicRoute) {
+		if age := time.Since(time.Unix(h.Last, 0)); h.Switched && age >= 0 && age < 240*time.Second && gs(gm(c, "public_primary"), r.Key) == r.Primary && slices.Contains(pairs[r.Key], id) && slices.ContainsFunc(strList(routes[listRouteKey(id, r.Key)]), namedPublicRoute) {
 			routes["!standby:"+r.Key] = []string{id}
 		}
 	}

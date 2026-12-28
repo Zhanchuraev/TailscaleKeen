@@ -442,13 +442,6 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 			}
 			for _, g := range cfg.groupInfo(v) {
 				if gs(g, "key") == gs(data, "key") && gb(g, "inactive") {
-					for k := range cfg.Owned {
-						dst, _, br := choiceParts(k)
-						name := v.groupOf(k)
-						if dst == gs(g, "prefix") && br != "lo" && cfg.LAN[k].MAC == "" && (name == "" || name == gs(g, "group")) {
-							return E("path_changed", 409)
-						}
-					}
 					delete(cfg.Groups, gs(g, "key"))
 					return s.saveChoices(cfg)
 				}

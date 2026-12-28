@@ -308,7 +308,7 @@ test('network checks use only explicit permission and never save settings',async
  assert.deepEqual(plans,[]);
 });
 
-for (const mode of ['confirm','undo','peer failure','incorrect plan']) test('Site-to-Site paired leases '+mode,async t=>{
+for (const mode of ['confirm','undo','peer failure','incorrect plan','short lease','second confirm fails']) test('Site-to-Site paired leases '+mode,async t=>{
  const {page,views}=await setup(t);
  views.self1=structuredClone(views.office);views.self1.source='self1';
  const ips={office:'100.64.1.2',self1:'100.64.1.1'};
@@ -333,13 +333,14 @@ for (const mode of ['confirm','undo','peer failure','incorrect plan']) test('Sit
   if(mode==='peer failure'&&current==='self1')return route.fulfill({status:409,json:{error:'changed'}});
   const v=views[current];actions.push(current);
   v.network.routes.push(nets[current]);Object.assign(v.network.settings,{accept_routes:true,snat:false});
-  v.pending={id:String(n).repeat(32),owner:true,failed:false,action:'settings',seconds:120};
+  v.pending={id:String(n).repeat(32),owner:true,failed:false,action:'settings',seconds:mode==='short lease'&&current==='self1'?20:120};
   return route.fulfill({json:{id:String(n).repeat(24)}});
  });
  await page.route('**/api/jobs/*',r=>r.fulfill({json:{id:String(n).repeat(24),state:'done',result:{ok:true,pending:views[current].pending}}}));
  await page.route('**/api/fleet-decision',r=>{
   const q=r.request().postDataJSON(),v=views[q.source];
   assert.equal(q.id,v.pending.id);
+  if(mode==='second confirm fails'&&q.source==='self1')return r.fulfill({status:409,json:{error:'changed'}});
   if(q.decision==='undo'){v.network=original[q.source];declined.push(q.source)}
   v.pending=null;return r.fulfill({json:{ok:true}});
  });
@@ -354,6 +355,12 @@ for (const mode of ['confirm','undo','peer failure','incorrect plan']) test('Sit
  if(mode!=='peer failure')await click(page,mode==='undo'?'site-undo':'site-keep');
  await finished(page);
  assert.deepEqual(actions,mode==='peer failure'?['office']:['office','self1']);
+ if(mode==='second confirm fails'){
+  assert.match(await page.innerText('body'),/just one site/);
+  assert.equal(views.office.pending,null);
+  assert.ok(views.self1.pending);
+  return;
+ }
  assert.deepEqual(declined,mode==='confirm'?[]:actions);
  for(const id of Object.keys(ips)){
   assert.equal(views[id].pending,null);
