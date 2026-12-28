@@ -1,5 +1,24 @@
 # Изменения
 
+## 10.0.0
+
+- Переработаны страницы скачивания на компьютере и телефоне. Можно открыть папку, скачать её целиком или взять ZIP нужной подпапки. Кнопка «Скопировать ссылку на ZIP» создаёт адрес на основе той же публикации. Один архив расходует одну попытку из лимита. До 4096 объектов, без временного файла на роутере и без докачки ZIP.
+- На других роутерах появились отдельные права для параметров ссылок, запросов файлов, копий VPS и Funnel. Прежние разрешения сохраняются.
+- Добавлены публикация AAAA по выбору, правила IPv6 и 4via6 для устройств и приоритет вложенных сетей для роутера. Карта сравнивает два направления при наличии наблюдателей, диагностика показывает потери WAN, сводка событий поддерживает JSON.
+- Владелец может управлять пользователями и приглашениями Tailscale, проверять атрибуты устройств, выпускать одноразовые ключи, настраивать передачу журналов и подписывать узлы с доверенного клиента. Доступность зависит от прав, API и вида сети.
+- Добавлены мастера подготовки отдельного Headscale и записи SSH, а также аварийная копия Entware и startup-config через SSH. Обновление не разворачивает серверы и не включает запись.
+
+[Инструкция и ограничения](https://github.com/Zhanchuraev/TailscaleKeen/blob/v10.0.0/docs/release-10.ru.md)
+
+**English**
+
+- Redesigned file and folder pages support streaming ZIP downloads for a whole directory or one subfolder, including a direct ZIP URL. One limited attempt covers one archive. Up to 4,096 entries, no temporary archive, no ZIP resume.
+- Remote file requests, link controls, VPS copies and Funnel have opt-in permissions. Existing grants are preserved.
+- Optional AAAA, per-device IPv6 and 4via6, nested route priority for router traffic, two-way path observations and event exports.
+- Cloud administration tools, independent Headscale and SSH recording configuration assistants, plus SSH-only Entware recovery to a staging directory. No automatic server deployment.
+
+[Guide and limits](https://github.com/Zhanchuraev/TailscaleKeen/blob/v10.0.0/docs/release-10.md)
+
 ## 9.0.1
 
 Выпуск объединяет изменения 9.0. Тег 9.0.0 не прошёл тест IPv6 из-за неподходящего имени виртуального интерфейса. Теперь проверяются отказ на чужом интерфейсе, работа с OpkgTun и отсутствие выхода IPv6 через провайдера.
