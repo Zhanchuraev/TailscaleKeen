@@ -1085,6 +1085,12 @@ func (a *App) doPost(r *http.Request) (response reply) {
 		result, err = svc.devices.save(data)
 	case path == "/api/backups":
 		result, err = svc.backupSettings()
+	case path == "/api/rescue":
+		if session.role != "owner" {
+			err = E(fleetDenied, 403)
+		} else {
+			result, err = svc.rescuePanel(data)
+		}
 	case path == "/api/backup-store":
 		result, err = svc.backupStore(r.Context(), data)
 	case path == "/api/backups/import":

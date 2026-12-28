@@ -44,7 +44,7 @@ type choiceRow struct {
 type choiceScan struct {
 	nested          map[string]choiceRow
 	rows            []choiceRow
-	eligible        map[string]string // exact IPv4 prefix -> ZeroTier device
+	eligible        map[string]string // exact private prefix -> ZeroTier device
 	truncated, ipv6 bool
 	tun, realm      string
 	lan             M
@@ -53,9 +53,28 @@ type choiceScan struct {
 	grants          map[string]string
 }
 
+func choiceMinBits(ip netip.Addr) int {
+	if ip.Is6() {
+		return 48
+	}
+	return 16
+}
+func choiceFamily(key string) string {
+	if strings.Contains(key, ":") {
+		return "-6"
+	}
+	return "-4"
+}
+
+var choiceTailscaleULA = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+
 func choicePrefix(key string) bool {
 	p, e := netip.ParsePrefix(key)
-	return e == nil && p.String() == key && p == p.Masked() && p.Addr().Is4() && p.Addr().IsPrivate() && p.Bits() >= 16
+	if e != nil || p.String() != key || p != p.Masked() || !p.Addr().IsPrivate() || p.Bits() < choiceMinBits(p.Addr()) {
+		return false
+	}
+	// Locally assigned ULA only. Never intercept tailnet peers or 4via6.
+	return p.Addr().Is4() || p.Addr().As16()[0] == 0xfd && !p.Overlaps(choiceTailscaleULA)
 }
 
 func choiceTarget(key, target string) bool {
@@ -63,6 +82,9 @@ func choiceTarget(key, target string) bool {
 	p, ok := nativePrefix(key)
 	if err != nil || !ok || !choicePrefix(key) || !p.Contains(ip) || ip.String() != target {
 		return false
+	}
+	if ip.Is6() {
+		return p.Bits() >= 127 || ip != p.Addr()
 	}
 	if p.Bits() >= 31 {
 		return true
@@ -117,10 +139,7 @@ func (v *choiceScan) collect(tsText, mainText string, ipv6 bool) {
 		}
 	}
 	for _, p := range all {
-		if ipv6 {
-			continue
-		}
-		for b := p.Bits() - 1; b >= 16; b-- {
+		for b := p.Bits() - 1; b >= choiceMinBits(p.Addr()); b-- {
 			q := netip.PrefixFrom(p.Addr(), b).Masked()
 			if ts[q] != "" || zt[q] != "" {
 				children[q] = true
@@ -138,7 +157,7 @@ func (v *choiceScan) collect(tsText, mainText string, ipv6 bool) {
 	}
 	// Only the common (narrower) destination is selectable. Both
 	// participating routes must be the actual longest matches there.
-	if !ipv6 {
+	if v.nested == nil {
 		v.nested = map[string]choiceRow{}
 	}
 	closest := func(pool map[netip.Prefix]string, p, expected netip.Prefix) bool {
@@ -168,6 +187,9 @@ func (v *choiceScan) collect(tsText, mainText string, ipv6 bool) {
 				row.Scope = p.String()
 				row.Reason = ""
 				v.nested[row.Scope] = row
+				if !ipv6 {
+					v.paths[row.Scope] = choicePaths{ts[t], zt[z]}
+				}
 			}
 		case !choicePrefix(key):
 			row.Reason = "scope"
@@ -234,7 +256,7 @@ func choiceSelector(key, mode string) []string {
 	threshold := p.Bits() - 1
 	if nested {
 		width, e := strconv.Atoi(bits)
-		if bridge != "lo" || e != nil || strconv.Itoa(width) != bits || width < 16 || width >= p.Bits() {
+		if e != nil || strconv.Itoa(width) != bits || width < choiceMinBits(p.Addr()) || width >= p.Bits() {
 			return nil
 		}
 		threshold = width - 1
@@ -269,7 +291,7 @@ func choiceRules(text string) choiceLive {
 		if len(f) == 7 && f[1] == "from" && f[2] == "all" && f[3] == "to" && f[5] == "lookup" {
 			p, ok := nativePrefix(f[4])
 			table, e := strconv.ParseUint(f[6], 10, 32)
-			if ok && p.Addr().Is4() && p.Bits() > 0 && e == nil && table > 0 {
+			if ok && p.Bits() > 0 && e == nil && table > 0 {
 				current.reserved = append(current.reserved, p.Masked())
 				continue
 			}
@@ -290,15 +312,11 @@ func choiceRules(text string) choiceLive {
 		limit, err := strconv.Atoi(tags["suppress_prefixlength"])
 		if !ok || len(tags) != 6 ||
 			!slices.Contains([]string{"0", "0x0", "0/0xffffffff", "0x0/0xffffffff"}, mark) ||
-			!choicePrefix(key) || mode == "" || err != nil || limit < 15 || limit >= p.Bits() || tags["suppress_prefixlength"] != strconv.Itoa(limit) {
+			!choicePrefix(key) || mode == "" || err != nil || limit < choiceMinBits(p.Addr())-1 || limit >= p.Bits() || tags["suppress_prefixlength"] != strconv.Itoa(limit) {
 			current.foreign = true
 			continue
 		}
 		if limit < p.Bits()-1 {
-			if tags["from"] != "all" || tags["iif"] != "lo" {
-				current.foreign = true
-				continue
-			}
 			mode += "/" + strconv.Itoa(limit+1)
 		}
 		if tags["from"] != "all" || tags["iif"] != "lo" {
@@ -360,12 +378,52 @@ func (l choiceLive) excludeReserved(scan *choiceScan) {
 	}
 }
 
-func choiceRead(ctx context.Context, run choiceCommand, scan *choiceScan) (choiceLive, error) {
+func choiceRead(ctx context.Context, run choiceCommand, scan *choiceScan, cfg *choiceState) (choiceLive, error) {
 	rules, err := run(ctx, "ip", "-4", "rule", "show")
 	if err != nil || strings.TrimSpace(rules) == "" {
 		return choiceLive{}, E("path_read", 503)
 	}
 	live := choiceRules(rules)
+	// Cleanup after losing IPv6 routes or stopping must still read the IPv6
+	// rules journal. Never infer absence of an owned rule from an empty scan.
+	need6 := false
+	for key := range cfg.Owned {
+		if choiceFamily(key) == "-6" {
+			need6 = true
+			break
+		}
+	}
+	has6 := false
+	if scan != nil {
+		for _, row := range scan.rows {
+			if row.Reason == "" && choiceFamily(row.TS) == "-6" {
+				has6 = true
+				break
+			}
+		}
+	}
+	if has6 || need6 {
+		text, e := run(ctx, "ip", "-6", "rule", "show")
+		unavailable := e != nil || strings.TrimSpace(text) == ""
+		if unavailable && need6 {
+			return choiceLive{}, E("path_read", 503)
+		}
+		six := choiceRules(text)
+		if unavailable || six.occupied(cfg.Owned) && !need6 {
+			// A foreign v6 priority never makes a v4-only installation unusable.
+			live.reserved = append(live.reserved, netip.MustParsePrefix("::/0"))
+			scan.ipv6 = !unavailable
+		} else {
+			live.foreign = live.foreign || six.foreign
+			live.reserved = append(live.reserved, six.reserved...)
+			for k, m := range six.entries {
+				if choiceFamily(k) != "-6" {
+					return choiceLive{}, E("path_read", 503)
+				}
+				live.entries[k] = m
+			}
+		}
+	}
 	live.excludeReserved(scan)
 	return live, nil
 }
@@ -375,7 +433,7 @@ func choiceWrite(ctx context.Context, run choiceCommand, action, key, mode strin
 	if len(args) == 0 || action != "add" && action != "del" {
 		return E("invalid_request")
 	}
-	_, err := run(ctx, append([]string{"ip", "-4", "rule", action}, args...)...)
+	_, err := run(ctx, append([]string{"ip", choiceFamily(key), "rule", action}, args...)...)
 	if err != nil {
 		return E("path_rule", 409)
 	}
@@ -383,13 +441,17 @@ func choiceWrite(ctx context.Context, run choiceCommand, action, key, mode strin
 }
 
 func choiceDevice(ctx context.Context, run choiceCommand, target string) string {
-	text, e := run(ctx, "ip", "-4", "route", "get", target)
+	text, e := run(ctx, "ip", choiceFamily(target), "route", "get", target)
 	if e != nil {
 		return ""
 	}
 	return nativeWord(strings.Fields(text), "dev")
 }
 func choicePing(ctx context.Context, run choiceCommand, target string) bool {
-	_, err := run(ctx, "ping", "-n", "-c", "1", "-W", "1", target)
+	bin := "ping"
+	if choiceFamily(target) == "-6" {
+		bin = "ping6"
+	}
+	_, err := run(ctx, bin, "-n", "-c", "1", "-W", "1", target)
 	return err == nil
 }

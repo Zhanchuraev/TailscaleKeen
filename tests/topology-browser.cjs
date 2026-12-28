@@ -30,13 +30,15 @@ async function fixture(t,width,lang){
    case '/api/update-notices':return send({client:{status:'ok'},panel:{status:'ok'}});
    case '/api/fleet':{
     state.remote.push('find');
-    const row={online:true,status:'ready',role:'admin',extras:{topology:true}};
+    const row={online:true,status:'ready',role:'admin',extras:{topology:true,activePath:true}};
     return send({self:{id:'self'},ready:true,realm:'network',peers:[{...row,id:'p0'},{...row,id:'p1',role:'view'},{...row,id:'p2',extras:undefined},{...row,id:'p3'},{...row,id:'p4'},{...row,id:'p5',status:'locked'},{...row,id:'p6',extras:{probe:true}}]});
    }
    case '/api/fleet-extra':{
     assert.equal(q.method(),'POST');assert.equal(q.headers()['x-csrf-token'],'test');
     state.remote.push(q.postDataJSON());
     if(state.denied)return send({error:'denied'},403);
+    const {source,params}=q.postDataJSON();
+    if(params.action==='ping')return send({epoch:'one',from:source,to:params.target,at:1700000000,ping:{state:'ok',ms:8.5,path:'derp'}});
     const rows=[{id:'p1',state:'direct'},{id:'p2',state:'idle'},{id:'secret',state:'direct'},{id:'p6',state:'bad'}];
     for(let i=7;i<=17;i++)rows.push({id:'p'+i,state:'derp'});
     return send({epoch:'one',from:'p0',at:1700000000,partial:true,rows});
@@ -76,6 +78,10 @@ for(const [width,lang] of [[320,'ru'],[390,'en']])test('Map only loads shared pa
  assert.match(await p.innerText('#topo-both'),lang==='ru'?/Напрямую.*\n.*Нет данных/:/Direct.*\n.*No observer/);
  assert.equal(await p.locator('#topo-both img').count(),0);
  assert.equal(state.remote.pop().source,'p0');
+ await p.click('#topo-test-pair');
+ await p.waitForFunction(()=>document.querySelector('#topo-both').textContent.includes('8.5'));
+ assert.match(await p.innerText('#topo-both'),/DERP.*\n.*(Нет разрешения|Test permission)/);
+ assert.deepEqual(state.remote.pop(),{source:'p0',realm:'network',kind:'topology',params:{action:'ping',target:'p1'}});
  await p.click('#topo-pair summary');
  await p.click('#topo-read');
  await p.waitForSelector('#topo-links .topo-idle');

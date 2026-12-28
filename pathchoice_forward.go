@@ -5,7 +5,7 @@ import "strings"
 func choiceZeroTier(owned map[string]string) map[string]string {
 	out := map[string]string{}
 	for key, mode := range owned {
-		if mode == "zt" && strings.Contains(key, "|") {
+		if choiceBase(mode) == "zt" && strings.Contains(key, "|") {
 			out[key] = mode
 		}
 	}
@@ -29,10 +29,28 @@ func (cfg *choiceState) handoffs(c M) []string {
 	if len(zt) == 0 {
 		return nil
 	}
-	v := choiceScan{realm: cfg.Realm, lan: c, paths: map[string]choicePaths{}}
+	// Reconstruct each active client's original TS grant for the firewall
+	// refresh. An inactive preference for a different pair cannot authorize it.
+	v := choiceScan{realm: cfg.Realm, lan: c, paths: map[string]choicePaths{}, nested: map[string]choiceRow{}}
+	explicit, groups := cfg.clients(), cfg.groups()
 	for key := range zt {
-		dst, _, _ := choiceParts(key)
+		dst, ip, _ := choiceParts(key)
 		v.paths[dst] = choicePaths{}
+		client, ok := explicit[key]
+		pair := client.Nested
+		if !ok {
+			for _, row := range strList(c["devices"]) {
+				if strings.HasPrefix(row, ip+" ") {
+					name := gs(gm(c, "group_matches"), row)
+					pair = groups[dst+"|"+name].Nested
+					break
+				}
+			}
+		}
+		if pair != "" {
+			ts, network, _ := strings.Cut(pair, "|")
+			v.nested[dst] = choiceRow{TS: ts, ZT: network, Scope: dst}
+		}
 	}
 	grants := v.clientGrants()
 	clients := cfg.effective(&v)
@@ -40,7 +58,7 @@ func (cfg *choiceState) handoffs(c M) []string {
 	for _, key := range netSorted(zt) {
 		dst, ip, br := choiceParts(key)
 		client, ok := clients[key]
-		if !ok || grants[key] != client.MAC || !choiceValidPref(client.choicePreference) {
+		if !ok || v.pair(dst) != client.Nested || v.selectorMode(dst, "zt") != zt[key] || grants[key] != client.MAC || !choiceValidPref(client.choicePreference) {
 			continue
 		}
 		source := lanSource{bridge: br, address: ip, mac: client.MAC}

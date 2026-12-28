@@ -671,16 +671,38 @@ const networkAdmin=(()=>{
      }else if(view==='authKeys'){
       const issue=t('Создать одноразовый ключ','Create single-use key'),replace=t('Заменить','Replace');
       const create=old=>review('authIssue',old?replace:issue,(old?old.id+' · ':'')+t('Новый ключ для регистрации одного устройства без тегов и автоматического одобрения. Старый ключ продолжит действовать до отдельного отзыва.','The new key enrolls one device without tags or preapproval. The old key remains valid until you explicitly revoke it.'),
-       slots('days',until,'','type="number" min="1" max="90" value="1"')+`<label class="check-row"><input id="tenant-ephemeral" type="checkbox"><span>${t('Временное устройство','Ephemeral device')}</span></label>`,
-       ()=>({id:old?.id||'',days:Number($('#admin-days').value),ephemeral:$('#tenant-ephemeral').checked}));
+       slots('days',until,'','type="number" min="1" max="90" value="1"')+`<label>${t('Название в Tailscale (по желанию)','Tailscale description (optional)')}<input id="tenant-description" maxlength="50" pattern="[a-zA-Z0-9][a-zA-Z0-9 \\-]{0,49}" placeholder="TailscaleKeen" autocomplete="off"></label>
+       <small>${t('Латинские буквы, цифры, пробелы и дефис. Не указывайте пароли.','Letters A–Z, digits, spaces and hyphens. Do not enter credentials.')}</small><label class="check-row"><input id="tenant-ephemeral" type="checkbox"><span>${t('Временное устройство','Ephemeral device')}</span></label>`,
+       ()=>({id:old?.id||'',name:$('#tenant-description').value.trim(),days:Number($('#admin-days').value),ephemeral:$('#tenant-ephemeral').checked}));
       const eligible=v=>v.keyType==='auth'&&!v.invalid&&!v.revoked;
-      const soon=reply.keys.filter(v=>v.expires&&Date.parse(v.expires)<=Date.now()+604800000).length;
-      area.innerHTML=`<p>${t('Показаны ключи текущей учётной записи. Истекают за 7 дней','Current account keys. Expiring within 7 days')} · <strong>${soon}</strong></p>`+table(['ID',t('Тип','Type'),expiry,actions],reply.keys.map((v,i)=>[E(v.id),E(v.keyType),E(formatDate(v.expires)),eligible(v)?`<div class="actions">${actionButton('tenant-rotate-'+i,replace,'text-link')}${actionButton('tenant-revoke-'+i,revoke,'text-link')}</div>`:'—']));
-      reply.keys.forEach((v,i)=>{
-       if(!eligible(v))return;
-       $('#tenant-rotate-'+i).onclick=()=>create(v);
-       $('#tenant-revoke-'+i).onclick=()=>review('authRevoke',revoke,v.id+' · '+t('Новые регистрации по этому ключу станут невозможны. Уже подключённые устройства сохранят доступ.','New registrations with this key will stop. Already enrolled devices retain access.'),'',()=>({id:v.id}));
-      });
+      const soon=v=>eligible(v)&&Date.parse(v.expires)>Date.now()&&Date.parse(v.expires)<=Date.now()+604800000;
+      area.innerHTML=`<p>${t('Ключи моей учётной записи. Срок ключей регистрации истечёт за 7 дней','My account keys. Auth keys expiring in 7 days')} · <strong>${reply.keys.filter(soon).length}</strong></p>
+       <div class="section-heading">${select('tenant-key-scope',t('Показывать','Show'),[['all',t('Все ключи','All keys')],['auth',t('Для регистрации','Auth keys')],['soon',t('Истекают за 7 дней','Expiring in 7 days')]])}
+        <label>${t('Поиск по ID','Find key ID')}<input id="tenant-key-find" autocomplete="off" type="search"></label></div><div id="tenant-key-table"></div>`;
+      decorateFields(area);
+      const showKeys=()=>{
+       const scope=$('#tenant-key-scope').value,find=$('#tenant-key-find').value.trim().toLowerCase();
+       const filtered=reply.keys.map((v,i)=>({v,i})).filter(({v})=>v.id.toLowerCase().includes(find)&&(scope==='all'||(scope==='soon'?soon(v):v.keyType==='auth')));
+       $('#tenant-key-table').innerHTML=filtered.length?table(['ID',t('Тип','Type'),expiry,actions],filtered.map(({v,i})=>[E(v.id),E(v.keyType),E(formatDate(v.expires)),eligible(v)?`<div class="actions">${actionButton('tenant-detail-'+i,t('Условия','Details'),'text-link')}${actionButton('tenant-rotate-'+i,replace,'text-link')}${actionButton('tenant-revoke-'+i,revoke,'text-link')}</div>`:'—'])):t('Нет записей','No entries');
+       for(const {v,i} of filtered){
+        if(!eligible(v))continue;
+        $('#tenant-detail-'+i).onclick=async()=>{
+         if(!current()||flight)return;
+         try{
+          const info=await send('authDetails',{id:v.id,revision});
+          if(!current()||info.id!==v.id)return;
+          const yn=value=>value==null?'—':value?t('Да','Yes'):t('Нет','No');
+          openEditor(t('Ключ регистрации','Auth key')+' · '+v.id,'<dl class="definition">'+[
+           [t('Создан','Created'),E(formatDate(v.created))],[expiry,E(formatDate(v.expires))],
+           [t('Многоразовый','Reusable'),yn(info.reusable)],[t('Временное устройство','Ephemeral device'),yn(info.ephemeral)],
+           [t('Автоодобрение','Preapproved'),yn(info.preauthorized)],[t('Тегов','Tags'),E(String(info.tagCount))]].map(([k,val])=>`<dt>${k}</dt><dd>${val}</dd>`).join('')+'</dl>');
+         }catch(err){if(current())status(err.message,true)}
+        };
+        $('#tenant-rotate-'+i).onclick=()=>create(v);
+        $('#tenant-revoke-'+i).onclick=()=>review('authRevoke',revoke,v.id+' · '+t('Новые регистрации по этому ключу станут невозможны. Уже подключённые устройства сохранят доступ.','New registrations with this key will stop. Already enrolled devices retain access.'),'',()=>({id:v.id}));
+       }
+      };
+      $('#tenant-key-scope').onchange=showKeys;$('#tenant-key-find').oninput=showKeys;showKeys();
       button('tenant-key-new',issue,()=>create());
      }else if(view==='postureView'){
       const rows=reply.rows.sort((a,b)=>a.attribute.localeCompare(b.attribute));
@@ -699,6 +721,13 @@ const networkAdmin=(()=>{
       const yes=v=>v?t('Да','Yes'):t('Нет','No');
       area.innerHTML=`<p>${t('Локальный клиент роутера. Включение, отключение и восстановление выполняются в штатной консоли.','Local router client. Use the official console for initialization, disabling and recovery.')}</p>`+
        table([t('Роутер','Router'),t('Включено','Enabled'),t('Подписан','Signed'),t('Доверенные ключи','Trusted keys'),t('Видимые узлы','Visible peers')],[[E(reply.router),yes(reply.enabled),yes(reply.signed),String(reply.trusted),String(reply.visible)]]);
+      if(reply.signers?.length)area.insertAdjacentHTML('beforeend',table([t('Конец публичного ключа','Public key suffix'),t('Вес','Weight'),t('Этот роутер','This router')],reply.signers.map(k=>[E(k.suffix),E(String(k.votes)),yes(k.local)])));
+      if(reply.enabled){
+       const labels=new Map([['add-key',t('Добавлен ключ','Added key')],['remove-key',t('Удалён ключ','Removed key')],['update-key',t('Обновлён ключ','Updated key')],['checkpoint',t('Контрольная точка','Checkpoint')],['no-op',t('Без изменений','No changes')]]);
+       area.insertAdjacentHTML('beforeend',`<details id="tenant-lock-log"><summary>${t('Последние изменения доверия','Recent trust changes')}</summary>${Array.isArray(reply.changes)?
+        reply.changes.length?'<ol>'+reply.changes.map(k=>'<li>'+E(labels.get(k)||t('Другая операция','Other operation'))+'</li>').join('')+'</ol>':t('Нет записей','No entries'):
+        t('Клиент не вернул журнал в поддерживаемом формате.','This client did not return a supported log.')}</details>`);
+      }
       if(!reply.pending.length)return;
       area.insertAdjacentHTML('beforeend',table([t('Без подписи','Filtered peers'),t('Конец ключа','Key suffix')],reply.pending.map(v=>[E(v.name),E(v.suffix)])));
       if(!reply.canSign){area.append(t('Для подписи нужен доверенный роутер.','A trusted router is required to sign.'));return}
@@ -1254,6 +1283,7 @@ const networkAdmin=(()=>{
     <div class="actions">
      ${actionButton('policy-check',t('Проверить правила','Check policy'),'primary')}
      ${actionButton('policy-download',t('Скачать файл','Download file'))}
+     ${login.provider==='tailscale'&&owner.role==='owner'?actionButton('policy-posture','Device Posture'):''}
      ${login.provider==='tailscale'&&owner.role==='owner'?actionButton('policy-recorder',t('Запись SSH','SSH recording')):''}
      ${!file&&p.canRestore?actionButton('policy-restore',t('Вернуть из копии','Restore backup')):''}
      ${actionButton('policy-revert',t('Сбросить черновик','Discard draft'),'text-link')}
@@ -1279,6 +1309,7 @@ const networkAdmin=(()=>{
    $('#policy-code').addEventListener('toggle',()=>{if(!$('#policy-code',el)?.open&&policy===p)policyRows()});
    $('#policy-check').onclick=()=>void checkPolicy();
    if($('#policy-recorder'))$('#policy-recorder').onclick=()=>deploymentPanel.prepare(source.value);
+   if($('#policy-posture'))$('#policy-posture').onclick=()=>editPosture(p);
    $('#policy-download').onclick=()=>{
     const url=URL.createObjectURL(new Blob([p.draft],{type:'text/plain;charset=utf-8'}));
     const link=document.createElement('a');
@@ -1307,6 +1338,83 @@ const networkAdmin=(()=>{
    const row=$('#policy-feedback');
    row.textContent=message;row.classList.toggle('error',bad);
   }
+  // Work on exact source ranges. Do not normalize other rules, append a new
+  // grant, replace an existing srcPosture or override the network default.
+  function editPosture(p){
+   if(policyBusy()||p!==policy||owner.role!=='owner'||login.provider!=='tailscale')return;
+   const source=p.draft;
+   let doc;
+   try{if(policySize(source)>256*1024)throw Error();doc=policyTree(source)}
+   catch{return policyFeedback(t('Проверьте исходный HuJSON.','Check the HuJSON source.'),true)}
+   const root=doc.root.value,checks=root.postures??{},grants=root.grants??[];
+   const unsupported=t('Сложные условия и комментарии редактируйте в HuJSON.','Edit advanced assertions and comments in HuJSON.');
+   if(Array.isArray(checks)||typeof checks!=='object'||!Array.isArray(grants))return policyFeedback(unsupported,true);
+   const names=Object.keys(checks);
+   const systems=['android','ios','linux','macos','windows'];
+   const has=(v,k)=>Object.keys(v).some(name=>name.toLowerCase()===k.toLowerCase());
+   const canAttach=g=>!has(root,'defaultSrcPosture')&&g&&Array.isArray(g.src)&&g.src.length&&Array.isArray(g.dst)&&g.dst.length&&!has(g,'srcPosture');
+   const options=grants.map((g,i)=>canAttach(g)?`<option value="${i}">${i+1} · ${E(g.src.join(', ').slice(0,68))} → ${E(g.dst.join(', ').slice(0,68))}</option>`:'').join('');
+   openEditor('Device Posture',`<form id="posture-form" autocomplete="off">
+    <p>${t('Все условия должны выполняться одновременно. Изменение проверки затронет все правила, которые на неё ссылаются.','Every assertion must pass. Editing a posture affects every rule that uses it.')}</p>
+    <label>${t('Проверка','Posture')}<select id="posture-select"><option value="">${t('Новая проверка','New posture')}</option>${names.map((key,i)=>`<option value="${i}">${E(key)}</option>`).join('')}</select></label>
+    <label>${t('Имя после posture:','Name after posture:')}<input id="posture-name" required maxlength="64" pattern="[a-zA-Z][a-zA-Z0-9_\\-]{0,63}" placeholder="work"></label>
+    <label>${t('Система','OS')}<select id="posture-os"><option value="">${t('Любая','Any')}</option>${systems.map(os=>`<option value="${os}">${os}</option>`).join('')}</select></label>
+    <label>${t('Минимальная версия Tailscale','Minimum Tailscale version')}<input id="posture-version" maxlength="17" placeholder="1.98.0" dir="ltr"></label>
+    <label class="check-row"><input id="posture-stable" type="checkbox"><span>${t('Только стабильный канал обновлений','Require stable release channel')}</span></label>
+    <label>${t('Добавить условие к разрешению','Require posture on grant')}<select id="posture-grant"><option value="">${t('Только определение','Definition only')}</option>${options}</select></label>
+    <small>${t('Доступны только grants без проверки и без общей defaultSrcPosture. Диагностика устройства доступна в разделе управления Tailscale.','Only grants without a check or a defaultSrcPosture are available. See Tailscale management for device diagnostics.')}</small>
+    <output id="posture-preview" dir="ltr" aria-live="polite"></output>
+    <div class="dialog-actions"><button type="submit" class="primary" id="posture-save">${t('В черновик','Update draft')}</button>${actionButton('posture-remove',uiText('Удалить'),'danger')}${actionButton('admin-cancel',uiText('Отмена'))}</div></form>`);
+   const form=$('#posture-form'),pick=$('#posture-select'),name=$('#posture-name'),os=$('#posture-os'),version=$('#posture-version'),stable=$('#posture-stable'),grant=$('#posture-grant');
+   const error=$('#admin-editor-error'),remove=$('#posture-remove'),preview=$('#posture-preview');
+   const selected=()=>pick.value===''?'':names[Number(pick.value)];
+   const ver=/^\d{1,5}\.\d{1,5}(?:\.\d{1,5})?$/;
+   const assertions=()=>[os.value&&`node:os == '${os.value}'`,version.value&&`node:tsVersion >= '${version.value}'`,stable.checked&&"node:tsReleaseTrack == 'stable'"].filter(Boolean);
+   const refresh=()=>{preview.textContent=assertions().join('\n')};
+   const referenced=(obj,key)=>typeof obj==='string'?obj.toLowerCase()===key.toLowerCase():!!obj&&typeof obj==='object'&&Object.values(obj).some(v=>referenced(v,key));
+   const change=()=>{
+    const k=selected();
+    name.readOnly=!!k;name.value=k.slice(8);os.value='';version.value='';stable.checked=false;grant.value='';
+    let valid=true;
+    if(k){
+     const rows=checks[k];
+     valid=Array.isArray(rows)&&rows.length>0&&/^posture:[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(k);
+     if(valid)for(const assertion of rows){
+      const m=typeof assertion==='string'&&assertion.match(/^node:(os ==|tsVersion >=|tsReleaseTrack ==) '([a-z0-9.]+)'$/);
+      if(m&&m[1]==='os =='&&systems.includes(m[2])&&!os.value)os.value=m[2];
+      else if(m&&m[1]==='tsVersion >='&&ver.test(m[2])&&!version.value)version.value=m[2];
+      else if(m&&m[1]==='tsReleaseTrack =='&&m[2]==='stable'&&!stable.checked)stable.checked=true;
+      else {valid=false;break}
+     }
+    }
+    error.textContent=valid?'':unsupported;
+    for(const input of [os,version,stable,grant,$('#posture-save')])input.disabled=!valid;
+    remove.hidden=!k||!valid||referenced(root,k);
+    if(valid)refresh();else preview.textContent='';
+   };
+   pick.onchange=change;change();form.oninput=refresh;
+   $('#admin-cancel').onclick=()=>dialog.close();
+   function patch(deleting){
+    if(policyBusy()||policy!==p||source!==p.draft||$('#posture-save').disabled)return;
+    const k=selected()||'posture:'+name.value;
+    if(!selected()&&(deleting||has(checks,k))){error.textContent=t('Это имя уже занято.','This name is in use.');return}
+    if(deleting&&(!selected()||referenced(root,k)))return;
+    if(!deleting&&(!assertions().length||version.value&&!ver.test(version.value))){error.textContent=t('Задайте хотя бы одно условие. Пример версии — 1.98.0.','Set at least one assertion. Use a version such as 1.98.0.');return}
+    try{
+     let text=policyPatch(doc,['postures',k],assertions(),deleting);
+     if(!deleting&&grant.value!==''){
+      const index=Number(grant.value);
+      if(!canAttach(grants[index]))throw Error(unsupported);
+      text=policyPatch(policyTree(text),['grants',index,'srcPosture'],[k]);
+     }
+     if(policySize(text)>256*1024)throw Error(t('Превышен размер 256 КиБ.','Size exceeds 256 KiB.'));
+     policyTree(text);setDraft(text);dialog.close();$('#policy-code').open=true;
+    }catch(err){error.textContent=err.message}
+   }
+   form.onsubmit=e=>{e.preventDefault();patch(false)};
+   remove.onclick=()=>patch(true);
+  }
+
   function setDraft(text,restore=false){
    policy.draft=text;policy.restore=restore;
    $('#policy-source').value=text;policyRows();policySummary();
@@ -1711,7 +1819,7 @@ const networkAdmin=(()=>{
   }
   function careHome(payload){
    const jobs=payload.jobs;
-   const name=j=>j.kind==='window'?t('Временный доступ','Temporary access'):j.kind==='archive'?t('Копирование','Backups'):t('Очистка','Cleanup');
+   const name=j=>j.kind==='periodic'?t('Еженедельная очистка','Weekly cleanup'):j.kind==='window'?t('Временный доступ','Temporary access'):j.kind==='archive'?t('Копирование','Backups'):t('Очистка','Cleanup');
    const phases={waiting:t('По расписанию','Scheduled'),open:t('Доступ открыт','Access open'),closed:t('Закрыто','Closed'),closing:t('Закрытие','Closing'),review:t('Проверьте','Review'),retry:t('Повтор','Retry'),paused:t('Приостановлено','Paused'),cancelled:t('Отменено','Cancelled'),done:t('Завершено','Done')};
    openEditor(careTitle,`<div class="admin-care"><div class="actions">
     ${actionButton('care-keys',t('Сроки ключей','Key expiry'))}
@@ -1906,11 +2014,19 @@ const networkAdmin=(()=>{
    };
    show();
   }
+  function careRoutes(job){
+   if(job.kind!=='periodic'||job.phase&&job.phase!=='waiting')return job.removed.map(E).join('<br>');
+   const boundary=i=>Math.ceil(i*job.removed.length/job.weeks);
+   return Array.from({length:job.weeks},(_,i)=>{
+    const entries=job.removed.slice(boundary(i),boundary(i+1));
+    return `<strong>${t('Неделя','Week')} ${i+1}${i<job.completed?' ✓':''}</strong><br>${entries.map(E).join('<br>')}`;
+   }).join('<br>');
+  }
   function careSummary(job){
    const windowed=job.kind==='window';
    return `<p class="muted small">${E(login.server)}</p><h3>${E(job.name)}${windowed?'':' · ID '+E(job.id)}</h3>
     ${windowed?`<p>${E(careTime(job.start))} — ${E(careTime(job.end))}</p>`:
-     `<details open><summary>${t('Публичные адреса','Public addresses')} · ${job.removed.length}</summary><div class="care-routes" dir="ltr">${job.removed.map(E).join('<br>')}</div></details>`}`;
+     `<details open><summary>${t('Публичные адреса','Public addresses')} · ${job.removed.length}</summary><div class="care-routes" dir="ltr">${careRoutes(job)}</div></details>`}`;
   }
   function careStatus(job){
    if(Array.isArray(job.jobs))return careHome(job);
@@ -1919,15 +2035,16 @@ const networkAdmin=(()=>{
     const choices=state.devices.filter(d=>d.online&&d.authorized&&!d.expired&&!d.routesUnavailable&&
      d.approved?.some(s=>(s.endsWith('/32')||s.endsWith('/128'))&&!d.advertised?.includes(s)));
     openEditor(careTitle,`<div class="admin-care"><h3>${t('Очистка одобрений','Approval cleanup')}</h3>
-     <p>${t('Разовая проверка выбранного узла каждый час в течение 7 дней. Если за это время он не объявит выбранные публичные адреса, панель снимет их одобрение и сохранит копию.','One batch, checked hourly for 7 days. The panel backs up and removes approvals for the selected public host addresses if the selected device never advertises them during checks.')}</p>
+     <p>${t('Панель проверяет выбранный узел каждый час. Через 7 дней она сохранит копию и снимет одобрения с выбранных адресов, если узел по-прежнему их не объявляет. Каждая следующая партия проверяется ещё 7 дней.','Checks run hourly for 7 days before each cleanup. The panel backs up and removes approvals for the selected public host addresses if the selected device never advertises them during checks.')}</p>
      <p class="muted small">${t('Подсети, Exit Node, адреса с автоодобрением и пересечения с другими узлами исключены. При изменениях или пропуске проверок задание отменяется.','Subnets, exit routes, automatic approvals and overlaps with other nodes are excluded. Changes or missed checks cancel this task.')}</p>
      ${choices.length?`<label>${t('Устройство','Device')}<select id="care-id">${choices.map(d=>`<option value="${E(d.id)}">${E(deviceName(d))} · ID ${E(d.id)}</option>`).join('')}</select></label>
        <label class="check-row"><input id="care-v6" type="checkbox"><span>${t('Помимо IPv4 /32 проверить публичные IPv6 /128','Include public IPv6 /128 alongside IPv4 /32')}</span></label>
+       <label>${t('Расписание','Schedule')}<select id="care-weeks"><option value="0">${t('Один раз через 7 дней','Once after 7 days')}</option>${[2,4,8].map(n=>`<option value="${n}">${t('Раз в неделю, число этапов','Weekly, total batches')} · ${n}</option>`).join('')}</select></label>
        ${actionButton('care-preview',t('Проверить адреса','Check addresses'),'primary')}`:`<p class="muted">${t('Нет подключённых устройств с лишними одобрениями /32 или /128.','No online devices with unused /32 or /128 approvals.')}</p>`}
      <h3>${t('Временный доступ','Temporary access')}</h3>
      <p>${t('Откройте «Правила доступа». В сохранённых изолированных группах выберите направление и время доступа.','Open Access rules to schedule a one-way connection between saved, isolated groups.')}</p></div>`);
     if($('#care-preview'))$('#care-preview').onclick=()=>{
-     const args={id:$('#care-id').value,...($('#care-v6').checked?{includeIPv6:true}:{})};
+     const args={id:$('#care-id').value,...(Number($('#care-weeks').value)?{careWeeks:Number($('#care-weeks').value)}:{}),...($('#care-v6').checked?{includeIPv6:true}:{})};
      void careRequest('carePreview',args,j=>reviewCare(j,args));
     };
     return;
@@ -1943,7 +2060,8 @@ const networkAdmin=(()=>{
    const endLabel=restore?t('Удалить копию','Delete backup'):closing?t('Закрыть доступ','Close access'):
     job.phase==='waiting'?t('Отменить задание','Cancel task'):t('Убрать запись','Clear record');
    openEditor(careTitle,`<div class="admin-care">${careSummary(job)}<p role="status"><strong>${E(phase[job.phase]||'—')}</strong></p>
-    ${!windowed?`<p>${t('Срок проверки','Check deadline')} · ${E(careTime(job.end))}</p>`:''}
+    ${!windowed&&job.phase==='waiting'?`<p>${job.kind==='periodic'?t('Следующая партия','Next batch'):t('Срок проверки','Check deadline')} · ${E(careTime(job.end))}</p>`:''}
+    ${job.kind==='periodic'&&job.completed>0&&job.phase==='waiting'?`<p>${t('При отмене оставшиеся партии не выполнятся. Копия для восстановления сохранится.','Cancelling stops the remaining batches and keeps the recovery copy.')}</p>`:''}
     <p class="muted small">${t('Последняя проверка','Last checked')} · ${E(careTime(job.last))}</p>
     ${restore?`<p>${t('Для восстановления узел должен снова объявить удалённые адреса. При других изменениях восстановление заблокировано.','The same device must re-advertise all removed addresses. Other changes block recovery.')}</p>`:''}
     ${closing?`<p class="note warn">${t('При ошибке или изменении правил проверьте доступ в Headscale и закройте его вручную.','If the policy changed or an error occurred, verify and close access manually in Headscale.')}</p>`:''}
@@ -1962,16 +2080,20 @@ const networkAdmin=(()=>{
   }
   function reviewCare(job,args){
    const windowed=job.kind==='window';
-   const direct=windowed&&args.pair;
+   const direct=windowed&&args.pair,periodic=job.kind==='periodic';
    openEditor(t('Проверьте задание','Review task'),`<div class="admin-care">${careSummary(job)}
     <p class="note warn">${windowed?(direct?t('Разрешение действует в одну сторону и только на указанный порт. После отзыва останется доступ по другим правилам. ','Access applies in one direction on the selected port only. Other rules remain in effect after revocation. '):t('Устройства первой группы получат доступ ко всем портам второй. ','The first group gains access to all ports in the second. '))+t('Закрытие выполняет этот роутер. Срок может сдвинуться из-за очереди заданий или задержки ответа сервера. Если роутер или сервер недоступен, изменились правила, адреса, пароль или токен, доступ может остаться открытым. Проверьте и закройте его вручную.','This router closes access. Queued tasks or server latency can delay revocation. Outages, policy, address, password or token changes can leave access open. Verify and revoke manually.'):
+      periodic?t('Каждые 7 дней будет снята следующая партия одобрений. Новые адреса не добавятся. При изменении набора или политики следующие этапы отменятся. Для возврата потребуется повторное объявление адресов.','Every 7 days one batch of approvals will be removed. New addresses are excluded. A change to the set or policy stops later batches. Restoring requires re-advertisement.'):
       t('Через 7 дней панель автоматически снимет только перечисленные одобрения, если они всё ещё не используются. Для возврата понадобится повторное объявление адресов.','After 7 days the panel automatically removes only these approvals if still unused. To restore, the device must advertise these addresses again.')}</p>
+    ${periodic?`<label class="check-row"><input type="checkbox" id="care-consent"><span>${t('Разрешаю каждую еженедельную партию из этого списка.','Authorize every weekly batch listed above.')}</span></label>`:''}
     <label class="check-row"><input type="checkbox" id="care-confirm"><span>${t('Разрешаю задание и хранение зашифрованного API-токена на этом роутере до завершения задания. Выход из браузера его не отменяет.','Allow this task and encrypted API token storage on this router until completion. Signing out will not cancel it.')}</span></label>
     <div class="dialog-actions">${actionButton('care-arm',t('Запланировать','Schedule'),'primary')}${actionButton('care-cancel',uiText('Отмена'))}</div></div>`);
    const arm=$('#care-arm');arm.disabled=true;
-   $('#care-confirm').onchange=e=>arm.disabled=!e.target.checked;
+   const authorized=()=>$('#care-confirm').checked&&(!periodic||$('#care-consent').checked);
+   $('#care-confirm').onchange=()=>arm.disabled=!authorized();
+   if(periodic)$('#care-consent').onchange=$('#care-confirm').onchange;
    $('#care-cancel').onclick=()=>dialog.close();
-   arm.onclick=()=>void careRequest(direct?'peerSchedule':windowed?'roomSchedule':'careEnable',{...args,expect:job.expect,...(direct?{clientTime:Math.floor(Date.now()/1000)}:{})},careStatus);
+   arm.onclick=()=>authorized()&&void careRequest(direct?'peerSchedule':windowed?'roomSchedule':'careEnable',{...args,expect:job.expect,...(periodic?{careConsent:true}:{}),...(direct?{clientTime:Math.floor(Date.now()/1000)}:{})},careStatus);
   }
   function schedulePeer(p){
    if(p!==policy||p.draft!==p.policy||policyBusy()||owner.role!=='owner'||p.mode!=='database')return;

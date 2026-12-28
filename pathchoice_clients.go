@@ -16,6 +16,7 @@ type choiceClient struct {
 	MAC      string `json:"mac"`
 	Target   string `json:"target"`
 	Failover bool   `json:"failover"`
+	Nested   string `json:"nested,omitempty"`
 }
 
 type choicePaths struct{ ts, zt string }
@@ -43,7 +44,7 @@ func choiceParts(key string) (string, string, string) {
 	}
 	ip, br, _ := strings.Cut(rest, "|")
 	a, e := netip.ParseAddr(ip)
-	if e != nil || !a.Is4() || !a.IsGlobalUnicast() || a.String() != ip || !lanBridgeRE.MatchString(br) || !choicePrefix(prefix) {
+	if e != nil || !a.Is4() || !a.IsGlobalUnicast() || a.String() != ip || !lanBridgeRE.MatchString(br) || !choicePrefix(prefix) || choiceFamily(prefix) != "-4" {
 		return "", "", ""
 	}
 	return prefix, ip, br
@@ -60,7 +61,7 @@ func (cfg *choiceState) clients() map[string]choiceClient {
 		if t.Next.Mode == "auto" {
 			delete(m, key)
 		} else {
-			m[key] = choiceClient{t.Next, mac, t.Target, t.Failover}
+			m[key] = choiceClient{t.Next, mac, t.Target, t.Failover, t.Nested}
 		}
 	}
 	return m
@@ -80,7 +81,7 @@ func (cfg *choiceState) validClients() bool {
 			}
 		}
 		for k, m := range t.Prior {
-			if t.Clients[k] == "" || m != "" && m != "ts" && m != "zt" {
+			if t.Clients[k] == "" || m != "" && len(choiceSelector(k, m)) == 0 {
 				return false
 			}
 		}
@@ -98,7 +99,7 @@ func (cfg *choiceState) validClients() bool {
 		}
 		for k, c := range clients {
 			dst, _, br := choiceParts(k)
-			if br == "lo" || !choiceTarget(dst, c.Target) || !choiceValidPref(c.choicePreference) || !lanMAC.MatchString(c.MAC) {
+			if br == "lo" || c.Nested != "" && !validNestedPair(dst, c.Nested) || !choiceTarget(dst, c.Target) || !choiceValidPref(c.choicePreference) || !lanMAC.MatchString(c.MAC) {
 				return false
 			}
 			if c.Failover {
@@ -121,22 +122,34 @@ func (v *choiceScan) clientGrants() map[string]string {
 	if gs(c, "mode") != "selected" || lanDynamic(c) && gs(c, "peer_realm") != v.realm {
 		return v.grants
 	}
+	// Match the exact Tailscale grant. When Tailscale owns the parent,
+	// project this grant only onto the narrower, verified intersection.
+	scopes := map[string][]string{}
+	for dst := range v.paths {
+		ts := dst
+		if row, ok := v.nested[dst]; ok {
+			ts = row.TS
+		}
+		scopes[ts] = append(scopes[ts], dst)
+		if ts != dst {
+			scopes[dst] = append(scopes[dst], dst)
+		}
+	}
 	rows := strList(c["devices"])
 	for _, s := range lanSources(c) {
 		row := s.address + " " + s.mac
 		if !slices.Contains(rows, row) || !lanMAC.MatchString(s.mac) || lanDeviceMode(c, row) == "deny" || !slices.Contains(lanBridges(c), s.bridge) {
 			continue
 		}
-		for _, prefix := range s.routes {
-			if _, ok := v.paths[prefix]; !ok {
-				continue
-			}
-			key := choiceKey(prefix, s.address, s.bridge)
-			if _, _, br := choiceParts(key); br != "" {
-				if _, seen := v.grants[key]; seen {
-					v.grants[key] = ""
-				} else {
-					v.grants[key] = s.mac
+		for _, grant := range s.routes {
+			for _, prefix := range scopes[grant] {
+				key := choiceKey(prefix, s.address, s.bridge)
+				if _, _, br := choiceParts(key); br != "" {
+					if prior, seen := v.grants[key]; seen && prior != s.mac {
+						v.grants[key] = ""
+					} else {
+						v.grants[key] = s.mac
+					}
 				}
 			}
 		}
@@ -146,18 +159,12 @@ func (v *choiceScan) clientGrants() map[string]string {
 func (v *choiceScan) setAccess(c M) { v.lan = c; v.grants = nil }
 func (v *choiceScan) clientMode(key string, c choiceClient, cfg *choiceState) string {
 	dst, _, _ := choiceParts(key)
-	if v.clientGrants()[key] != c.MAC {
+	if v.clientGrants()[key] != c.MAC || c.Nested != v.pair(dst) {
 		return ""
 	}
-	if t := cfg.Trial; t != nil && t.Clients[key] != "" {
-		if v.eligible[dst] == c.Device {
-			return c.Mode
-		}
-		return ""
-	}
-	if !c.Failover {
-		if v.eligible[dst] == c.Device {
-			return c.Mode
+	if t := cfg.Trial; !c.Failover || t != nil && t.Clients[key] != "" {
+		if v.routerDevice(dst) == c.Device {
+			return v.selectorMode(dst, c.Mode)
 		}
 		return ""
 	}
@@ -165,14 +172,12 @@ func (v *choiceScan) clientMode(key string, c choiceClient, cfg *choiceState) st
 	if paths.zt != "" && paths.zt != c.Device {
 		return ""
 	}
-	if mode, ok := v.overrides[key]; ok {
-		if paths.device(mode) == "" {
-			return ""
-		}
-		return mode
+	mode, ok := v.overrides[key]
+	if !ok {
+		mode = cfg.Owned[key]
 	}
-	if mode := cfg.Owned[key]; paths.device(mode) != "" {
-		return mode
+	if m := choiceBase(mode); paths.device(m) != "" {
+		return v.selectorMode(dst, m)
 	}
 	return ""
 }
@@ -183,7 +188,7 @@ func (cfg *choiceState) clientInfo(v *choiceScan, rt *pathChoiceRuntime, live ch
 	for _, key := range netSorted(grants) {
 		dst, ip, br := choiceParts(key)
 		mac := grants[key]
-		if v.eligible[dst] == "" || mac == "" {
+		if v.routerDevice(dst) == "" || mac == "" {
 			continue
 		}
 		clients[dst] = append(clients[dst], M{"key": key, "ip": ip, "bridge": br, "mac": mac, "group": gs(group, ip+" "+mac)})
@@ -199,8 +204,8 @@ func (cfg *choiceState) clientInfo(v *choiceScan, rt *pathChoiceRuntime, live ch
 			active = ""
 		}
 		h := rt.health[c.probe(dst)]
-		saved = append(saved, M{"key": key, "inherited": cfg.LAN[key].MAC == "", "prefix": dst, "ip": ip, "mac": c.MAC, "bridge": br, "mode": c.Mode, "active": active, "target": c.Target, "failover": c.Failover, "primary_up": h.Primary, "backup_up": h.Backup, "checked": h.Checked})
-		if active == "" && cfg.LAN[key].MAC != "" && (grants[key] != c.MAC || v.eligible[dst] != c.Device) {
+		saved = append(saved, M{"key": key, "inherited": cfg.LAN[key].MAC == "", "prefix": dst, "ip": ip, "mac": c.MAC, "bridge": br, "mode": c.Mode, "active": choiceBase(active), "target": c.Target, "failover": c.Failover, "primary_up": h.Primary, "backup_up": h.Backup, "checked": h.Checked})
+		if active == "" && cfg.LAN[key].MAC != "" && (grants[key] != c.MAC || v.routerDevice(dst) != c.Device || v.pair(dst) != c.Nested) {
 			gm(result, "inactive")[key] = c.Mode
 		}
 	}
@@ -248,7 +253,8 @@ func (p *pathChoiceRuntime) previewClients(ctx context.Context, run choiceComman
 	group := ""
 	if gs(data, "action") == "preview_group" {
 		group = gs(data, "group")
-		if !validChoiceGroup(group) || mode == "auto" && cfg.Groups[dst+"|"+group].Mode == "" {
+		prior := cfg.Groups[dst+"|"+group]
+		if !validChoiceGroup(group) || mode == "auto" && prior.Mode == "" || prior.Mode != "" && (prior.Nested != v.pair(dst) || prior.Device != v.routerDevice(dst)) {
 			return nil, E("invalid_request")
 		}
 		keys, ok = netSorted(cfg.members(v, dst, group)), true
@@ -256,7 +262,7 @@ func (p *pathChoiceRuntime) previewClients(ctx context.Context, run choiceComman
 	if !ok || len(keys) == 0 || len(keys) > choiceMaxRules || group == "" && len(keys) > 16 || !bok || backup && mode == "auto" {
 		return nil, E("invalid_request")
 	}
-	trial := choiceTrial{Group: group, ID: randHex(16), Owner: owner, Target: target, Prefix: dst, Next: choicePreference{mode, v.eligible[dst]}, Clients: map[string]string{}, Failover: backup}
+	trial := choiceTrial{Nested: v.pair(dst), Group: group, ID: randHex(16), Owner: owner, Target: target, Prefix: dst, Next: choicePreference{mode, v.routerDevice(dst)}, Clients: map[string]string{}, Failover: backup}
 	trial.Prior = map[string]string{}
 	paths := v.paths[dst]
 	var routes []M
@@ -264,7 +270,7 @@ func (p *pathChoiceRuntime) previewClients(ctx context.Context, run choiceComman
 		prefix, ip, bridge := choiceParts(k)
 		mac := v.clientGrants()[k]
 		old := cfg.LAN[k]
-		if mac == "" || prefix != dst || trial.Clients[k] != "" || group == "" && mode == "auto" && old.Mode == "" || old.Mode != "" && (old.MAC != mac || old.Device != trial.Next.Device) {
+		if mac == "" || prefix != dst || trial.Clients[k] != "" || group == "" && mode == "auto" && old.Mode == "" || old.Mode != "" && (old.MAC != mac || old.Device != trial.Next.Device || old.Nested != trial.Nested) {
 			return nil, E("path_changed", 409)
 		}
 		trial.Clients[k] = mac

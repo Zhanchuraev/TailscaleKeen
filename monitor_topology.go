@@ -103,3 +103,49 @@ func decodeTopology(raw []byte, snap M, source string) (M, error) {
 	}
 	return M{"from": source, "epoch": monitorEpoch(snap), "rows": rows, "partial": v.Partial || snap["peer_list_complete"] == false, "at": time.Now().Unix()}, nil
 }
+
+func (c fleetExtraCommand) activePath() bool {
+	id, ok := c.Params["target"].(string)
+	return c.Kind == "topology" && len(c.Params) == 2 && c.Params["action"] == "ping" && ok && lanPeerID.MatchString(id)
+}
+
+type topologyPing struct {
+	State string   `json:"state"`
+	Path  string   `json:"path,omitempty"`
+	MS    *float32 `json:"ms,omitempty"`
+}
+
+func topologyMeasure(q peerQuality) topologyPing {
+	if !q.Tried {
+		return topologyPing{State: "unknown"}
+	}
+	if q.RTT < 0 {
+		return topologyPing{State: "timeout"}
+	}
+	p := topologyPing{State: "ok", MS: &q.RTT}
+	if q.Path > 0 && int(q.Path) <= len(monitorPaths) {
+		p.Path = monitorPaths[q.Path-1]
+	}
+	return p
+}
+
+func topologyMeasurement(raw []byte, snap M, source, target string) (M, error) {
+	var p topologyPing
+	fail := E(fleetControlUnknown, 502)
+	if !catalogDecode(bytes.NewReader(raw), 256, &p) {
+		return nil, fail
+	}
+	switch p.State {
+	case "ok":
+		if p.MS == nil || *p.MS < 0 || *p.MS > 60000 || p.Path != "" && peerPathCode(p.Path) == 0 {
+			return nil, fail
+		}
+	case "timeout", "unknown":
+		if p.MS != nil || p.Path != "" {
+			return nil, fail
+		}
+	default:
+		return nil, fail
+	}
+	return M{"from": source, "to": target, "epoch": monitorEpoch(snap), "at": time.Now().Unix(), "ping": p}, nil
+}

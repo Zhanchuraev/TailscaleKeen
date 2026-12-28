@@ -159,3 +159,42 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1024],['en',1440]])test('
  assert.equal('password' in calls[4],false);
  assert.deepEqual(plans,[]);
 });
+
+for(const lang of ['ru','en'])test('owner recovery on a separate disk · '+lang,async t=>{
+ const {page,plans}=await fixture(t,lang);
+ await page.setViewportSize({width:320,height:840});
+ const calls=[],vol='d'.repeat(64),file='tsk-20261201001200-1234567890123456.tgz';
+ await page.route('**/api/session',r=>r.fulfill({json:{configured:true,authenticated:true,user:'owner',role:'owner',csrf:'test',version:'10.5.0'}}));
+ await page.route('**/api/backups?*',r=>r.fulfill({json:{items:[]}}));
+ await page.route('**/api/backup-store',r=>r.fulfill({json:{volumes:[{id:vol,name:'USB'}],files:['first.tskb','second.tskb']}}));
+ await page.route('**/api/rescue',async r=>{
+  const q=r.request().postDataJSON();calls.push(q);
+  const responses={options:{volumes:[{id:vol,name:'USB'}],status:{state:'idle'}},list:{files:[file]},verify:{state:'running',job:'abc'},
+   view:{state:'verified',job:'abc',volume:vol,file,revision:'ready1',bytes:12345,items:55,free:2e8,needed:1e8,model:'Testing',arch:'arm64',firmware:'5'},
+   restore:{state:'restored',file,volume:vol,destination:'.tsk-recovery/.tsk-rescue-0123'}};
+  await r.fulfill({json:responses[q.op]});
+ });
+ await page.goto('http://router.test/?lang='+lang+'&backup=recovery#backups');
+ await page.click('[data-migration]');
+ await page.waitForSelector('[data-wizard]');
+ assert.match(await page.innerText('[data-wizard]'),/1 \/ 4/);
+ await page.click('[data-store=list]');
+ await page.waitForSelector('[data-store=transfer]');
+ assert.match(await page.innerText('[data-wizard]'),/2 \/ 4/);
+ assert.equal(await page.locator('[data-store=import]').isVisible(),false);
+ await page.click('[data-migration]');
+ assert.deepEqual(calls,[]);
+ await page.click('#rescue-usb > details > summary');
+ await page.click('[data-r-action=verify]');
+ await page.waitForSelector('[data-r-check]');
+ assert.match(await page.innerText('[data-r-check]'),/Testing.*arm64/);
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ page.once('dialog',d=>d.dismiss());
+ await page.click('[data-r-action=restore]');
+ assert.deepEqual(calls.map(x=>x.op),['options','list','verify','view','list']);
+ page.once('dialog',d=>d.accept());
+ await page.click('[data-r-action=restore]');
+ await page.waitForFunction(()=>document.querySelector('[data-r-note]').textContent.includes('.tsk-rescue-0123'));
+ assert.deepEqual(calls.at(-1),{op:'restore',file,volume:vol,revision:'ready1',confirmed:true});
+ assert.deepEqual(plans,[]);
+});

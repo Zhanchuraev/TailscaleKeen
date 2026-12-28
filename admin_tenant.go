@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/mail"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -50,7 +51,7 @@ type adminLogTarget struct {
 
 func (a *adminAPI) tenantTools(q adminRequest) (any, error) {
 	switch q.Action {
-	case "memberView", "shareList", "memberInvites", "authKeys", "postureView", "streamView":
+	case "memberView", "shareList", "memberInvites", "authKeys", "authDetails", "postureView", "streamView":
 	default:
 		if q.Expect != q.Action {
 			return nil, errAdminRequest
@@ -61,7 +62,7 @@ func (a *adminAPI) tenantTools(q adminRequest) (any, error) {
 		return a.manageStream(q)
 	case "memberInvites", "memberInvite", "memberCancel", "shareList", "shareInvite", "shareCancel":
 		return a.manageInvites(q)
-	case "authKeys", "authIssue", "authRevoke":
+	case "authKeys", "authDetails", "authIssue", "authRevoke":
 		return a.manageAuth(q)
 	}
 	if !adminCloudID.MatchString(q.ID) {
@@ -167,6 +168,32 @@ func (a *adminAPI) manageInvites(q adminRequest) (any, error) {
 	return M{"ok": true}, a.call("POST", path, []M{invite}, "", nil)
 }
 
+var adminAuthLabel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9 -]{0,49}$`)
+
+// Fetch capabilities for an active auth key from this account only. The API
+// can also return credentials, free text and tag names. Never proxy these.
+func (a *adminAPI) authDetails(path, id string) (any, error) {
+	var detail struct {
+		adminAuthMeta
+		Capabilities struct {
+			Devices struct {
+				Create *struct {
+					Reusable, Ephemeral, Preauthorized *bool
+					Tags                               []string
+				}
+			}
+		}
+	}
+	if err := a.call("GET", path+"/"+id, nil, "", &detail); err != nil {
+		return nil, err
+	}
+	c := detail.Capabilities.Devices.Create
+	if detail.ID != id || detail.Kind != "auth" || detail.Invalid || detail.Revoked != "" || c == nil {
+		return nil, errAdminConflict
+	}
+	return M{"id": id, "ephemeral": c.Ephemeral, "reusable": c.Reusable, "preauthorized": c.Preauthorized, "tagCount": len(c.Tags)}, nil
+}
+
 func (a *adminAPI) manageAuth(q adminRequest) (any, error) {
 	path := cloudBase + "keys"
 	var data struct{ Keys []adminAuthMeta }
@@ -194,6 +221,12 @@ func (a *adminAPI) manageAuth(q adminRequest) (any, error) {
 	if q.Revision != rev || q.ID != "" && !eligible {
 		return nil, errAdminConflict
 	}
+	if q.Action == "authDetails" {
+		if !eligible {
+			return nil, errAdminRequest
+		}
+		return a.authDetails(path, q.ID)
+	}
 	if q.Action == "authRevoke" {
 		if !eligible {
 			return nil, errAdminRequest
@@ -205,7 +238,14 @@ func (a *adminAPI) manageAuth(q adminRequest) (any, error) {
 	if q.Days < 1 || q.Days > 90 {
 		return nil, errAdminRequest
 	}
-	body := M{"keyType": "auth", "description": "TailscaleKeen", "expirySeconds": 86400 * q.Days,
+	label := "TailscaleKeen"
+	if q.Name != "" {
+		if !adminAuthLabel.MatchString(q.Name) || strings.Contains(strings.ToLower(q.Name), "tskey-") || strings.Contains(strings.ToLower(q.Name), "hskey-") {
+			return nil, errAdminRequest
+		}
+		label = q.Name
+	}
+	body := M{"keyType": "auth", "description": label, "expirySeconds": 86400 * q.Days,
 		"capabilities": M{"devices": M{"create": M{"ephemeral": q.Ephemeral, "reusable": false, "preauthorized": false}}}}
 	var issued struct{ ID, Key string }
 	if e := a.call("POST", path, body, "", &issued); e != nil {

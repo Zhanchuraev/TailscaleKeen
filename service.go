@@ -21,17 +21,19 @@ type Plan struct {
 }
 
 type Service struct {
-	hub         fleetHubRuntime
-	tools       toolRuntime
-	catalogs    catalogUndo
-	routeSyncMu sync.Mutex
-	ruleHistory ruleTimeline
-	pathChoice  pathChoiceRuntime
-	automation  automationRuntime
-	state       string
-	config      M
-	tun         string
-	ts          *Tailscale
+	topologyGate routeSampleGate
+	rescueJobs   rescueRuntime
+	hub          fleetHubRuntime
+	tools        toolRuntime
+	catalogs     catalogUndo
+	routeSyncMu  sync.Mutex
+	ruleHistory  ruleTimeline
+	pathChoice   pathChoiceRuntime
+	automation   automationRuntime
+	state        string
+	config       M
+	tun          string
+	ts           *Tailscale
 
 	devices *Devices
 	jobs    *Jobs

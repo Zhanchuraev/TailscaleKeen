@@ -462,7 +462,10 @@ for(const [width,lang] of [[320,'ru'],[390,'en']])test('Visibility log separates
  const summary=JSON.parse(require('node:fs').readFileSync(await file.path()));
  assert.equal(summary.totals.length,24);
  assert.equal(summary.totals.find(t=>t.node==='abc-1').offline,0);
- await page.click('#presence-stats summary');
+ await page.locator('[data-presence-focus]').first().click();
+ assert.ok(await page.inputValue('#presence-node'));
+ assert.equal(await page.locator('#presence-list .mon-event').count(),1);
+ await page.selectOption('#presence-node','');
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
  await page.click('#presence-next');
  assert.equal(await page.locator('#presence-list .mon-event').count(),4);

@@ -50,6 +50,11 @@ func TestPathChoiceRestrictions(t *testing.T) {
 	}
 }
 func TestPathChoiceLifecycle(t *testing.T) {
+	t.Run("ipv4", func(t *testing.T) { checkChoiceLifecycle(t, choiceTestPrefix, choiceTestIP, "-4", "ping", "23") })
+	t.Run("ipv6", func(t *testing.T) { checkChoiceLifecycle(t, "fd12:cafe:1::/64", "fd12:cafe:1::9", "-6", "ping6", "63") })
+}
+
+func checkChoiceLifecycle(t *testing.T, prefix, host, family, ping, limit string) {
 	s := NewService(t.TempDir())
 	live := ""
 	hostUp, routeUp := true, true
@@ -62,23 +67,25 @@ func TestPathChoiceLifecycle(t *testing.T) {
 			return "", ctx.Err()
 		}
 		switch strings.Join(args, " ") {
-		case "ip -4 route show table main":
+		case "ip " + family + " route show table main":
 			if routeUp {
-				return choiceTestPrefix + " dev zt0\n", nil
+				return prefix + " dev zt0\n", nil
 			}
 			return "", nil
-		case "ip -4 route show table 52":
-			return choiceTestPrefix + " dev opkgtun0\n", nil
-		case "ip -6 route show table 52", "ip -6 route show table main":
+		case "ip " + family + " route show table 52":
+			return prefix + " dev opkgtun0\n", nil
+		case "ip -6 route show table 52", "ip -6 route show table main", "ip -4 route show table 52", "ip -4 route show table main":
 			return "", nil
-		case "ip -4 rule show":
+		case "ip " + family + " rule show":
 			return "0: from all lookup local\n" + live, nil
-		case "ip -4 route get " + choiceTestIP:
+		case "ip -4 rule show":
+			return "0: from all lookup local\n", nil
+		case "ip " + family + " route get " + host:
 			if strings.Contains(live, "lookup 52") {
-				return choiceTestIP + " dev opkgtun0", nil
+				return host + " dev opkgtun0", nil
 			}
-			return choiceTestIP + " dev zt0", nil
-		case "ping -n -c 1 -W 1 " + choiceTestIP:
+			return host + " dev zt0", nil
+		case ping + " -n -c 1 -W 1 " + host:
 			if hostUp {
 				return "", nil
 			}
@@ -86,11 +93,11 @@ func TestPathChoiceLifecycle(t *testing.T) {
 		}
 		for _, mode := range []string{"ts", "zt"} {
 			for _, op := range []string{"add", "del"} {
-				expected := append([]string{"ip", "-4", "rule", op}, choiceSelector(choiceTestPrefix, mode)...)
+				expected := append([]string{"ip", family, "rule", op}, choiceSelector(prefix, mode)...)
 				if strings.Join(args, " ") != strings.Join(expected, " ") {
 					continue
 				}
-				rule := "6: from all to " + choiceTestPrefix + " fwmark 0 iif lo lookup " + nativeWord(args, "lookup") + " suppress_prefixlength 23\n"
+				rule := "6: from all to " + prefix + " fwmark 0 iif lo lookup " + nativeWord(args, "lookup") + " suppress_prefixlength " + limit + "\n"
 				if op == "add" && live == "" {
 					live = rule
 					return "", nil
@@ -116,7 +123,7 @@ func TestPathChoiceLifecycle(t *testing.T) {
 	}
 	view := func() M { return call(M{"action": "view"}, true) }
 	preview := func(mode string) M {
-		return call(M{"action": "preview", "prefix": choiceTestPrefix, "mode": mode, "target": choiceTestIP, "revision": view()["revision"]}, true)
+		return call(M{"action": "preview", "prefix": prefix, "mode": mode, "target": host, "revision": view()["revision"]}, true)
 	}
 	trial := func(mode string) M {
 		ticket := preview(mode)["ticket"]
@@ -137,7 +144,7 @@ func TestPathChoiceLifecycle(t *testing.T) {
 	}
 	live = "6: from all lookup 101\n"
 	call(M{"action": "try", "ticket": ticket}, false)
-	if gs(view(), "blocked") != "path_busy" {
+	if v := view(); family == "-4" && gs(v, "blocked") != "path_busy" || family == "-6" && v["rows"].([]choiceRow)[0].Reason != "path_reserved" {
 		t.Fatal("ignored owner")
 	}
 	live = ""
@@ -194,7 +201,7 @@ func TestPathChoiceLifecycle(t *testing.T) {
 	s.pathChoice.stopping = false
 	routeUp = false
 	poll()
-	call(M{"action": "forget", "prefix": choiceTestPrefix, "revision": view()["revision"]}, true)
+	call(M{"action": "forget", "prefix": prefix, "revision": view()["revision"]}, true)
 	if view()["saved"] != 0 {
 		t.Fatal("inactive preference retained")
 	}

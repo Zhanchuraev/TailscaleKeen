@@ -15,6 +15,7 @@ type fleetExtras struct {
 	Funnel      bool `json:"funnel,omitempty"`
 	Replicas    bool `json:"replicas,omitempty"`
 	Packages    bool `json:"packages,omitempty"`
+	ActivePath  bool `json:"activePath,omitempty"`
 	Topology    bool `json:"topology,omitempty"`
 	Probe       bool `json:"probe,omitempty"`
 	Files       bool `json:"files,omitempty"`
@@ -23,6 +24,7 @@ type fleetExtras struct {
 }
 type fleetExtrasKey struct{}
 type fleetTopologyKey struct{}
+type fleetActivePathKey struct{}
 type fleetPublicationKey struct{}
 
 func fleetExtraOwnerOnly(kind string) bool {
@@ -56,13 +58,13 @@ func fleetExtraLogName(name string) bool {
 var fleetLocalExtras = fleetExtras{Probe: true, Files: true, Publish: true, Services: true}
 
 func (x fleetExtras) valid() bool {
-	return (!x.Publish || x.Files) && (!x.Funnel || x.Services) && (!(x.Requests || x.LinkOptions || x.Replicas) || x.Publish)
+	return (!x.ActivePath || x.Topology) && (!x.Publish || x.Files) && (!x.Funnel || x.Services) && (!(x.Requests || x.LinkOptions || x.Replicas) || x.Publish)
 }
 func (x fleetExtras) covers(next fleetExtras) bool {
 	if next.addsOwnerRights(x) {
 		return false
 	}
-	return (!next.Topology || x.Topology) && (!next.Probe || x.Probe) && (!next.Files || x.Files) && (!next.Publish || x.Publish) && (!next.Services || x.Services)
+	return (!next.ActivePath || x.ActivePath) && (!next.Topology || x.Topology) && (!next.Probe || x.Probe) && (!next.Files || x.Files) && (!next.Publish || x.Publish) && (!next.Services || x.Services)
 }
 func (x fleetExtras) label() string {
 	var names []string
@@ -95,6 +97,9 @@ func (x fleetExtras) label() string {
 	}
 	if x.Topology {
 		names = append(names, "Связи на карте")
+	}
+	if x.ActivePath {
+		names = append(names, "Проверка связи с узлами")
 	}
 	if len(names) == 0 {
 		return ""
@@ -174,7 +179,7 @@ func (c fleetExtraCommand) valid() bool {
 	case "packages":
 		return hubPackageRequest(c.Params)
 	case "topology":
-		return len(c.Params) == 1 && c.Params["action"] == "paths"
+		return len(c.Params) == 1 && c.Params["action"] == "paths" || c.activePath()
 	case "probe":
 		host := gs(c.Params, "host")
 		return len(c.Params) == 2 && (gs(c.Params, "action") == "head" || gs(c.Params, "action") == "sample") && host != "" && len(host) <= 253 && siteDomain(host) == host && proxyWebName(host) == host
@@ -221,7 +226,25 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 		if !rights.Topology {
 			return &fleetExtraResult{Error: "denied"}
 		}
-		data = topologySnapshot(snap, source)
+		if c.activePath() {
+			if !rights.ActivePath {
+				return &fleetExtraResult{Error: "denied"}
+			}
+			addr := catalogPeer(snap, gs(c.Params, "target"))
+			if !addr.IsValid() {
+				return &fleetExtraResult{Error: "stale"}
+			}
+			if !s.topologyGate.take(time.Now()) {
+				return &fleetExtraResult{Error: "busy"}
+			}
+			socket, e := awgSocket(idOf(gm(snap, "self")))
+			if e != nil {
+				return failure
+			}
+			data = topologyMeasure(probePeerSocket(ctx, socket, addr.String(), 4*time.Second))
+		} else {
+			data = topologySnapshot(snap, source)
+		}
 	case "files":
 		if !rights.Files {
 			return &fleetExtraResult{Error: "denied"}
@@ -319,8 +342,15 @@ func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
 	defer cancel()
 	var out *fleetExtraResult
 	self := idOf(gm(snap, "self"))
+	target := gs(cmd.Params, "target")
+	if cmd.activePath() && (target == id || (target != self && !catalogPeer(snap, target).IsValid())) {
+		return nil, E(fleetStale, 409)
+	}
 	if id == self {
 		rights := fleetLocalExtras
+		if cmd.activePath() {
+			rights.Topology, rights.ActivePath = true, true
+		}
 		rights.Packages = true
 		rights.Requests, rights.LinkOptions, rights.Replicas, rights.Funnel = true, true, true, true
 		out = s.runFleetExtra(ctx, snap, id, cmd, rights)
@@ -347,6 +377,12 @@ func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
 	switch out.Error {
 	case "":
 		if cmd.Kind == "topology" {
+			if cmd.activePath() {
+				if target != self && catalogPeer(snap, target) != catalogPeer(after, target) {
+					return nil, E(fleetStale, 409)
+				}
+				return topologyMeasurement(out.Data, after, id, target)
+			}
 			return decodeTopology(out.Data, after, id)
 		}
 		return out.Data, nil

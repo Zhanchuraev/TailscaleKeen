@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Public views are self-contained: no scripts, external fonts or trackers.
+// Public views are self-contained: no external scripts, fonts or trackers.
 const publicSheet = `
 :root{color-scheme:light dark;--bg:#f4f7fb;--paper:#fff;--line:#dce4ef;--fg:#142941;--sub:#53687d;--action:#006cae;--hover:#eef6ff;--tag:#e6f3ff;--rule:#edf1f6;--shade:0 6px 26px #173a6609;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 @media(prefers-color-scheme:dark){:root{--bg:#101823;--paper:#192535;--line:#314158;--fg:#f0f6ff;--sub:#a9bdd2;--action:#75c5ff;--hover:#213349;--tag:#263e59;--rule:#2a384c;--shade:none}}

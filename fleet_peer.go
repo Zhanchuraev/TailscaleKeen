@@ -208,6 +208,9 @@ func (a *App) serveFleetPeer(r *http.Request) reply {
 	if r.Header.Get("X-Fleet-Publications") == "1" {
 		ctx = context.WithValue(ctx, fleetPublicationKey{}, true)
 	}
+	if r.Header.Get("X-Fleet-Active-Path") == "1" {
+		ctx = context.WithValue(ctx, fleetActivePathKey{}, true)
+	}
 	if r.Header.Get("X-Fleet-Topology") == "1" {
 		ctx = context.WithValue(ctx, fleetTopologyKey{}, true)
 	}
@@ -298,6 +301,9 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 		// 8.1 and earlier strictly decode the extras object.
 		if ctx.Value(fleetTopologyKey{}) != true {
 			rights.Topology = false
+		}
+		if !rights.Topology || ctx.Value(fleetActivePathKey{}) != true {
+			rights.ActivePath = false
 		}
 		if ctx.Value(fleetPackagesKey{}) != true {
 			rights.Packages = false
@@ -406,6 +412,7 @@ func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port in
 	req.Header.Set("X-Fleet-Extras", "1")
 	req.Header.Set("X-Fleet-Packages", "1")
 	req.Header.Set("X-Fleet-Topology", "1")
+	req.Header.Set("X-Fleet-Active-Path", "1")
 	req.Header.Set("X-Fleet-Publications", "1")
 	req.Header.Set("X-Fleet-LAN", "1")
 	req.Header.Set("X-Fleet-History", "1")

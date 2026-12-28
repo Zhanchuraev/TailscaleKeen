@@ -13,11 +13,21 @@ import (
 )
 
 func TestPathChoiceClientLifecycle(t *testing.T) {
+	const parent = "192.168.0.0/16"
+	for _, tc := range []struct{ name, ts, zt string }{
+		{"exact", choiceTestPrefix, choiceTestPrefix},
+		{"ts_parent", parent, choiceTestPrefix},
+		{"zt_parent", choiceTestPrefix, parent},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkChoiceClient(t, tc.ts, tc.zt) })
+	}
+}
+func checkChoiceClient(t *testing.T, ts, zt string) {
 	s := NewService(t.TempDir())
 	const ip = "192.168.10.8"
 	const mac = "02:00:00:00:00:08"
 	const row = ip + " " + mac
-	c := M{"mode": "selected", "bridges": []string{"br0"}, "device_bridges": M{row: "br0"}, "devices": []string{row}, "grants": M{row: []string{choiceTestPrefix}}, "subnets": []string{choiceTestPrefix}, "limits": M{row: M{"protocol": "tcp", "ports": "443"}}}
+	c := M{"mode": "selected", "bridges": []string{"br0"}, "device_bridges": M{row: "br0"}, "devices": []string{row}, "grants": M{row: []string{ts}}, "subnets": []string{ts}, "limits": M{row: M{"protocol": "tcp", "ports": "443"}}}
 	writeTestJSON(t, s.state+"/lan-access.json", c)
 	key := choiceKey(choiceTestPrefix, ip, "br0")
 	var live, filter string
@@ -35,9 +45,9 @@ func TestPathChoiceClientLifecycle(t *testing.T) {
 		cmd := strings.Join(a, " ")
 		switch cmd {
 		case "ip -4 route show table main":
-			return choiceTestPrefix + " dev zt0", nil
+			return zt + " dev zt0", nil
 		case "ip -4 route show table 52":
-			return choiceTestPrefix + " dev opkgtun0", nil
+			return ts + " dev opkgtun0", nil
 		case "ip -6 route show table main", "ip -6 route show table 52":
 			return "", nil
 		case "ip -4 rule show":
@@ -54,12 +64,17 @@ func TestPathChoiceClientLifecycle(t *testing.T) {
 			return "", fmt.Errorf("offline")
 		}
 		for _, mode := range []string{"ts", "zt"} {
+			width := "23"
+			if mode == "ts" && ts != choiceTestPrefix || mode == "zt" && zt != choiceTestPrefix {
+				mode += "/16"
+				width = "15"
+			}
 			for _, op := range []string{"add", "del"} {
 				expected := append([]string{"ip", "-4", "rule", op}, choiceSelector(key, mode)...)
 				if cmd != strings.Join(expected, " ") {
 					continue
 				}
-				rule := "6: from " + ip + " to " + choiceTestPrefix + " iif br0 fwmark 0 lookup " + nativeWord(a, "lookup") + " suppress_prefixlength 23\n"
+				rule := "6: from " + ip + " to " + choiceTestPrefix + " iif br0 fwmark 0 lookup " + nativeWord(a, "lookup") + " suppress_prefixlength " + width + "\n"
 				if op == "add" && live == "" {
 					live = rule
 					return "", nil
@@ -119,7 +134,7 @@ func TestPathChoiceClientLifecycle(t *testing.T) {
 	}
 	ztOK = true
 	poll()
-	if !strings.Contains(live, "lookup main") || !strings.Contains(filter, "-o zt0 -s "+ip) || !strings.Contains(filter, "--mac-source "+mac) || !strings.Contains(filter, "--dport 443") || !strings.Contains(filter, "-j RETURN") {
+	if !strings.Contains(live, "lookup main") || !strings.Contains(filter, "-o zt0 -s "+ip+" -d "+choiceTestPrefix) || !strings.Contains(filter, "--mac-source "+mac) || !strings.Contains(filter, "--dport 443") || !strings.Contains(filter, "-j RETURN") {
 		t.Fatal(live, filter)
 	}
 	tsOK = true

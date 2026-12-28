@@ -154,3 +154,34 @@ func TestAdminSessionTailLockScope(t *testing.T) {
 		t.Fatal("allowed arbitrary node")
 	}
 }
+
+func TestAdminAuthDetailsScoped(t *testing.T) {
+	q := adminCloudFixture(t)
+	q.Action = "authKeys"
+	get := adminTestReply{method: "GET", uri: "/api/v2/tailnet/-/keys?all=false", code: 200, data: `{"keys":[{"id":"abc","keyType":"auth"},{"id":"def","keyType":"api"}]}`}
+	q.Revision = tenantRevision(t, q, get)
+	q.Action, q.ID = "authDetails", "abc"
+	detail := adminTestReply{method: "GET", uri: "/api/v2/tailnet/-/keys/abc", code: 200, data: `{"id":"abc","keyType":"auth","key":"PRIVATE","description":"PRIVATE","capabilities":{"devices":{"create":{"tags":["PRIVATE"],"ephemeral":true,"reusable":false}}}}`}
+	result, e := runAdminMock(t, q, get, detail)
+	if e != nil || strings.Contains(string(jsonBytes(result)), "PRIVATE") || !strings.Contains(string(jsonBytes(result)), `"ephemeral":true`) || result.(M)["tagCount"] != 1 {
+		t.Fatal("unexpected auth key metadata", e)
+	}
+	q.ID = "def"
+	if _, e := runAdminMock(t, q, get); e != errAdminConflict {
+		t.Fatal("queried API token details")
+	}
+	q.ID, q.Name, q.Days, q.Action, q.Expect = "", "tskey-auth-private", 1, "authIssue", "authIssue"
+	if _, e := runAdminMock(t, q, get); e != errAdminRequest {
+		t.Fatal("permitted key-like label")
+	}
+}
+
+func TestAdminLockPublicActivityOnly(t *testing.T) {
+	data := lockChanges(`{"Messages":[{"AUM":{"MessageKind":"add-key","State":{"DisablementValues":["PRIVATE"]}},"Raw":"PRIVATE"},{"AUM":{"MessageKind":"PRIVATE"}}]}`)
+	if len(data) != 2 || data[0] != "add-key" || data[1] != "unknown" {
+		t.Fatal("unfiltered messages")
+	}
+	if lockChanges(`{"Raw":"PRIVATE"}`) != nil {
+		t.Fatal("unsupported message format")
+	}
+}

@@ -184,3 +184,12 @@
 #deploy-out details{margin-top:18px}
 #deploy-out ol{padding-left:22px}
 #deploy-out li{padding-left:4px;margin-bottom:12px}
+
+#tenant-key-table,#tenant-lock-log{margin-block:14px}
+#tenant-lock-log li{margin-block:6px}
+#tenant-key-table .actions{display:flex;flex-wrap:wrap;gap:6px 12px}
+#posture-form{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+#posture-form .outlined-field{min-width:0;max-width:100%}
+#posture-form .dialog-actions{margin-top:0}
+#posture-form [hidden]{display:none}
+#posture-form output{overflow-wrap:anywhere;white-space:pre-wrap}

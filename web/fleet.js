@@ -137,7 +137,7 @@ const fleetPanel=(()=>{
    const extra=s.access.find(g=>g.id===r.id)?.extras||{};
    const choices=[['packages',t('Обновление утилит Entware (для управления)','Entware utility updates (admin only)')],['files',t('USB и Taildrop','USB and Taildrop')],['publish',t('Публичные ссылки','Public links')],
     ['requests',t('Запрашивать файлы на USB','Request files on USB')],['linkOptions',t('Настраивать ссылки и получателей','Manage links and recipients')],
-    ['replicas',t('Управлять копиями на VPS','Manage VPS copies')],['services',t('Порты и сервисы','Ports and services')],['funnel',t('Открывать приложения в интернете через Funnel','Publish applications online with Funnel')],['probe',t('Проверка сайтов (для управления)','Website checks (admin only)')],['topology',t('Связи на карте (для управления) — видимость и тип связи с узлами','Map connections (admin only) — peer visibility and path types')]];
+    ['replicas',t('Управлять копиями на VPS','Manage VPS copies')],['services',t('Порты и сервисы','Ports and services')],['funnel',t('Открывать приложения в интернете через Funnel','Publish applications online with Funnel')],['probe',t('Проверка сайтов (для управления)','Website checks (admin only)')],['topology',t('Связи на карте (для управления) — видимость и тип связи с узлами','Map connections (admin only) — peer visibility and path types')],['activePath',t('Проверять связь с узлами на карте (TSMP)','Test peer connectivity on the map (TSMP)')]];
    const more=`<div class="fleet-extra-grants" ${current==='none'?'hidden':''}>${choices.map(([key,text])=>
     `<label class="check-row"><input type="checkbox" data-extra-grant="${key}" ${extra[key]?'checked':''} ${(!s.ready||r.missing)&&!extra[key]?'data-no-grant':''}><span>${text}</span></label>`).join('')}</div>`;
    const canGrant=s.ready&&!r.missing;
@@ -167,8 +167,8 @@ const fleetPanel=(()=>{
     const restricted=['requests','linkOptions','replicas','funnel','packages'];
     for(const input of $$('[data-extra-grant]',box)){
      const name=input.dataset.extraGrant;
-     const missing=name==='publish'&&!enabled('files')||name==='funnel'&&!enabled('services')||['requests','linkOptions','replicas'].includes(name)&&!enabled('publish');
-     input.disabled=box.hidden||(['probe','topology'].includes(name)||restricted.includes(name))&&select.value!=='admin'||input.hasAttribute('data-no-grant')||missing;
+     const missing=name==='activePath'&&!enabled('topology')||name==='publish'&&!enabled('files')||name==='funnel'&&!enabled('services')||['requests','linkOptions','replicas'].includes(name)&&!enabled('publish');
+     input.disabled=box.hidden||(['probe','topology','activePath'].includes(name)||restricted.includes(name))&&select.value!=='admin'||input.hasAttribute('data-no-grant')||missing;
      if(input.disabled)input.checked=false;
      if(restricted.includes(name)&&session.role!=='owner')input.disabled=true;
     }

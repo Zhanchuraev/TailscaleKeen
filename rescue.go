@@ -39,8 +39,9 @@ func rescueCLI(args []string) error {
 	create := len(args) == 2 && args[0] == "create" && args[1] == "--stdout"
 	verify := len(args) == 1 && args[0] == "verify"
 	restore := len(args) == 2 && args[0] == "restore"
-	if !create && !verify && !restore {
-		return errors.New("use rescue create --stdout | rescue verify | rescue restore /tmp/mnt/DRIVE")
+	stage := len(args) == 2 && args[0] == "stage" && usbIdentity.MatchString(args[1])
+	if !create && !verify && !restore && !stage {
+		return errors.New("use rescue create --stdout | rescue verify | rescue stage USB_ID | rescue restore /tmp/mnt/DRIVE")
 	}
 	pipe := os.Stdin
 	if create {
@@ -49,37 +50,34 @@ func rescueCLI(args []string) error {
 	if st, e := pipe.Stat(); e != nil || st.Mode()&os.ModeCharDevice != 0 {
 		return errRescue
 	}
-	cli := func(cmd string) string {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		defer cancel()
-		b, e := exec.CommandContext(ctx, "ndmc", "-c", cmd).Output()
-		if e != nil || len(b) > 4<<20 {
-			return ""
-		}
-		return string(b)
+	v, err := rescueMachine()
+	if err != nil {
+		return err
 	}
-	v := rescueInfo{Format: 1, Arch: runtime.GOARCH, Created: time.Now().Unix()}
-	for line := range strings.SplitSeq(cli("show version"), "\n") {
-		k, s, ok := strings.Cut(strings.TrimSpace(line), ":")
-		if !ok {
-			continue
+	if stage {
+		volumes, e := rescueVolumes()
+		if e != nil {
+			return errRescue
 		}
-		switch k {
-		case "model":
-			v.Model = strings.TrimSpace(s)
-		case "title":
-			v.Firmware = strings.TrimSpace(s)
-		case "device", "hw_id":
-			if v.Model == "" {
-				v.Model = strings.TrimSpace(s)
+		vol, e := usbFind(volumes, args[1])
+		if e != nil {
+			return errRescue
+		}
+		name, e := rescueStore(vol, v, func(dst io.Writer) error {
+			n, e := io.Copy(dst, io.LimitReader(os.Stdin, rescueStreamMax+1))
+			if e != nil || n > rescueStreamMax {
+				return errRescue
 			}
+			return nil
+		})
+		if e != nil {
+			return errRescue
 		}
-	}
-	if v.Model == "" || v.Firmware == "" {
-		return errRescue
+		fmt.Fprintln(os.Stderr, name)
+		return nil
 	}
 	if create {
-		cfg := cli("more startup-config")
+		cfg := rescueCommand("more startup-config")
 		if len(cfg) < 32 || strings.Contains(cfg, "Command::Base error") {
 			return errRescue
 		}
@@ -214,6 +212,12 @@ func rescueCreate(src string, v rescueInfo, startup []byte, dst io.Writer) error
 			if walkErr != nil {
 				return walkErr
 			}
+			if n == usbEntware || n == "share/.tsk-recovery" {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 			name := "opt/" + n
 			if !rescuePath(name) {
 				return errRescue
@@ -287,6 +291,17 @@ func rescueHeaderDigest(dst io.Writer, h *tar.Header) error {
 // Always extract into an unpublished, new directory. Validate each member and
 // the complete stream before creating any symlinks or reporting success.
 func rescueRead(src io.Reader, v rescueInfo, parent string) (string, error) {
+	return rescueInspect(src, v, parent, nil)
+}
+
+type rescueStats struct {
+	Bytes   int64
+	Items   int
+	Created int64
+	Sum     string
+}
+
+func rescueInspect(src io.Reader, v rescueInfo, parent string, stats *rescueStats) (string, error) {
 	var dir string
 	var root *os.Root
 	ok := false
@@ -348,6 +363,11 @@ func rescueRead(src io.Reader, v rescueInfo, parent string) (string, error) {
 					}
 				}
 			}
+			if stats != nil {
+				stats.Items = i
+				stats.Bytes = total
+				stats.Sum = string(b)
+			}
 			ok = true
 			return dir, nil
 		}
@@ -405,8 +425,17 @@ func rescueRead(src io.Reader, v rescueInfo, parent string) (string, error) {
 			}
 			if i == 0 {
 				var m rescueInfo
-				if json.Unmarshal(meta.Bytes(), &m) != nil || m.Format != 1 || m.Arch != v.Arch || m.Model != v.Model || m.Firmware != v.Firmware {
+				if json.Unmarshal(meta.Bytes(), &m) != nil || m.Format != 1 {
 					return "", errRescue
+				}
+				if m.Arch != v.Arch || m.Model != v.Model || m.Firmware != v.Firmware {
+					if stats != nil {
+						return "", errRescueIncompatible
+					}
+					return "", errRescue
+				}
+				if stats != nil {
+					stats.Created = m.Created
 				}
 			}
 		default:
@@ -414,4 +443,38 @@ func rescueRead(src io.Reader, v rescueInfo, parent string) (string, error) {
 		}
 	}
 	return "", errRescue
+}
+
+func rescueCommand(cmd string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	b, e := exec.CommandContext(ctx, "ndmc", "-c", cmd).Output()
+	if e != nil || len(b) > 4<<20 {
+		return ""
+	}
+	return string(b)
+}
+func rescueMachine() (rescueInfo, error) {
+	v := rescueInfo{Format: 1, Arch: runtime.GOARCH, Created: time.Now().Unix()}
+	for line := range strings.SplitSeq(rescueCommand("show version"), "\n") {
+		k, s, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "model":
+			v.Model = strings.TrimSpace(s)
+		case "title":
+			v.Firmware = strings.TrimSpace(s)
+		case "device", "hw_id":
+			if v.Model == "" {
+				v.Model = strings.TrimSpace(s)
+			}
+		}
+	}
+	if v.Model == "" || v.Firmware == "" {
+		return rescueInfo{}, errRescue
+	}
+
+	return v, nil
 }

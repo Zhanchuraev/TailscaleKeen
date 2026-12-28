@@ -5,7 +5,12 @@ import (
 	"strings"
 )
 
-// Nested choices belong to the router only. A shorter matching route must
+func choiceBase(mode string) string {
+	name, _, _ := strings.Cut(mode, "/")
+	return name
+}
+
+// Nested choices stay bound to the exact pair. A shorter matching route must
 // never broaden the destination selector, or revive a saved exact preference.
 func (v *choiceScan) pair(key string) string {
 	if row, ok := v.nested[key]; ok {
@@ -53,5 +58,5 @@ func (c *choiceState) validNested() bool {
 		}
 	}
 	t := c.Trial
-	return t == nil || t.Nested == "" || len(t.Clients) == 0 && validNestedPair(t.Prefix, t.Nested)
+	return t == nil || t.Nested == "" || validNestedPair(t.Prefix, t.Nested)
 }

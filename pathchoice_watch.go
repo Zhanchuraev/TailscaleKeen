@@ -55,7 +55,7 @@ func (s *Service) syncPathChoices(cfg *choiceState, stopping bool) error {
 		v.lan = s.lanCurrent()
 	}
 	if t := cfg.Trial; t != nil {
-		live, e := choiceRead(ctx, run, v)
+		live, e := choiceRead(ctx, run, v, cfg)
 		if e != nil || t.ID != p.trial || time.Since(p.started) >= choiceTimeout || v == nil || cfg.Realm != v.realm ||
 			!cfg.stableTrial(v) || live.occupied(cfg.Owned) || !maps.Equal(live.entries, cfg.desired(v)) || !choiceVerify(ctx, run, v, t) {
 			return s.choiceRestore(cfg, v)
@@ -66,7 +66,7 @@ func (s *Service) syncPathChoices(cfg *choiceState, stopping bool) error {
 	if v == nil {
 		p.nextCheck = time.Now().Add(10 * time.Second)
 	} else if cfg.Realm == v.realm && v.realm != "" && !v.truncated && len(cfg.LAN)+len(cfg.Groups) > 0 {
-		if _, err := choiceRead(ctx, run, v); err != nil {
+		if _, err := choiceRead(ctx, run, v, cfg); err != nil {
 			return err
 		}
 		p.checkBackups(ctx, run, cfg, v)

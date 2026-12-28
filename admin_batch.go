@@ -234,7 +234,7 @@ func (a *adminAPI) batch(q adminRequest, now time.Time) (any, error) {
 		return nil, e
 	}
 	for _, c := range slots {
-		if c.Kind != "cleanup" || c.Phase == "cancelled" || !sameCareServer(q.Server, c.Server) {
+		if !c.cleanup() || c.Phase == "cancelled" || !sameCareServer(q.Server, c.Server) {
 			continue
 		}
 		for _, x := range changes {

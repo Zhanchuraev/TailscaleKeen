@@ -24,6 +24,8 @@ var errCareEmpty = errors.New("Нет подходящих одобрений. �
 // A scheduled operation can only shrink its original scope (in fact we abort
 // the whole batch when it changes). Keep a write-ahead copy for manual undo.
 type adminCare struct {
+	Weeks                                                   int  `json:",omitempty"`
+	Completed                                               int  `json:",omitempty"`
 	IncludeIPv6                                             bool `json:",omitempty"`
 	Slot                                                    int
 	Archives                                                []adminArchive
@@ -38,7 +40,7 @@ type adminCare struct {
 
 func careStore(state string) adminPolicyStore { return adminPolicyStore{state, "maintenance-v1"} }
 func (c adminCare) view() M {
-	return M{"includeIPv6": c.IncludeIPv6, "slot": c.Slot, "archives": c.archiveList(), "kind": c.Kind, "phase": c.Phase, "id": c.ID, "name": c.Name, "removed": c.Removed, "start": c.Start, "end": c.End, "last": c.Last, "expect": policyRevision(M{"record": c})}
+	return M{"weeks": c.Weeks, "completed": c.Completed, "includeIPv6": c.IncludeIPv6, "slot": c.Slot, "archives": c.archiveList(), "kind": c.Kind, "phase": c.Phase, "id": c.ID, "name": c.Name, "removed": c.Removed, "start": c.Start, "end": c.End, "last": c.Last, "expect": policyRevision(M{"record": c})}
 }
 
 func (a *adminAPI) invitation(q adminRequest) (any, error) {
@@ -377,6 +379,11 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 			}
 			return a.manageArchive(q, b, c, now)
 		}
+		if q.Action == "careStop" && c.Kind == "periodic" && c.Phase == "waiting" && c.Completed > 0 {
+			// A stop must not destroy the only undo copy for previous weeks.
+			c = c.stopCleanup()
+			return c.view(), saveAdminPrivate(b, c)
+		}
 		if q.Action == "careDiscard" {
 			// Only release a conflicted window after independent resolution.
 			// If the temporary grant is still present, refuse to discard.
@@ -391,7 +398,7 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 				return nil, errPolicyMismatch
 			}
 		} else if q.Action == "careRestore" {
-			if c.Kind != "cleanup" || c.Phase != "done" && c.Phase != "review" {
+			if !c.cleanup() || c.Phase != "done" && c.Phase != "review" {
 				return nil, errAdminRequest
 			}
 			if err := a.careRestore(c); err != nil {
@@ -420,7 +427,17 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 	b = careSlotStore(q.policyCtx.state, free)
 	switch q.Action {
 	case "carePreview", "careEnable":
+		if !slices.Contains([]int{0, 2, 4, 8}, q.CareWeeks) || q.CareConsent != (q.Action == "careEnable" && q.CareWeeks > 0) {
+			return nil, errAdminRequest
+		}
 		c, _, err = a.careSnapshot(q.ID, q.IncludeIPv6)
+		if err == nil && q.CareWeeks > 0 {
+			if len(c.Removed) < q.CareWeeks {
+				return nil, errors.New("Для еженедельной очистки нужен минимум один адрес на каждую неделю. Уменьшите срок или выберите разовую очистку.")
+			}
+			// Older schedulers must not execute a full removal after downgrade.
+			c.Kind, c.Weeks = "periodic", q.CareWeeks
+		}
 	case "roomPreview", "roomSchedule", "peerPreview", "peerSchedule":
 		c, err = a.prepareWindow(q, now)
 	case "archivePreview", "archiveEnable":
@@ -457,7 +474,7 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 		c.Start = now
 		c.End = now.Add(24 * time.Hour)
 	}
-	if c.Kind == "cleanup" {
+	if c.cleanup() {
 		c.Start = now
 		c.End = now.Add(careDelay)
 	}
@@ -586,13 +603,12 @@ func (app *App) careRun(ctx context.Context, b adminPolicyStore, c adminCare, no
 		return
 	}
 	closing := c.Kind == "window" && c.Phase != "waiting"
-	if closing && c.Phase == "open" && now.Before(c.End) || !closing && now.Before(c.Start) || c.Kind == "cleanup" && now.Sub(c.Last) < time.Hour {
+	if closing && c.Phase == "open" && now.Before(c.End) || !closing && now.Before(c.Start) || c.cleanup() && now.Sub(c.Last) < time.Hour {
 		return
 	}
 	valid := func() bool { rev, role := app.acc.userRevision(c.Owner); return rev == c.Revision && role == "owner" }
-	if !closing && (c.Kind == "window" && now.Sub(c.Start) > 2*time.Minute || c.Kind == "cleanup" && now.Sub(c.Last) > 2*time.Hour) {
-		c.Phase = "cancelled"
-		c.Token = ""
+	if !closing && (c.Kind == "window" && now.Sub(c.Start) > 2*time.Minute || c.cleanup() && now.Sub(c.Last) > 2*time.Hour) {
+		c = c.stopCleanup()
 		c.Last = now
 		_ = saveAdminPrivate(b, c)
 		return
@@ -601,7 +617,7 @@ func (app *App) careRun(ctx context.Context, b adminPolicyStore, c adminCare, no
 		if closing {
 			c.Phase = "review"
 		} else {
-			c.Phase = "cancelled"
+			c = c.stopCleanup()
 		}
 		c.Token = ""
 		_ = saveAdminPrivate(b, c)
@@ -637,34 +653,92 @@ func (a *adminAPI) advanceCare(ctx adminPolicyContext, b adminPolicyStore, c adm
 		a.advanceWindow(ctx, b, c, now)
 		return
 	}
-	if c.Kind != "cleanup" || c.Phase != "waiting" {
+	if !c.cleanup() || c.Phase != "waiting" {
 		return
 	}
 	fresh, d, e := a.careSnapshot(c.ID, c.IncludeIPv6)
-	if e != nil || now.Sub(c.Last) > 2*time.Hour || fresh.Identity != c.Identity || c.Policy != fresh.Policy || !slices.Equal(c.Before, fresh.Before) || !slices.Equal(c.Removed, fresh.Removed) {
-		c.Phase = "cancelled"
-		c.Token = ""
+	if e != nil || now.Sub(c.Last) > 2*time.Hour || !c.matchesCleanup(fresh) {
+		c = c.stopCleanup()
 	} else if !now.Before(c.End) {
-		// Persist the recovery set and erase credentials before making any change.
-		c.Phase = "review"
-		c.Token = ""
-		c.Last = now
-		if saveAdminPrivate(b, c) != nil {
+		// Store a token-free cumulative recovery set before each mutation. A
+		// crash or an unverified response never replays or advances the series.
+		next := c.Completed + 1
+		recovery := c.recovery(next)
+		recovery.Last = now
+		if saveAdminPrivate(b, recovery) != nil {
 			return
 		}
-		// Check policy once more after paging all devices. The controller
-		// supports per-node preconditions, not a global transaction.
 		doc, _, err := a.requestPolicy("", "", false)
 		if err != nil || doc.Revision != c.Policy {
-			c.Phase = "cancelled"
-			_ = saveAdminPrivate(b, c)
-			return
+			c = c.stopCleanup()
+		} else {
+			if a.update(adminRequest{Action: "revokeUnused", careIdentity: c.Identity, ID: d.ID, Revision: d.Revision, PreviousName: d.Name, Previous: fresh.Before, Approved: recovery.After}) != nil {
+				return
+			}
+			if c.Kind == "periodic" && next < c.Weeks {
+				c.Completed = next
+				c.End = now.Add(careDelay)
+				// The guarded PUT already checked the target. Recheck the
+				// entire scope before retaining the credential for another week.
+				check, _, e := a.careSnapshot(c.ID, c.IncludeIPv6)
+				if e != nil || !c.matchesCleanup(check) || a.sessionValid != nil && !a.sessionValid() {
+					c = c.stopCleanup()
+				}
+			} else {
+				c = recovery
+				c.Phase = "done"
+			}
 		}
-		if a.update(adminRequest{Action: "revokeUnused", careIdentity: c.Identity, ID: d.ID, Revision: d.Revision, PreviousName: d.Name, Previous: c.Before, Approved: c.After}) != nil {
-			return
-		}
-		c.Phase = "done"
 	}
 	c.Last = now
 	_ = saveAdminPrivate(b, c)
+}
+
+func (c adminCare) cleanup() bool { return c.Kind == "cleanup" || c.Kind == "periodic" }
+
+// Split the approved, sorted snapshot into fixed nonempty weekly portions.
+// No newly discovered approval can be added to the plan.
+func (c adminCare) progress(weeks int) int {
+	if c.Kind != "periodic" || c.Weeks < 2 {
+		if weeks > 0 {
+			return len(c.Removed)
+		}
+		return 0
+	}
+	return (len(c.Removed)*weeks + c.Weeks - 1) / c.Weeks
+}
+func (c adminCare) matchesCleanup(fresh adminCare) bool {
+	if (c.Kind == "periodic" && (!slices.Contains([]int{2, 4, 8}, c.Weeks) || c.Weeks > len(c.Removed) || c.Completed < 0 || c.Completed >= c.Weeks)) ||
+		(c.Kind == "cleanup" && (c.Weeks != 0 || c.Completed != 0)) {
+		return false
+	}
+	offset := c.progress(c.Completed)
+	return fresh.Identity == c.Identity && c.Policy == fresh.Policy &&
+		slices.Equal(fresh.Before, c.remaining(offset)) && slices.Equal(fresh.Removed, c.Removed[offset:]) && slices.Equal(fresh.After, c.After)
+}
+func (c adminCare) remaining(offset int) []string {
+	if offset == 0 {
+		return c.Before
+	}
+	list := append([]string{}, c.After...)
+	list = append(list, c.Removed[offset:]...)
+	slices.Sort(list)
+	return list
+}
+func (c adminCare) recovery(weeks int) adminCare {
+	offset := c.progress(weeks)
+	c.After = c.remaining(offset)
+	c.Removed = c.Removed[:offset]
+	c.Phase, c.Token = "review", ""
+	if c.Kind == "periodic" {
+		c.Completed = weeks
+	}
+	return c
+}
+func (c adminCare) stopCleanup() adminCare {
+	if c.Kind == "periodic" && c.Completed > 0 && c.Completed < c.Weeks && c.Weeks <= len(c.Removed) {
+		return c.recovery(c.Completed)
+	}
+	c.Phase, c.Token = "cancelled", ""
+	return c
 }

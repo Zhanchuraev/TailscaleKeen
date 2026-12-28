@@ -28,7 +28,7 @@ func (s *Service) reconcileBackups(ctx context.Context, cfg *choiceState, v *cho
 	changed := 0
 	clients := cfg.effective(v)
 	for key, mode := range v.overrides {
-		if mode == "" || mode == old[key] || cfg.Owned[key] != mode {
+		if mode == "" || mode == choiceBase(old[key]) || choiceBase(cfg.Owned[key]) != mode {
 			continue
 		}
 		changed++
@@ -62,7 +62,7 @@ func (p *pathChoiceRuntime) checkBackups(ctx context.Context, run choiceCommand,
 		}
 		dst, _, _ := choiceParts(key)
 		paths := v.paths[dst]
-		if paths.zt != "" && paths.zt != c.Device {
+		if c.Nested != v.pair(dst) || paths.zt != "" && paths.zt != c.Device {
 			continue
 		}
 		k := c.probe(dst)
@@ -100,7 +100,7 @@ func (p *pathChoiceRuntime) checkBackups(ctx context.Context, run choiceCommand,
 		p.health[k] = h
 		for _, key := range jobs[k] {
 			primary, backup := k.mode, choiceAlternate(k.mode)
-			current := cfg.Owned[key]
+			current := choiceBase(cfg.Owned[key])
 			switch {
 			case h.Primary && (current != backup || h.recovered >= 2 || !h.Backup):
 				v.overrides[key] = primary

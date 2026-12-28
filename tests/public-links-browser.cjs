@@ -928,3 +928,67 @@ test('Folder ZIP copy uses the same grant and leaves the regular link intact',as
  assert.deepEqual(writes,[]);
  await responsive(page);
 });
+
+
+test('Public folder picker works offline under its script hash from 320 px',async t=>{
+ const fs=require('node:fs'),path=require('node:path');
+ const {createHash}=require('node:crypto');
+ const {page}=await fixture(t,'ru'),errors=[];
+ const code=['public_link_picker.go','public_link_design.go'].map(file=>
+  fs.readFileSync(path.resolve(__dirname,'..',file),'utf8').replace(/\r\n/g,'\n')).join('\n');
+ const take=key=>code.split('const '+key+' = `')[1].split('`')[0];
+ const js=take('publicPickerJS');
+ const digest=createHash('sha256').update(js).digest('base64');
+ const url='/d/'+token,zip=url+'/pick/-/'+'b'.repeat(64)+'/';
+ const model={url,zip,prefix:'Документы',items:[
+  {name:'Альбом',dir:true,size:4096,modified:3000},
+  {name:'Альбом/Кадр.webp',size:1024,preview:true,modified:2000},
+  {name:'Альбом/План.pdf',size:1024,preview:true,modified:2010},
+  {name:'Бюджет.zip',size:3072,modified:5000},
+  {name:'Ярлык <img onerror=alert()> '+'я'.repeat(60),size:5,modified:4000},
+ ]};
+ const html='<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+
+  take('publicSheet')+take('publicPickerCSS')+'</style><main><section class="picker"><div class="lead">'+take('publicFolderIcon')+
+  '<div class="head"><h1>Мои документы</h1></div><a href="#" class="action">Скачать всю папку</a></div>'+
+  take('publicPickerBody')+'<script type="application/json" id="catalog">'+JSON.stringify(model).replaceAll('<','\\u003c')+
+  '</script><script>'+js+'</script></section></main>';
+ page.on('pageerror',e=>errors.push(e.message));
+ const target='http://downloads.test'+url+'/browse';
+ await page.route(target,route=>route.fulfill({contentType:'text/html; charset=utf-8',headers:{
+  'Content-Security-Policy':"default-src 'none'; script-src 'sha256-"+digest+"'; img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; style-src 'unsafe-inline'; sandbox allow-downloads allow-scripts"
+ },body:html}));
+ for(const width of [320,390,1440]){
+  await page.setViewportSize({width,height:730});
+  await page.emulateMedia({colorScheme:width===320?'dark':'light'});
+  await page.goto(target);
+  await page.locator('#browser').waitFor();
+  const names=()=>page.locator('#rows bdi').allTextContents();
+  assert.equal((await names())[0],'Альбом');
+  assert.equal(await page.locator('#rows img').count(),0);
+  await page.selectOption('#order','size');
+  assert.match((await names())[0],/^Ярлык/);
+  await page.click('#direction');
+  assert.equal((await names())[0],'Бюджет.zip');
+  await page.selectOption('#order','modified');
+  assert.equal((await names()).at(-1),'Альбом');
+  await page.getByRole('checkbox',{name:'Выбрать Бюджет.zip'}).check();
+  await page.fill('#search','ПЛАН');
+  await page.getByText('Альбом/План.pdf',{exact:true}).waitFor();
+  assert.equal(await page.locator('a[rel=noreferrer]').getAttribute('href'),
+   url+'/preview/0/'+Buffer.from('Документы/Альбом/План.pdf').toString('base64url'));
+  await page.click('#all');
+  assert.equal(await page.getAttribute('#download','href'),zip+'18');
+  await page.click('#up');
+  await page.getByRole('checkbox',{name:'Выбрать Альбом',exact:true}).check();
+  assert.equal(await page.getAttribute('#download','href'),zip+'12');
+  assert.match(await page.textContent('#summary'),/5 КиБ/);
+  await page.getByRole('button',{name:'Альбом',exact:true}).click();
+  assert.equal(await page.locator('#rows input:disabled:checked').count(),2);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+  assert.deepEqual(await page.locator('#browser').evaluate(el=>Array.from(el.querySelectorAll('button,a,input,select'))
+   .filter(n=>n.getBoundingClientRect().right>innerWidth+1).map(n=>n.id||n.textContent)),[]);
+  await page.click('#clear');
+  assert.equal(await page.isVisible('#download'),false);
+ }
+ assert.deepEqual(errors,[]);
+});

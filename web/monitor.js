@@ -336,6 +336,7 @@ const panelMonitor=(()=>{
    <p class="mon-note" id="presence-coverage"></p>
    <div class="topo-filters">
     <input id="presence-query" type="search" class="search" maxlength="160" placeholder="${t('Имя или код узла','Name or node code')}" aria-label="${uiText('Поиск')}">
+    <select id="presence-node" aria-label="${t('История узла','Node history')}"><option value="">${t('Все узлы','All nodes')}</option></select>
     <select id="presence-range" aria-label="${t('Период наблюдения','Observation period')}"><option value="">${t('Весь период','All available')}</option>
      <option value="1">${t('Сутки','Day')}</option><option value="7">${t('Неделя','Week')}</option></select>
     <select id="presence-kind" aria-label="${t('Изменение видимости','Visibility change')}"><option value="">${t('Все изменения','All changes')}</option>
@@ -357,7 +358,17 @@ const panelMonitor=(()=>{
   const size=20,kinds=visibilityLabels(),q=$('#presence-query').value.toLowerCase().trim(),kind=$('#presence-kind').value;
   const extended=!!historyData.archive?.events,days=Number($('#presence-range').value)||(extended?30:7);
   const from=historyData.server_time-days*86400;
-  const rows=p.rows.filter(r=>r.at>from&&(!kind||r.kind===kind)&&(r.name+' '+r.node).toLowerCase().includes(q));
+  const picker=$('#presence-node'),names=new Map();
+  for(const item of p.rows)if(!names.has(item.node))names.set(item.node,item.name||item.node);
+  const only=names.has(picker.value)?picker.value:'';
+  const rev=JSON.stringify([...names]);
+  if(picker.nodesRevision!==rev){
+   picker.nodesRevision=rev;
+   picker.replaceChildren(new Option(t('Все узлы','All nodes'),''));
+   for(const [id,label] of [...names].sort((a,b)=>a[1].localeCompare(b[1])))picker.add(new Option(label===id?id:label+' · '+id,id));
+   picker.value=only;
+  }
+  const rows=p.rows.filter(r=>(!only||r.node===only)&&r.at>from&&(!kind||r.kind===kind)&&(r.name+' '+r.node).toLowerCase().includes(q));
   const byNode=new Map();
   for(const r of rows){
    const item=byNode.get(r.node)||{node:r.node,name:r.name,offline:0,hidden:0,observed_offline_seconds:0,events:0};
@@ -371,16 +382,22 @@ const panelMonitor=(()=>{
   $('#presence-export').disabled=!rows.length;
   $('#presence-export').onclick=()=>{
    const a=document.createElement('a');
-   const out={from,until:historyData.server_time,gaps:p.gaps,omitted:p.omitted,kind,totals,rows};
+   const out={from,until:historyData.server_time,gaps:p.gaps,omitted:p.omitted,kind,node:only,totals,rows};
    a.href=URL.createObjectURL(new Blob([JSON.stringify(out,null,2)],{type:'application/json'}));
    a.download='tailscalekeen-presence.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
   };
   $('#presence-stats').hidden=!rows.length;
   $('#presence-stats summary').textContent=t('Сводка по узлам','Node summary')+' · '+totals.length;
   replace($('#presence-summary'),totals.slice(0,20).map(v=>`<div class="mon-event">
-   <bdi>${E(v.name||v.node)}</bdi><span>${t('Уходы из сети','Offline transitions')} · ${v.offline}</span>
+   <button type="button" class="link" data-presence-focus="${E(v.node)}"><bdi>${E(v.name||v.node)}</bdi></button><span>${t('Уходы из сети','Offline transitions')} · ${v.offline}</span>
    <span>${t('Скрытия','Hidden')} · ${v.hidden}</span>
    <small>${v.observed_offline_seconds?elapsed(v.observed_offline_seconds):'—'}</small></div>`).join(''));
+  for(const button of $$('[data-presence-focus]',section))button.onclick=()=>{
+   picker.value=button.dataset.presenceFocus;
+   $('#presence-kind').value=$('#presence-query').value='';
+   $('#presence-stats').open=false;
+   presenceOffset=0;paintPresence();picker.focus();
+  };
   presenceOffset=Math.min(presenceOffset,Math.max(0,Math.floor((rows.length-1)/size)*size));
   const shown=rows.slice(presenceOffset,presenceOffset+size);
   const state={offline:t('Роутер не в сети','Router offline'),incomplete:t('Неполный список устройств','Incomplete peer list'),missing:t('Нет свежих данных','No fresh data')};
@@ -397,7 +414,7 @@ const panelMonitor=(()=>{
   $('#presence-total').textContent=`${presenceOffset+1}–${presenceOffset+shown.length} / ${rows.length}`;
   $('#presence-back').onclick=()=>{presenceOffset-=size;paintPresence()};
   $('#presence-next').onclick=()=>{presenceOffset+=size;paintPresence()};
-  $('#presence-query').oninput=$('#presence-kind').onchange=$('#presence-range').onchange=()=>{presenceOffset=0;paintPresence()};
+  $('#presence-node').onchange=$('#presence-query').oninput=$('#presence-kind').onchange=$('#presence-range').onchange=()=>{presenceOffset=0;paintPresence()};
  }
  const historical=()=>page==='monitor'&&(tab==='history'||tab==='events');
  const metric=n=>Number.isFinite(n)&&n>=0;

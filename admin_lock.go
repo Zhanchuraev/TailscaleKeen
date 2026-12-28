@@ -20,7 +20,10 @@ type adminLockState struct {
 	NodeKeySigned bool
 	PublicKey     string
 	Head          json.RawMessage
-	TrustedKeys   []struct{ Public, Key string }
+	TrustedKeys   []struct {
+		Public, Key string
+		Votes       uint
+	}
 	VisiblePeers  []struct{}
 	FilteredPeers []struct{ Name, DNSName, NodeKey string }
 }
@@ -31,13 +34,19 @@ func lockReport(raw string, self string, data M) (M, error) {
 		return nil, errAdminInvalid
 	}
 	trusted := false
+	if len(st.TrustedKeys) > adminMaxRows {
+		return nil, errAdminInvalid
+	}
+	signers := []M{}
 	for _, k := range st.TrustedKeys {
 		value := k.Public
 		if value == "" {
 			value = k.Key
 		}
-		if tailLockPublic.MatchString(st.PublicKey) && tailLockPublic.MatchString(value) && value[1:] == st.PublicKey[1:] {
-			trusted = true
+		if tailLockPublic.MatchString(value) {
+			local := tailLockPublic.MatchString(st.PublicKey) && value[1:] == st.PublicKey[1:]
+			trusted = trusted || local
+			signers = append(signers, M{"suffix": value[len(value)-12:], "votes": k.Votes, "local": local})
 		}
 	}
 	canSign := *st.Enabled && st.NodeKeySigned && trusted
@@ -60,7 +69,28 @@ func lockReport(raw string, self string, data M) (M, error) {
 	if gs(data, "action") == "tailLockSign" && (!canSign || matches != 1 || revision != gs(data, "revision") || !tailLockPublic.MatchString(gs(data, "rotation"))) {
 		return nil, errAdminConflict
 	}
-	return M{"router": self, "revision": revision, "enabled": *st.Enabled, "signed": st.NodeKeySigned, "trusted": len(st.TrustedKeys), "canSign": canSign, "visible": len(st.VisiblePeers), "pending": pending}, nil
+	return M{"router": self, "revision": revision, "enabled": *st.Enabled, "signed": st.NodeKeySigned, "trusted": len(st.TrustedKeys), "signers": signers, "canSign": canSign, "visible": len(st.VisiblePeers), "pending": pending}, nil
+}
+
+// AUMs can contain disablement material, signatures and private metadata.
+// Decode only the operation and report an allow-listed label, never Raw/State.
+func lockChanges(raw string) []string {
+	var log struct {
+		Messages []struct{ AUM struct{ MessageKind string } }
+	}
+	if len(raw) > adminMaxBytes || json.Unmarshal([]byte(raw), &log) != nil || log.Messages == nil || len(log.Messages) > 12 {
+		return nil
+	}
+	out := make([]string, 0, len(log.Messages))
+	for _, item := range log.Messages {
+		switch op := item.AUM.MessageKind; op {
+		case "add-key", "remove-key", "update-key", "no-op", "checkpoint":
+			out = append(out, op)
+		default:
+			out = append(out, "unknown")
+		}
+	}
+	return out
 }
 
 func (a *App) tailLock(ctx context.Context, data M, active func() bool) (M, error) {
@@ -89,6 +119,15 @@ func (a *App) tailLock(ctx context.Context, data M, active func() bool) (M, erro
 		return nil, E(errAdminConflict.Error())
 	}
 	if !sign {
+		if gb(out, "enabled") {
+			history, err := a.svc.ts.run(4*time.Second, false, "lock", "log", "--json", "--limit=12")
+			if err == nil && history != nil && history.Code == 0 {
+				out["changes"] = lockChanges(history.Stdout)
+			}
+			if ctx.Err() != nil || !active() {
+				return nil, E(errAdminConflict.Error())
+			}
+		}
 		return out, nil
 	}
 	r, e = a.svc.ts.run(12*time.Second, false, "lock", "sign", gs(data, "node"), gs(data, "rotation"))

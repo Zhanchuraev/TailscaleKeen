@@ -211,7 +211,7 @@ func (h *monitorHistory) insightView(now int64, period string) M {
 	if answers >= 2 && latency/float64(answers) >= 150 {
 		hints = append(hints, "delay")
 	}
-	v := M{"points": points, "step": step, "start": now - span, "samples": samples, "attempts": attempts, "answers": answers, "hints": hints}
+	v := M{"trend": h.heatTrend(now), "points": points, "step": step, "start": now - span, "samples": samples, "attempts": attempts, "answers": answers, "hints": hints}
 	if total > 0 {
 		v["peak"] = peak
 		v["latest"] = latest

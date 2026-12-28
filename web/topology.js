@@ -6,6 +6,7 @@ const topologyPanel=(()=>{
  const key=p=>String(p.ID);
  const size=8;
  let epoch='',samples=new Map(),request=null,selected='',offset=0,measurement='',root=null;
+ const activeSources=new Set();
  let remoteRequest=null,remoteTimer,remoteRealm='',remoteData=null,remoteOffset=0;
  function reset(){
   clearRemote();
@@ -49,9 +50,10 @@ const topologyPanel=(()=>{
       <select id="topo-a" aria-label="${t('Первый узел','First node')}"></select>
       <select id="topo-b" aria-label="${t('Второй узел','Second node')}"></select>
       <button id="topo-check" type="button">${t('Сравнить','Compare')}</button>
+      <button id="topo-test-pair" type="button">${t('Проверить связь','Test connection')}</button>
      </div>
      <p id="topo-both" role="status"></p>
-     <p class="muted small">${t('Для каждого направления нужен собственный наблюдатель. Удалённый снимок скрывает запрашивающий роутер. Проверка не создаёт пробный трафик между узлами.','Each direction needs its own observer. Remote snapshots hide the requesting router. No test traffic is generated between the nodes.')}</p>
+     <p class="muted small">${t('Для каждого направления нужен собственный наблюдатель. Удалённый снимок скрывает запрашивающий роутер. «Проверить связь» отправляет по одному TSMP-запросу с каждой доступной панели. Право выдаётся отдельно в разделе «Мои роутеры».','Each direction needs its own observer. Remote snapshots hide the requesting router. Test connection sends one TSMP request from each authorized panel. Grant access separately in My routers.')}</p>
     </details>
     <div id="topo-observed" hidden>
      <input id="topo-query" class="search" type="search" maxlength="160" placeholder="${t('Имя или IP-адрес','Name or IP address')}" aria-label="${uiText('Поиск')}">
@@ -76,7 +78,7 @@ const topologyPanel=(()=>{
   $('#topo-a').value=$('#topo-source').value;
   $('#topo-pair').hidden=false;
  }
- async function comparePair(){
+ async function comparePair(active=false){
   if(remoteRequest||!epoch||!remoteRealm||!data.tailscale.online)return;
   const a=$('#topo-a').value,b=$('#topo-b').value,result=$('#topo-both');
   clearRemote(true);
@@ -84,6 +86,16 @@ const topologyPanel=(()=>{
   const allowed=new Set(Array.from($('#topo-source').options,o=>o.value)),local=key(data.tailscale.self);
   const ctrl=remoteRequest=new AbortController(),timer=setTimeout(()=>ctrl.abort(),22000);
   const check=async(source,target)=>{
+   if(active){
+    if(source!==local&&!activeSources.has(source))return 'denied';
+    try{
+     const v=await api('/api/fleet-extra',{source,realm:remoteRealm,kind:'topology',params:{action:'ping',target}},ctrl.signal);
+     if(v.epoch!==epoch||v.from!==source||v.to!==target||!v.at)return 'unknown';
+     if(v.ping?.state==='timeout')return 'timeout';
+     if(v.ping?.state!=='ok'||!Number.isFinite(v.ping.ms))return 'unknown';
+     return v.ping;
+    }catch{return 'unavailable'}
+   }
    if(source===local)return panelMonitor.path(adjacent(target));
    if(!allowed.has(source)||target===local)return 'unavailable';
    try{
@@ -92,28 +104,28 @@ const topologyPanel=(()=>{
     return v.rows.find(r=>r.id===target)?.state||'unknown';
    }catch{return 'unavailable'}
   };
-  $('#topo-check').disabled=true;
+  $('#topo-test-pair').disabled=$('#topo-check').disabled=true;
   result.textContent=t('Проверка…','Checking…');
   try{
    const first=await check(a,b);
-   if(ctrl!==remoteRequest)return;
+   if(ctrl!==remoteRequest||ctrl.signal.aborted)return;
    const second=await check(b,a);
    if(ctrl!==remoteRequest||!root?.isConnected)return;
    if(!adjacent(a)||!adjacent(b))return clearRemote(false,t('Список узлов изменился.','Node list changed.'));
-   const labels={direct:t('Напрямую','Direct'),derp:'DERP',relay:'Peer Relay',idle:t('Без обмена','Idle'),offline:t('Не в сети','Offline'),unavailable:t('Нет данных наблюдателя','No observer data')};
-   const describe=(x,y,k)=>title(adjacent(x))+' → '+title(adjacent(y))+' · '+(Object.hasOwn(labels,k)?labels[k]:t('Путь неизвестен','Unknown path'));
+   const labels={timeout:t('Нет ответа за 4 с','No reply within 4 s'),denied:t('Нет разрешения на проверку','Test permission required'),direct:t('Напрямую','Direct'),derp:'DERP',relay:'Peer Relay',idle:t('Без обмена','Idle'),offline:t('Не в сети','Offline'),unavailable:t('Нет данных наблюдателя','No observer data')};
+   const describe=(x,y,k)=>title(adjacent(x))+' → '+title(adjacent(y))+' · '+(typeof k==='object'?k.ms.toFixed(1)+t(' мс',' ms')+(Object.hasOwn(labels,k.path)?' · '+labels[k.path]:''):Object.hasOwn(labels,k)?labels[k]:t('Нет измерения','No measurement'));
    result.textContent=describe(a,b,first)+'\n'+describe(b,a,second);
    remoteTimer=setTimeout(()=>clearRemote(true,t('Снимок устарел. Повторите запрос.','Snapshot expired. Request again.')),60000);
   }finally{
    clearTimeout(timer);
-   if(remoteRequest===ctrl){remoteRequest=null;$('#topo-check').disabled=false}
+   if(remoteRequest===ctrl){remoteRequest=null;$('#topo-test-pair').disabled=$('#topo-check').disabled=false}
   }
  }
  function clearRemote(keep=false,message=''){
   remoteRequest?.abort();remoteRequest=null;remoteData=null;remoteOffset=0;clearTimeout(remoteTimer);
-  if(!keep)remoteRealm='';
+  if(!keep){remoteRealm='';activeSources.clear()}
   if(!root?.isConnected||!$('#topo-remote'))return;
-  $('#topo-both').textContent='';$('#topo-check').disabled=false;
+  $('#topo-both').textContent='';$('#topo-test-pair').disabled=$('#topo-check').disabled=false;
   if(!keep){
    $('#topo-pair').hidden=true;
    $('#topo-a').replaceChildren();$('#topo-b').replaceChildren();
@@ -141,6 +153,7 @@ const topologyPanel=(()=>{
     const limited=v.truncated?t(' Проверена только часть роутеров.',' Only a subset of routers was checked.'):'';
     if(!sources.length)return clearRemote(false,t('Нет доступных источников. Проверьте права, версию и состояние удалённых панелей.','No available sources. Check permissions, versions and remote panel status.')+limited);
     remoteRealm=v.realm;
+    for(const r of sources)if(r.extras.activePath===true)activeSources.add(r.id);
     for(const r of sources)$('#topo-source').add(new Option(title(remotePeer(r.id))+' · '+ip(remotePeer(r.id)),r.id));
     $('#topo-source').hidden=$('#topo-read').hidden=false;
     pairOptions();
@@ -266,7 +279,8 @@ const topologyPanel=(()=>{
    $('#topo-read').onclick=()=>readRemote(false);
    $('#topo-source').onchange=()=>clearRemote(true);
    $('#topo-a').onchange=$('#topo-b').onchange=()=>clearRemote(true);
-   $('#topo-check').onclick=comparePair;
+   $('#topo-check').onclick=()=>comparePair();
+   $('#topo-test-pair').onclick=()=>comparePair(true);
    $('#topo-query').oninput=()=>{remoteOffset=0;drawRemote()};
    $('#topo-before').onclick=()=>{remoteOffset-=size;drawRemote()};
    $('#topo-after').onclick=()=>{remoteOffset+=size;drawRemote()};

@@ -415,3 +415,110 @@ func TestCareOptInIPv6(t *testing.T) {
 		t.Fatal("overlap, documentation or private route")
 	}
 }
+
+func TestCarePeriodicFrozenScope(t *testing.T) {
+	for _, finish := range []string{"complete", "stop", "changed", "policy", "gap"} {
+		t.Run(finish, func(t *testing.T) {
+			c := newCareTest(t)
+			c.q.IncludeIPv6 = true
+			c.q.CareWeeks = 2
+			preview := c.call("carePreview")
+			if preview["kind"] != "periodic" || preview["weeks"] != 2 {
+				t.Fatal("missing periodic review")
+			}
+			c.q.Action = "careEnable"
+			if _, err := c.a.care(c.q, c.now); err == nil {
+				t.Fatal("missing consent")
+			}
+			c.q.CareWeeks = 0
+			if _, err := c.a.care(c.q, c.now); err != errAdminConflict {
+				t.Fatal("preview not bound to frequency")
+			}
+			c.q.CareWeeks, c.q.CareConsent = 2, true
+			c.call("careEnable")
+			for hour := 2; hour <= 168; hour += 2 {
+				if c.writes != 0 {
+					t.Fatal("early write")
+				}
+				c.tick(c.now.Add(time.Duration(hour) * time.Hour))
+			}
+			mid := c.read()
+			if mid.Completed != 1 || mid.Token == "" || mid.Phase != "waiting" || c.writes != 1 || len(c.nodes[2]["enabledRoutes"].([]string)) != 8 {
+				t.Fatal("first batch")
+			}
+			c.now = c.now.Add(careDelay)
+			switch finish {
+			case "complete":
+				for hour := 2; hour <= 168; hour += 2 {
+					if c.writes != 1 {
+						t.Fatal("early second write")
+					}
+					c.tick(c.now.Add(time.Duration(hour) * time.Hour))
+				}
+			case "stop":
+				c.call("careView")
+				c.call("careStop")
+			case "changed":
+				c.nodes[2]["enabledRoutes"] = append(c.nodes[2]["enabledRoutes"].([]string), "1.1.1.1/32")
+				c.tick(c.now.Add(time.Hour))
+			case "policy":
+				c.rev = policyAPINext
+				if c.rev == mid.Policy {
+					c.rev = policyAPIRev
+				}
+				c.tick(c.now.Add(time.Hour))
+			case "gap":
+				c.tick(c.now.Add(3 * time.Hour))
+			}
+			job := c.read()
+			if job.Token != "" || len(job.Removed) != c.writes || len(job.Before) != 9 || len(job.After) != 9-c.writes {
+				t.Fatal("invalid recovery")
+			}
+			if finish == "complete" {
+				if c.writes != 2 || job.Phase != "done" {
+					t.Fatal("last batch")
+				}
+				c.nodes[2]["advertisedRoutes"] = job.Removed
+				c.call("careView")
+				c.call("careRestore")
+				if len(c.nodes[2]["enabledRoutes"].([]string)) != 9 {
+					t.Fatal("cumulative recovery")
+				}
+			} else if c.writes != 1 || job.Phase != "review" {
+				t.Fatal("unexpected second batch")
+			} else if finish == "stop" {
+				c.nodes[2]["advertisedRoutes"] = job.Removed
+				c.call("careView")
+				c.call("careRestore")
+				if len(c.nodes[2]["enabledRoutes"].([]string)) != 9 || c.read().Kind != "" {
+					t.Fatal("partial recovery after stop")
+				}
+			}
+		})
+	}
+}
+
+func TestCarePeriodicScheduleBounds(t *testing.T) {
+	c := newCareTest(t)
+	c.q.Action = "carePreview"
+	for _, weeks := range []int{-1, 1, 2, 3, 4, 8, 9} {
+		c.q.CareWeeks = weeks
+		if _, err := c.a.care(c.q, c.now); err == nil {
+			t.Fatal("too few addresses or unsupported period", weeks)
+		}
+	}
+	if c.read().Kind != "" || c.writes != 0 {
+		t.Fatal("preview was persisted")
+	}
+	for _, weeks := range []int{2, 4, 8} {
+		item := adminCare{Kind: "periodic", Weeks: weeks, Removed: make([]string, 19)}
+		for step := 1; step <= weeks; step++ {
+			if item.progress(step) <= item.progress(step-1) {
+				t.Fatal("empty stage")
+			}
+		}
+		if item.progress(weeks) != len(item.Removed) {
+			t.Fatal("unreviewed remainder")
+		}
+	}
+}

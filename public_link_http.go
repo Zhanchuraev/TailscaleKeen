@@ -289,7 +289,16 @@ func (s *Service) servePublicFile(g *linkGrant, w http.ResponseWriter, r *http.R
 		disposition = "inline"
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		// Browser-native media viewers fetch the same resource again (often
+		// with a Range). Allow only the matching kind, never scripts or frames.
+		resource := "media-src"
+		switch {
+		case strings.HasPrefix(kind, "image/"):
+			resource = "img-src"
+		case kind == "application/pdf":
+			resource = "object-src"
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; "+resource+" 'self'")
 	}
 	object := policyRevision(M{"id": l.ID, "path": l.Path, "volume": l.Volume, "size": l.Size, "mtime": l.Modified})
 	etag := `"` + object + `"`

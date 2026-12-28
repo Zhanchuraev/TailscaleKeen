@@ -10,7 +10,7 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1440]])test('connection t
   assert.equal(q.epoch,'r1');
   return r.fulfill({json:{epoch:q.site==='old.example.org'?'another':q.epoch,period:q.period,
    test:{stage:'done',ip:'203.0.113.1',status:302,dns_ms:44,tcp_ms:503,tls_ms:123,reply_ms:10,route:'<img src=x>',source_dev:'eth0'},
-   resources:{start:1700000000,step:60,hints:['cpu','delay'],peak:750,mean:700,latest:740,samples:4,attempts:5,answers:5,points:[700,750,null,740]},
+   resources:{start:1700000000,step:60,trend:{state:"rising",count:14,minutes:12,rate:0.93},hints:['cpu','delay'],peak:750,mean:700,latest:740,samples:4,attempts:5,answers:5,points:[700,750,null,740]},
    continuity:{providers:[{name:'WAN <img>',connected:1,samples:2,drops:1,rate:{rx:1e6,tx:50000,at:1700000000,hours:[{at:1699999200,rx:1e6,tx:50000,seconds:60,peak:1050000,drops:1,cpu:1,ram:0,hot:0}]}}],changes:[{at:1700000001,name:'Test',from:'direct',to:'derp'}]},
    outages:{samples:2,offline:1,drops:1,gaps:0,invalid:0},
    archive:{enabled:true,events:true,restored:2,skipped:0},older_disconnects:[{at:1699000000,interrupted:true,signs:['login']}],
@@ -29,6 +29,7 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1440]])test('connection t
  await page.click('#insight-refresh');
  await page.waitForSelector('#insight-log table:visible');
  assert.equal(await page.locator('.thermal-bars rect').count(),3);
+ assert.match(await page.innerText('[data-heat-trend]'),/12 .*85 °C|85 °C .*12 /);
  assert.match(await page.innerText('#insight-log'),/mangle IPv4/);
  assert.match(await page.innerText('#insight-log'),/hydraroute \+1/);
  await page.click('#insight-log details:has(table) > summary');

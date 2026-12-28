@@ -200,7 +200,7 @@ func (s *Service) reconcileChoices(ctx context.Context, cfg *choiceState, scan *
 }
 func (s *Service) reconcileSelectors(ctx context.Context, cfg *choiceState, scan *choiceScan) error {
 	run := s.pathChoice.runner()
-	live, err := choiceRead(ctx, run, scan)
+	live, err := choiceRead(ctx, run, scan, cfg)
 	if err != nil {
 		return err
 	}
@@ -265,7 +265,7 @@ func (s *Service) reconcileSelectors(ctx context.Context, cfg *choiceState, scan
 			return err
 		}
 	}
-	actual, err := choiceRead(ctx, run, scan)
+	actual, err := choiceRead(ctx, run, scan, cfg)
 	if err != nil || actual.occupied(cfg.Owned) || !maps.Equal(actual.entries, wanted) || !maps.Equal(wanted, cfg.desired(scan)) {
 		// If iproute2 displays a selector differently, immediately undo the exact
 		// additions made by this process, without trusting the ambiguous listing.
@@ -396,7 +396,7 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 		}
 		return M{"ok": true}, withOpLock(s.state, func() error { return s.choiceRestore(cfg, v) })
 	}
-	live, err := choiceRead(ctx, run, v)
+	live, err := choiceRead(ctx, run, v, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -480,7 +480,7 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 		key, mode, ip := gs(data, "prefix"), gs(data, "mode"), gs(data, "target")
 		saved := cfg.Saved[key]
 		device := v.routerDevice(key)
-		if gs(data, "revision") != revision || device == "" || saved.Device != "" && (saved.Device != device || cfg.Nested[key] != v.pair(key)) || action != "preview" && v.pair(key) != "" {
+		if gs(data, "revision") != revision || device == "" || saved.Device != "" && (saved.Device != device || cfg.Nested[key] != v.pair(key)) || action != "preview" && choiceFamily(key) != "-4" {
 			return nil, E("path_changed", 409)
 		}
 		if !choiceTarget(key, ip) || mode != "ts" && mode != "zt" && mode != "auto" {

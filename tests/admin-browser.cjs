@@ -41,7 +41,7 @@ async function fixture(t,{width=1280,origin='http://127.0.0.1:18092',lang='en',s
     assert.equal(role,'owner');
     assert.deepEqual(Object.keys(body).sort(),body.action==='tailLockSign'?['action','expect','node','revision','rotation']:['action']);
     app.calls.push(body);
-    return send({router:'local-node',revision:'lock-rev',canSign:true,enabled:true,signed:true,trusted:1,visible:1,pending:[{name:'joining',suffix:'0123456789ab'}]});
+    return send({router:'local-node',revision:'lock-rev',canSign:true,enabled:true,signed:true,trusted:1,visible:1,signers:[{suffix:'f'.repeat(12),votes:1,local:true}],changes:['add-key','checkpoint'],pending:[{name:'joining',suffix:'0123456789ab'}]});
    }
    if(['certView','certIssue','controllerJournal'].includes(body.action)){
     assert.equal(role,'owner');
@@ -1149,6 +1149,7 @@ test('Tenant console checks roles, invitations, keys and posture on mobile',asyn
    memberView:{member:{id:'7',loginName:'owner@example.org',type:'member',role:'member',status:'active',deviceCount:1}},
    shareList:{entries:[]},memberInvites:{entries:[{id:'one',email:'lab@example.org'}]},
    authKeys:{keys:[{id:'id01',keyType:'auth'},{id:'protected',keyType:'api'}]},
+   authDetails:{id:'id01',ephemeral:false,preauthorized:false,reusable:true,tagCount:3},
    authIssue:{issued:'tskey-auth-one-time',id:'id02'},
    postureView:{rows:[{attribute:'custom:ready',value:true,expired:false}]}
   }[body.action];
@@ -1173,7 +1174,12 @@ test('Tenant console checks roles, invitations, keys and posture on mobile',asyn
  await show('memberInvites','#tenant-cancel-0');await page.click('#tenant-cancel-0');await page.click('#admin-cancel');
  assert.equal(app.calls.at(-1).action,'memberInvites');
  await show('authKeys','#tenant-rotate-0');assert.equal(await page.locator('#tenant-revoke-1').count(),0);
- await page.click('#tenant-rotate-0');await page.fill('#admin-days','3');await submit();
+ await page.fill('#tenant-key-find','protected');assert.equal(await page.locator('#tenant-rotate-0').count(),0);
+ await page.fill('#tenant-key-find','');await page.selectOption('#tenant-key-scope','auth');
+ await page.click('#tenant-detail-0');await page.locator('#admin-editor .definition').waitFor();
+ assert.equal(app.calls.at(-1).action,'authDetails');assert.equal(app.calls.at(-1).id,'id01');
+ assert.equal(app.calls.at(-1).revision,'abc');await fits(page);await page.click('#admin-close');
+ await page.click('#tenant-rotate-0');await page.fill('#admin-days','3');await page.fill('#tenant-description','Work 12');await submit();
  assert.equal(await page.inputValue('#tenant-key'),'tskey-auth-one-time');await fits(page);
  await page.click('#admin-cancel');assert.equal(app.calls.at(-1).days,3);
  assert.equal(app.calls.some(c=>c.action==='authRevoke'),false);
@@ -1188,7 +1194,8 @@ test('Tenant console keeps lock local and destination password out of persistent
   if(body.action==='streamView'){await send({destination:'elastic',host:'logs.example.org',revision:'r1'});return true}return false;
  };
  await connect(app,true);await page.click('#admin-tenant');
- await page.selectOption('#tenant-kind','tailLockView');await page.click('#tenant-load');await page.click('#tenant-sign');
+ await page.selectOption('#tenant-kind','tailLockView');await page.click('#tenant-load');await page.click('#tenant-lock-log summary');
+ assert.equal(await page.locator('#tenant-lock-log li').count(),2);await fits(page);await page.click('#tenant-sign');
  await page.fill('#admin-node-key','nodekey:'+'c'.repeat(64));await page.fill('#admin-rotation','tlpub:'+'b'.repeat(64));await fits(page);
  await page.check('#tenant-ack');await page.click('#tenant-form button[type=submit]');await page.locator('#admin-editor').waitFor({state:'hidden'});
  assert.equal(app.calls.at(-1).action,'tailLockSign');
@@ -1275,4 +1282,44 @@ test('Deployment wizard imports only current SSH rules, then clears on sign-out'
  assert.equal(await page.locator('#deploy-download-patch').count(),0);
  assert.deepEqual(app.calls.map(c=>c.action),['list','cloudRead']);
  await clean(page);
+});
+
+test('Periodic cleanup binds a reviewed series and needs an independent opt-in',async t=>{
+ const app=await fixture(t,{width:320,lang:'ru',role:'owner'}),{page,data,calls}=app;
+ data.devices[0].approved=['8.8.8.8/32','9.9.9.9/32'];
+ const task={kind:'periodic',name:'router',removed:data.devices[0].approved,id:'42',weeks:2,expect:'scope'};
+ app.guard=async(body,r,send)=>{
+  if(body.action==='list')return false;
+  await send(body.action==='carePreview'?task:body.action==='careEnable'?{...task,phase:'waiting',last:new Date(),end:new Date()}:{kind:''});
+  return true;
+ };
+ await connect(app);
+ await page.click('#admin-care');assert.equal(await page.inputValue('#care-weeks'),'0');
+ await page.selectOption('#care-weeks','2');await page.click('#care-preview');
+ await page.check('#care-confirm');assert.equal(await page.isDisabled('#care-arm'),true);
+ assert.equal(await page.locator('.care-routes strong').count(),2);await fits(page);
+ await page.check('#care-consent');await page.click('#care-arm');await page.waitForSelector('#care-stop');
+ assert.equal(calls.at(-1).expect,'scope');assert.equal(calls.at(-1).careConsent,true);assert.equal(calls.at(-1).careWeeks,2);
+});
+for(const inherited of [false,true])test('Device Posture edits a draft only and preserves other grants and defaults '+inherited,async t=>{
+ const app=await fixture(t,{width:320,lang:'ru',role:'owner',saving:true}),{page,calls}=app;
+ const policy='{/* keep */"grants":[{"src":["alice@example.org"],"dst":["tag:lab"],"ip":["*"]},{"src":["*"],"dst":["tag:server"],"ip":["*"],"srcPosture":["posture:test"]}],'+
+  (inherited?'"defaultSrcPosture":["posture:test"],':'')+'"postures":{"posture:test":["node:os == \'ios\'"]},}';
+ app.guard=async(body,r,send)=>{
+  if(body.action==='cloudRead'){await send({mode:'database',policy,revision:'a'.repeat(32)});return true}
+  return false;
+ };
+ await connect(app,true);await page.click('#admin-cloud-policy');await page.click('#policy-posture');
+ await page.selectOption('#posture-select','0');assert.ok(await page.isHidden('#posture-remove'));assert.equal(await page.inputValue('#posture-os'),'ios');
+ await page.selectOption('#posture-select','');await page.fill('#posture-name','work');await page.selectOption('#posture-os','linux');
+ await page.fill('#posture-version','1.98.0');await page.check('#posture-stable');
+ assert.equal(await page.locator('#posture-grant option').count(),inherited?1:2);
+ if(!inherited)await page.selectOption('#posture-grant','0');
+ await fits(page);await page.click('#posture-save');await page.locator('#policy-source').waitFor();
+ const draft=await page.inputValue('#policy-source');
+ assert.ok(draft.includes('/* keep */'));assert.ok(draft.includes("node:tsVersion >= '1.98.0'"));
+ assert.ok(draft.includes('"srcPosture":["posture:test"]'));
+ assert.equal(draft.includes('"srcPosture": ["posture:work"]'),!inherited);
+ assert.equal(draft.includes('"defaultSrcPosture":["posture:test"]'),inherited);
+ assert.deepEqual(calls.map(c=>c.action),['list','cloudRead']);
 });

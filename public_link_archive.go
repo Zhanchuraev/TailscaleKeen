@@ -4,11 +4,14 @@ import (
 	"archive/zip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -21,9 +24,9 @@ const publicZipLimit = 4096
 var errPublicZipLimit = errors.New("folder too large")
 
 type publicZipEntry struct {
-	file, stamp string
-	dir         bool
-	size        int64
+	file, stamp    string
+	dir            bool
+	size, modified int64
 }
 type publicZipPlan struct {
 	entries        []publicZipEntry
@@ -43,7 +46,7 @@ func (a *publicZipPlan) collect(ctx context.Context, v usbVolume, p string, f *o
 	if a.names > 1<<20 || len(a.entries) >= publicZipLimit {
 		return errPublicZipLimit
 	}
-	item := publicZipEntry{p, v.managerStamp(p, st), st.Mode&syscall.S_IFMT == syscall.S_IFDIR, st.Size}
+	item := publicZipEntry{p, v.managerStamp(p, st), st.Mode&syscall.S_IFMT == syscall.S_IFDIR, st.Size, int64(st.Mtim.Sec)}
 	a.entries = append(a.entries, item)
 	if !item.dir {
 		if st.Size < 0 || st.Size > 1<<50-a.total {
@@ -136,10 +139,7 @@ func (entry publicZipEntry) appendTo(ctx context.Context, z *zip.Writer, v usbVo
 	if entry.dir {
 		name += "/"
 	}
-	header := &zip.FileHeader{Name: name, Method: zip.Store}
-	if info, err := f.Stat(); err == nil {
-		header.Modified = info.ModTime().UTC()
-	}
+	header := &zip.FileHeader{Name: name, Method: zip.Store, Modified: time.Unix(entry.modified, 0).UTC()}
 	w, e := z.CreateHeader(header)
 	if e != nil || entry.dir {
 		return e
@@ -163,8 +163,18 @@ func (entry publicZipEntry) appendTo(ctx context.Context, z *zip.Writer, v usbVo
 	return nil
 }
 
-func (s *Service) servePublicArchive(v usbVolume, g *linkGrant, w http.ResponseWriter, r *http.Request, p string, f *os.File) bool {
+func (s *Service) servePublicArchive(v usbVolume, g *linkGrant, w http.ResponseWriter, r *http.Request, p string, f *os.File, request publicArchiveRequest) bool {
 	l := g.link
+	login := ""
+	if l.Password != "" {
+		login, _, _ = r.BasicAuth()
+	}
+	if request.partial {
+		// Reject missing/expired tickets before touching the directory tree.
+		if tag, _ := g.resumes.resume(r, login, "", false); !l.Presentation.Resume || tag == "" {
+			return false
+		}
+	}
 	ctx, cancel := context.WithCancel(g.ctx)
 	defer cancel()
 	stop := context.AfterFunc(r.Context(), cancel)
@@ -179,7 +189,7 @@ func (s *Service) servePublicArchive(v usbVolume, g *linkGrant, w http.ResponseW
 	err := plan.collect(scan, v, p, f)
 	end()
 	if err == errPublicZipLimit {
-		http.Error(w, "В папке слишком много объектов или слишком длинные пути. Скачайте вложенные папки отдельно.", http.StatusRequestEntityTooLarge)
+		http.Error(w, "Слишком много объектов или слишком длинные пути. Откройте вложенную папку отдельно.", http.StatusRequestEntityTooLarge)
 		return true
 	}
 	if err != nil || ctx.Err() != nil {
@@ -190,21 +200,62 @@ func (s *Service) servePublicArchive(v usbVolume, g *linkGrant, w http.ResponseW
 		return false
 	}
 	check.Close()
-	login := ""
-	if l.Password != "" {
-		login, _, _ = r.BasicAuth()
+	// Position-based selection and resumable ZIPs must not depend on readdir order.
+	slices.SortFunc(plan.entries, func(a, b publicZipEntry) int { return strings.Compare(a.file, b.file) })
+	revision := plan.revision()
+	if request.mode == "browse" {
+		view, count := g.pageQuota(r)
+		if view.spent(count) || ctx.Err() != nil {
+			return false
+		}
+		renderPublicPicker(w, r, view, count, plan, request, revision)
+		return true
+	}
+	if request.mode == "pick" {
+		if request.revision != revision {
+			http.Error(w, "Состав папки изменился. Обновите список и повторите выбор.", http.StatusConflict)
+			return true
+		}
+		if !plan.selectEntries(request.mask) {
+			return false
+		}
 	}
 	_, quota := l.lookupLogin(login)
 	limited := l.Limit > 0 || quota != nil && quota.Limit > 0
-	out := &linkWriter{ResponseWriter: w, grant: g, limited: limited, stream: ctx, request: r.Context()}
+	base := strings.TrimSuffix(p, path.Base(p))
+	size := plan.zipSize(base)
+	// Only an interrupted attempt can be resumed. Its single-use ticket is
+	// bound to the exact snapshot and selection, even on unmetered links.
+	object := "zip:" + revision + ":" + request.mask
+	resume := l.Presentation.Resume
+	offset, status := int64(0), http.StatusOK
+	etag := ""
+	if request.partial {
+		etag, offset = g.resumes.resume(r, login, object, true)
+		if etag == "" || offset <= 0 || offset >= size {
+			return false
+		}
+		status = http.StatusPartialContent
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, size-1, size))
+	} else if resume && r.Method == http.MethodGet {
+		etag = `"` + randHex(20) + `"`
+	}
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+	}
+	out := &linkWriter{ResponseWriter: w, grant: g, limited: limited, stream: ctx, request: r.Context(), resumable: resume}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(p) + ".zip"}))
 	w.Header().Set("Accept-Ranges", "none")
+	if resume {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Length", strconv.FormatInt(size-offset, 10))
+	}
 	if r.Method == http.MethodHead {
 		w.WriteHeader(http.StatusOK)
 		return true
 	}
-	if limited {
+	if limited && offset == 0 {
 		out.reserve = func() bool { return s.reserveLinkDownload(g, login) }
 	}
 	if quota != nil && quota.SpeedKiB > 0 {
@@ -213,8 +264,8 @@ func (s *Service) servePublicArchive(v usbVolume, g *linkGrant, w http.ResponseW
 	}
 	active := &s.shares.public.transfers
 	display := l
-	display.Size = plan.total
-	out.transfer = active.begin(display, login, 0, cancel)
+	display.Size = size
+	out.transfer = active.begin(display, login, offset, cancel)
 	defer active.end(out.transfer)
 	done := make(chan struct{})
 	interrupt := context.AfterFunc(ctx, func() { defer close(done); _ = http.NewResponseController(w).SetWriteDeadline(time.Now()) })
@@ -223,13 +274,12 @@ func (s *Service) servePublicArchive(v usbVolume, g *linkGrant, w http.ResponseW
 			<-done
 		}
 	}()
-	out.WriteHeader(http.StatusOK)
+	out.WriteHeader(status)
 	if out.denied {
 		return true
 	}
-	z := zip.NewWriter(out)
+	z := zip.NewWriter(&publicZipSuffix{out: out, skip: offset})
 	buf := make([]byte, 64<<10)
-	base := strings.TrimSuffix(p, path.Base(p))
 	for _, entry := range plan.entries {
 		err = entry.appendTo(ctx, z, v, l, base, buf)
 		if err != nil {
@@ -239,7 +289,10 @@ func (s *Service) servePublicArchive(v usbVolume, g *linkGrant, w http.ResponseW
 	if err == nil && ctx.Err() == nil {
 		err = z.Close()
 	}
-	complete := err == nil && ctx.Err() == nil && r.Context().Err() == nil
+	complete := err == nil && ctx.Err() == nil && r.Context().Err() == nil && (!resume || offset+out.written == size)
+	if resume && !out.transfer.stopped.Load() && out.written > 0 && offset+out.written < size && g.ctx.Err() == nil && !l.expired() {
+		g.resumes.save(etag, login, object, offset, offset+out.written)
+	}
 	if g.traffic != nil {
 		g.traffic.Add(out.written)
 	}

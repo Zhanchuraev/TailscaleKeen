@@ -257,7 +257,7 @@ func (s *adminCareAlert) signals(state string, now time.Time, force bool) [admin
 				default:
 					sig.next = now
 				}
-			case "cleanup":
+			case "cleanup", "periodic":
 				sig.next = c.Last.Add(time.Hour)
 			case "archive":
 				sig.next = c.End

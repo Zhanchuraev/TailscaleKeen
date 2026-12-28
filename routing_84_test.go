@@ -71,7 +71,7 @@ func TestEightGroupChoiceGrantsAndDrift(t *testing.T) {
 	key := choiceKey(dst, "192.168.10.3", "br0")
 	mac := "02:00:00:00:00:03"
 	k := dst + "|Team A"
-	cfg := choiceState{Realm: "one", LAN: map[string]choiceClient{}, Groups: map[string]choiceGroup{k: {choicePreference{"zt", "zt0"}, "10.44.0.5", false}}}
+	cfg := choiceState{Realm: "one", LAN: map[string]choiceClient{}, Groups: map[string]choiceGroup{k: {choicePreference{"zt", "zt0"}, "10.44.0.5", false, ""}}}
 	group := M{"192.168.10.3 " + mac: "Team A"}
 	v := &choiceScan{realm: "one", eligible: map[string]string{dst: "zt0"}, grants: map[string]string{}, lan: M{"group_matches": group}}
 	if !cfg.validClients() || len(cfg.desired(v)) != 0 {
@@ -102,7 +102,7 @@ func TestEightGroupChoiceGrantsAndDrift(t *testing.T) {
 		t.Fatal("member left")
 	}
 	group["192.168.10.3 "+mac] = "Team A"
-	cfg.LAN[key] = choiceClient{choicePreference{"ts", "zt0"}, mac, "10.44.0.4", false}
+	cfg.LAN[key] = choiceClient{choicePreference{"ts", "zt0"}, mac, "10.44.0.4", false, ""}
 	if cfg.desired(v)[key] != "ts" || len(cfg.members(v, dst, "Team A")) != 0 {
 		t.Fatal("explicit client preference")
 	}

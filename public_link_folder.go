@@ -45,15 +45,12 @@ func parseLinkChild(child string) (string, int, bool) {
 func (s *Service) servePublicChild(v usbVolume, root *os.File, g *linkGrant, w http.ResponseWriter, r *http.Request, child string) bool {
 	l := g.link
 	child, preview := strings.CutPrefix(child, "preview/")
-	archive := !preview && (child == "zip" || strings.HasPrefix(child, "zip/"))
-	if archive {
-		if len(r.Header.Values("Range"))+len(r.Header.Values("If-Range")) != 0 || child == "zip/" {
+	var archive publicArchiveRequest
+	if !preview {
+		var valid bool
+		child, archive, valid = parseArchiveRequest(child, r)
+		if !valid {
 			return false
-		}
-		if child == "zip" {
-			child = ""
-		} else {
-			child = "0/" + strings.TrimPrefix(child, "zip/")
 		}
 	}
 	rel, page, ok := parseLinkChild(child)
@@ -106,7 +103,7 @@ func (s *Service) servePublicChild(v usbVolume, root *os.File, g *linkGrant, w h
 		return false
 	}
 	if !st.IsDir() {
-		if archive || page != 0 || !st.Mode().IsRegular() {
+		if archive.mode != "" || page != 0 || !st.Mode().IsRegular() {
 			return false
 		}
 		l.Path, l.Size, l.Modified = p, st.Size(), st.ModTime().UnixNano()
@@ -116,11 +113,11 @@ func (s *Service) servePublicChild(v usbVolume, root *os.File, g *linkGrant, w h
 	if preview {
 		return false
 	}
-	if archive {
-		if view.spent(count) {
+	if archive.mode != "" {
+		if view.spent(count) && (archive.mode == "browse" || r.Header.Get("Range") == "") {
 			return false
 		}
-		return s.servePublicArchive(v, g, w, r, p, f)
+		return s.servePublicArchive(v, g, w, r, p, f, archive)
 	}
 	items, more, err := v.items(f, p, page*usbPageSize)
 	if err != nil || g.ctx.Err() != nil || l.expired() || view.spent(count) {
@@ -165,7 +162,7 @@ func renderPublicFolder(w http.ResponseWriter, l publicLink, count int64, name, 
 	}
 	fmt.Fprintf(w, `<section><div class="lead">%s<div class="head"><h1><bdi>%s</bdi></h1><div class="meta">%sПапки · %d &nbsp; Файлы · %d</div></div><a class="primary" href="%s" download>%sСкачать папку ZIP</a></div><div class="note">`, publicFolderIcon, html.EscapeString(name), scope, dirs, len(items)-dirs, linkFolderZip(l, rel), publicDownloadIcon)
 	linkPageLimits(w, l, count)
-	fmt.Fprint(w, `</div>`)
+	fmt.Fprintf(w, `</div><div class="note"><a class="action" href="%s">Поиск, сортировка и выбор файлов</a></div>`, strings.Replace(linkFolderZip(l, rel), "/zip", "/browse", 1))
 	for _, item := range items {
 		target := path.Join(rel, item.Name)
 		label := html.EscapeString(item.Name)

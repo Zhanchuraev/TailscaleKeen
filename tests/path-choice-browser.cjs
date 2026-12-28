@@ -141,3 +141,45 @@ test('Group inheritance previews the name rather than a fixed client snapshot',a
  assert.equal(state.lan.clients,undefined);
  assert.match(await p.locator('#path-choices .rec-pane').innerText(),/future members/);
 });
+
+test('Nested LAN scope and IPv6 router are independent',async t=>{
+ const key='10.1.1.0/24',client={ip:'192.168.22.1',mac:'02:00:00:00:00:01',bridge:'br0',group:'Team',key:key+'|192.168.22.1|br0'};
+ const rows=[{ts:'10.1.0.0/16',zt:key,scope:key,device:'zt0'},{ts:'fd12:1234::/64',zt:'fd12:1234::/64',device:'zt0'}];
+ const {p,state}=await fixture(t,390,'ru',{rows,clients:{[key]:[client]}});
+ assert.equal(await p.locator('[data-path-lan]').count(),1);
+ await p.locator('[data-path-edit="1"]').click();
+ const target=p.locator('#path-edit [name=target]');
+ assert.match(await p.locator('#path-edit').innerText(),/IPv6/);
+ assert.equal(await target.getAttribute('maxlength'),'39');
+ await p.reload();
+ await p.click('[data-path-lan]');
+ await p.fill('#path-edit [name=target]','10.1.1.4');
+ await p.click('#path-edit button[type=submit]');
+ await p.waitForSelector('[data-path-try]');
+ assert.equal(state.lan.prefix,key);
+ assert.deepEqual(state.lan.clients,[client.key]);
+});
+
+test('Two gateway plan is local data only and rejects address collisions',async t=>{
+ const {p,state}=await fixture(t,320,'en');
+ const form=p.locator('#exit-profiles');
+ await form.locator('..').locator('summary').click();
+ for(const [name,value] of Object.entries({parent:'eth0',lan:'192.168.10.0/24',router:'192.168.10.1',server:'https://test.example',profiles:'192.168.10.5 192.168.10.240 100.64.0.2\n192.168.10.6 192.168.10.240 100.64.0.3'})){
+  await form.locator('[name="'+name+'"]').fill(value);
+ }
+ const submit=form.locator('button[type=submit]');
+ await submit.click();
+ assert.match(await form.locator('[data-profile-status]').textContent(),/line 2/);
+ await form.locator('[name=profiles]').fill('192.168.10.5 192.168.10.240 100.64.0.2\n192.168.10.6 192.168.10.241 100.64.0.3');
+ const download=p.waitForEvent('download');
+ await submit.click();
+ const file=await download;
+ assert.equal(file.suggestedFilename(),'exit-profiles.json');
+ const plan=JSON.parse(await require('node:fs/promises').readFile(await file.path(),'utf8'));
+ assert.equal(plan.interface,'eth0');
+ assert.equal(plan.server,'https://test.example');
+ assert.equal(plan.profiles.length,2);
+ assert.deepEqual(plan.profiles[1],{client:'192.168.10.6',gateway:'192.168.10.241',exit:'100.64.0.3'});
+ assert.deepEqual(state.calls,['view']);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+});

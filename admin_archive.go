@@ -58,10 +58,10 @@ func (c adminCare) conflicts(next adminCare) bool {
 	}
 	// Parallel cleanup is safe for separate nodes only. Temporary access writes
 	// the entire policy, which is also a precondition for tracked approvals.
-	if c.Kind == "cleanup" && next.Kind == "cleanup" {
+	if c.cleanup() && next.cleanup() {
 		return c.ID == next.ID
 	}
-	if c.Kind == "cleanup" && c.Phase == "done" {
+	if c.cleanup() && c.Phase == "done" {
 		return false
 	}
 	return true

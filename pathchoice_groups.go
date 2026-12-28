@@ -13,6 +13,7 @@ type choiceGroup struct {
 	choicePreference
 	Target   string `json:"target"`
 	Failover bool   `json:"failover"`
+	Nested   string `json:"nested,omitempty"`
 }
 
 func validChoiceGroup(name string) bool {
@@ -29,7 +30,7 @@ func (cfg *choiceState) groups() map[string]choiceGroup {
 	if t.Next.Mode == "auto" {
 		delete(next, k)
 	} else {
-		next[k] = choiceGroup{t.Next, t.Target, t.Failover}
+		next[k] = choiceGroup{t.Next, t.Target, t.Failover, t.Nested}
 	}
 	return next
 }
@@ -43,7 +44,7 @@ func (cfg *choiceState) validGroups() bool {
 		}
 		for k, g := range groups {
 			dst, name, _ := strings.Cut(k, "|")
-			if !validChoiceGroup(name) || !choicePrefix(dst) || !choiceTarget(dst, g.Target) || !choiceValidPref(g.choicePreference) {
+			if !validChoiceGroup(name) || g.Nested != "" && !validNestedPair(dst, g.Nested) || choiceFamily(dst) != "-4" || !choicePrefix(dst) || !choiceTarget(dst, g.Target) || !choiceValidPref(g.choicePreference) {
 				return false
 			}
 		}
@@ -93,7 +94,7 @@ func (cfg *choiceState) effective(v *choiceScan) map[string]choiceClient {
 			dst, _, _ := choiceParts(key)
 			group := v.groupOf(key)
 			if g, ok := groups[dst+"|"+group]; ok && group != "" {
-				all[key] = choiceClient{g.choicePreference, grants[key], g.Target, g.Failover}
+				all[key] = choiceClient{g.choicePreference, grants[key], g.Target, g.Failover, g.Nested}
 			}
 		}
 	}
@@ -109,7 +110,7 @@ func (cfg *choiceState) groupInfo(v *choiceScan) []M {
 		g := cfg.Groups[key]
 		dst, name, _ := strings.Cut(key, "|")
 		members := cfg.members(v, dst, name)
-		inactive := len(members) == 0 || g.Device != v.eligible[dst] || v.realm != cfg.Realm
+		inactive := len(members) == 0 || g.Nested != v.pair(dst) || g.Device != v.routerDevice(dst) || v.realm != cfg.Realm
 		held := false
 		if inactive {
 			for k := range cfg.Owned {

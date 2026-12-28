@@ -200,9 +200,21 @@ const troublePanel=(function(){
    temperature:t('Высокая температура. Проверьте охлаждение.','High temperature. Check cooling.'),
    unknown:t('Причина неизвестна. Сверьте журнал клиента и роутера в это время.','Cause unknown. Compare client and router logs at this time.')
   };
+  function focus(event){
+   const signs=event.signs;
+   const classes=[
+    ['stopped',t('Клиент остановлен','Client stopped')],['expired',t('Ключ истёк','Key expired')],
+    ['login',t('Ожидание авторизации','Waiting for authentication')],
+    ['uplink',event.wan_known>0&&event.wan_up===0?t('Все наблюдаемые WAN отключены','All observed WANs down'):null],
+    ['process',t('Перезапуск клиента','Client restart')],['starting',t('Запуск службы','Service startup')],
+    ['dns',t('Предупреждение DNS','DNS warning')],['derp',t('Предупреждение DERP','DERP warning')],
+    ['uplink',t('Потеря одного из каналов','WAN change')],['temperature',t('Нагрев','Heat')],
+    ['ram',t('Память','Memory')],['cpu',t('Нагрузка CPU','CPU load')]];
+   return classes.find(([key,label])=>label&&signs.includes(key))?.[1]||t('Нет явных признаков','No clear signs');
+  }
   const rows=list=>list.map((event,i)=>{
     const outcome=event.recovered?t('Восстановлено','Recovered')+' · '+date(event.recovered):event.interrupted?t('Наблюдение прервано','Observation interrupted'):t('Восстановление не подтверждено','Recovery unconfirmed');
-    return `<details ${i?'':'open'}><summary>${E(date(event.at))} · ${E(outcome)}</summary>
+    return `<details ${i?'':'open'}><summary>${E(date(event.at))} · ${E(focus(event))} · ${E(outcome)}</summary>
      <ul>${event.signs.map(k=>{
       const metric=k==='uplink'?Number(event.wan_lost):k==='cpu'||k==='ram'?(Number(event[k])/100).toLocaleString(panelLanguage)+' %':k==='temperature'?(Number(event.temperature)/10).toLocaleString(panelLanguage)+' °C':'';
       return `<li>${metric?E(metric)+' · ':''}${E(Object.hasOwn(reason,k)?reason[k]:reason.unknown)}</li>`;
@@ -254,6 +266,14 @@ const troublePanel=(function(){
    (providers?'<ul>'+providers+'</ul>':t('Нет данных','No data'))+
    '<h3>'+t('Смена пути к узлам','Peer path changes')+' · '+j.changes.length+'</h3><p class="muted small">'+t('До 96 переходов между соседними минутными замерами активной связи с запуска панели.','Up to 96 changes between consecutive active samples one minute apart since startup.')+'</p>'+(events?'<ul>'+events+'</ul>':'')+'</section>';
  }
+ function heatForecast(v){
+  if(!v)return '';
+  const text=v.state==='hot'?t('Уже достигнут порог внимания 85 °C.','Already at the 85 °C alert threshold.'):
+   v.state==='rising'?t('При сохранении роста примерно через ','At this rate, 85 °C in about ')+v.minutes+t(' мин до 85 °C.',' minutes.')+' +'+v.rate.toLocaleString(panelLanguage)+t(' °C/мин.',' °C/min.'):
+   v.state==='short'?t('Для оценки требуется 9 последовательных минутных замеров.','The estimate needs 9 consecutive minute samples.'):
+   t('Нет устойчивого роста с выходом на 85 °C в ближайшие 30 минут.','No consistent rise towards 85 °C in the next 30 minutes.');
+  return `<p data-heat-trend class="${['rising','hot'].includes(v.state)?'note warn':'muted small'}">${t('Тенденция','Trend')} · ${E(text)} ${t('Последних замеров','Recent samples')} · ${v.count}</p>`;
+ }
  function insights(x){
   const r=x.resources,h=x.rules,deg=n=>Number.isFinite(n)?(n/10).toLocaleString(panelLanguage)+' °C':'—';
   const hints={heat:t('Температура достигала 85 °C. Проверьте охлаждение.','Temperature reached 85 °C. Check cooling.'),cpu:t('Загрузка процессора достигала 90 %. Проверьте фоновые задачи.','CPU reached 90%. Check background tasks.'),ram:t('Память была занята на 90 % или больше. Проверьте службы.','Memory use reached 90%. Check running services.'),delay:t('Средняя задержка до контрольного узла от 150 мс.','Average latency to the monitored peer reached 150 ms.'),loss:t('Часть проверок контрольного узла осталась без ответа.','Some monitored peer checks received no response.')};
@@ -272,7 +292,7 @@ const troublePanel=(function(){
    <h3>${t('За последние 5 минут','Last 5 minutes')}</h3>
    ${r.hints.length?'<ul>'+r.hints.map(k=>'<li>'+E(hints[k])+'</li>').join('')+'</ul>':`<p>${r.samples?t('По доступным замерам признаков перегрузки нет.','No overload indicated by the available samples.'):t('Пока нет замеров.','No samples yet.')}</p>`}
    ${r.attempts?`<p>${t('Ответы узла','Peer replies')} · ${r.answers} / ${r.attempts}</p>`:''}
-   <h3>${title}</h3>${chart}
+   <h3>${title}</h3>${chart}${heatForecast(r.trend)}
    ${x.daily?.length?`<details><summary>${t('Температура и нагрузка за 90 дней','Temperature and load over 90 days')} · ${x.daily.length}</summary>
     <p class="muted small">${t('Среднее и максимум за сутки по UTC. После перезапуска данные сохраняются при включённом архиве.','Average and peak per UTC day. Enable the archive to keep data across restarts.')}</p>
     <div class="table-wrap"><table class="table"><thead><tr><th>${t('Дата','Date')}</th><th>°C</th><th>CPU</th><th>RAM</th><th>${t('Замеры','Samples')}</th></tr></thead><tbody>
