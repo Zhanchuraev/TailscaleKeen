@@ -94,6 +94,9 @@ func (v fleetReply) valid(q fleetRequest) bool {
 	if !q.valid() || v.Protocol != fleetProtocol || v.ID != q.Target || v.Nonce != q.Nonce || !releaseVersionRE.MatchString(v.Version) {
 		return false
 	}
+	if v.Extras != nil && v.Extras.hasPublicationRights() && v.Role != "admin" {
+		return false
+	}
 	if v.Extras != nil && ((q.Op != "summary" && q.Op != "detail") || v.Status != "ready" || !v.Extras.valid()) {
 		return false
 	}
@@ -202,6 +205,9 @@ func (a *App) serveFleetPeer(r *http.Request) reply {
 	if r.Header.Get("X-Fleet-Extras") == "1" {
 		ctx = context.WithValue(ctx, fleetExtrasKey{}, true)
 	}
+	if r.Header.Get("X-Fleet-Publications") == "1" {
+		ctx = context.WithValue(ctx, fleetPublicationKey{}, true)
+	}
 	if r.Header.Get("X-Fleet-Topology") == "1" {
 		ctx = context.WithValue(ctx, fleetTopologyKey{}, true)
 	}
@@ -295,6 +301,9 @@ func (s *Service) answerFleet(parent context.Context, q fleetRequest, remote, lo
 		}
 		if ctx.Value(fleetPackagesKey{}) != true {
 			rights.Packages = false
+		}
+		if ctx.Value(fleetPublicationKey{}) != true {
+			rights.Requests, rights.LinkOptions, rights.Replicas, rights.Funnel = false, false, false, false
 		}
 		response.Extras = &rights
 	}
@@ -397,6 +406,7 @@ func fleetHTTP(ctx context.Context, snap M, tun string, peer netip.Addr, port in
 	req.Header.Set("X-Fleet-Extras", "1")
 	req.Header.Set("X-Fleet-Packages", "1")
 	req.Header.Set("X-Fleet-Topology", "1")
+	req.Header.Set("X-Fleet-Publications", "1")
 	req.Header.Set("X-Fleet-LAN", "1")
 	req.Header.Set("X-Fleet-History", "1")
 	req.Header.Set("Content-Type", "application/json")

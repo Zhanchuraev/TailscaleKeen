@@ -105,6 +105,22 @@ func TestFleetExtraIdentity(t *testing.T) {
 	if v := ask(modern, false); v.Extras == nil || !v.Extras.Topology {
 		t.Fatal("missing explicit map permission")
 	}
+	acl.Grants[0].Extras = fleetExtras{Files: true, Publish: true, Services: true, Requests: true, LinkOptions: true, Replicas: true, Funnel: true, Topology: true}
+	save()
+	if v := ask(modern, false); v.Extras == nil || v.Extras.hasPublicationRights() || !v.Extras.Publish {
+		t.Fatal("old client received publication schema")
+	}
+	current := context.WithValue(modern, fleetPublicationKey{}, true)
+	if v := ask(current, false); v.Extras == nil || *v.Extras != acl.Grants[0].Extras {
+		t.Fatal("negotiated publication grants lost")
+	}
+	q.Op = "extra"
+	q.Extra = &fleetExtraCommand{"replicas", M{"action": "view"}}
+	if v := ask(current, true); v.Status != "locked" || v.Result != nil {
+		t.Fatal("revocation not honored")
+	}
+	acl.Grants[0].Extras = fleetExtras{Topology: true}
+	save()
 	q.Op = "extra"
 	q.Extra = &fleetExtraCommand{"topology", M{"action": "paths"}}
 	if v := ask(modern, false); v.Result == nil || !bytes.Contains(v.Result.Data, []byte(`"rows"`)) {
@@ -182,5 +198,72 @@ func TestFleetProbeScope(t *testing.T) {
 	c.Params["url"] = "/"
 	if c.valid() {
 		t.Fatal("extra command fields allowed")
+	}
+}
+
+func TestFleetPublicationGrants(t *testing.T) {
+	old := fleetExtras{Files: true, Publish: true, Services: true}
+	types := []string{"file-requests", "link-options", "funnel", "replicas"}
+	for i, key := range types {
+		x := old
+		flags := []*bool{&x.Requests, &x.LinkOptions, &x.Funnel, &x.Replicas}
+		*flags[i] = true
+		if old.covers(x) || !x.covers(old) || !x.addsOwnerRights(old) || old.allows(key, "admin") || !fleetExtraOwnerOnly(key) {
+			t.Fatal(key, "implicit permission")
+		}
+		for j, other := range types {
+			if x.allows(other, "admin") != (i == j) || x.allows(other, "manage") {
+				t.Fatal(key, other, "capability leaked")
+			}
+		}
+		a := fleetAccess{Realm: randHex(32), Grants: []fleetGrant{{ID: "remote", Role: "view", Extras: x}}}
+		if a.valid("self") {
+			t.Fatal("admin role needed")
+		}
+		a.Grants[0].Role = "admin"
+		if !a.valid("self") {
+			t.Fatal("admin grant refused")
+		}
+		x.Publish, x.Services = false, false
+		if x.valid() {
+			t.Fatal("required parent grant missing", key)
+		}
+	}
+}
+
+func TestFleetLegacyPublicationsClosed(t *testing.T) {
+	s := NewService(t.TempDir())
+	snap := shareTestCLI(t, s)
+	realm := lanPeerRealm(snap)
+	raw := []byte(`{"realm":"` + realm + `","grants":[{"id":"node9","role":"admin","extras":{"packages":true,"topology":true,"probe":true,"files":true,"publish":true,"services":true}}]}`)
+	var cfg fleetAccess
+	if e := json.Unmarshal(raw, &cfg); e != nil || !cfg.valid("self") || !bytes.Equal(jsonBytes(cfg), raw) {
+		t.Fatal("legacy grants must retain their encoding", e, string(jsonBytes(cfg)))
+	}
+	old := cfg.extras("node9")
+	for _, k := range []string{"file-requests", "link-options", "replicas", "funnel"} {
+		cmd := fleetExtraCommand{Kind: k, Params: M{"action": "view"}}
+		if old.allows(k, "admin") || s.runFleetExtra(t.Context(), snap, "node9", cmd, old).Error != "denied" {
+			t.Fatal(k, "legacy administrator gained permission")
+		}
+	}
+}
+
+func TestFleetFunnelReviewScope(t *testing.T) {
+	s := NewService(t.TempDir())
+	snap := shareTestCLI(t, s)
+	owner := [2]string{lanPeerRealm(snap), "node9"}
+	for _, input := range []M{
+		{"action": "plan", "rule": M{"operation": "publish", "port": 443, "target_port": 18100, "public": true}},
+		{"action": "apply", "ticket": randHex(16), "confirm": false},
+		{"action": "apply", "ticket": randHex(16), "confirm": true},
+		{"action": "list", "ignored": true},
+	} {
+		if _, e := s.fleetFunnel(t.Context(), owner, snap, input); e == nil {
+			t.Fatal("unreviewed or reserved target accepted")
+		}
+	}
+	if _, e := s.fleetFunnel(t.Context(), [2]string{randHex(32), owner[1]}, snap, M{"action": "list"}); e == nil {
+		t.Fatal("stale profile")
 	}
 }

@@ -916,3 +916,15 @@ test('Multi-file requests set a cap and recipient sends each file in sequence',a
  assert.deepEqual(sent,['first','second']);
  assert.ok(await page.isDisabled('#file'));
 });
+
+test('Folder ZIP copy uses the same grant and leaves the regular link intact',async t=>{
+ const {page,writes}=await panel(t,'ru',[{...sample,folder:true,protected:true}]);
+ await page.setViewportSize({width:320,height:820});
+ await page.evaluate(()=>{document.execCommand=()=>{window.copied=window.getSelection().toString();return true}});
+ await page.click(cmd('copy-zip'));
+ assert.equal(await page.evaluate(()=>window.copied),sample.url+'/zip');
+ await page.click(cmd('copy'));
+ assert.equal(await page.evaluate(()=>window.copied),sample.url);
+ assert.deepEqual(writes,[]);
+ await responsive(page);
+});

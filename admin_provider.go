@@ -19,6 +19,10 @@ import (
 // Neither the browser nor an API response can supply an endpoint or HTTP verb.
 // The authenticated handler validates the configured origin and pins its dialer.
 type adminRequest struct {
+	IncludeIPv6 bool            `json:"includeIPv6"`
+	Days        int             `json:"days"`
+	Stream      *adminLogTarget `json:"stream"`
+
 	Endpoint                 string             `json:"endpoint"`
 	Events                   []string           `json:"events"`
 	Slot                     int                `json:"slot"`
@@ -209,6 +213,7 @@ var (
 	adminCloudID     = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 	adminDeviceName  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	adminAuthID      = regexp.MustCompile(`^hskey-authreq-[a-zA-Z0-9_-]{1,50}$`)
+	errAdminNotFound = errors.New("Объект или метод API не найден. Проверьте адрес, версию сервера и актуальность запроса.")
 	errAdminRequest  = errors.New("Проверьте параметры операции.")
 	errAdminInvalid  = errors.New("Не удалось прочитать ответ API. Проверьте адрес сервера и версию API.")
 	errAdminConflict = errors.New("Данные изменились. Обновите список и проверьте выбор.")
@@ -285,6 +290,12 @@ func adminProvider(ctx context.Context, client *http.Client, req adminRequest) (
 			return a.batch(req, time.Now().UTC())
 		}
 		return a.care(req, time.Now().UTC())
+	case "memberView", "memberRole", "memberSuspend", "memberRestore", "memberApprove",
+		"authKeys", "authIssue", "authRevoke", "shareList", "shareInvite", "shareCancel", "memberInvites", "memberInvite", "memberCancel", "postureView", "streamView", "streamSet", "streamStop":
+		if !a.cloud || req.ownerName == "" || req.ownerRevision == "" || req.policyCtx.runtime == nil || req.policyCtx.session == "" {
+			return nil, errAdminRequest
+		}
+		return a.tenantTools(req)
 	case "cloudRead", "cloudBackup", "cloudCheck", "cloudApply", "cloudAudit", "cloudTraffic", "cloudStatus", "cloudHooks", "cloudCreate", "cloudDelete", "cloudTest", "cloudUpdate":
 		if !a.cloud || req.ownerName == "" || req.ownerRevision == "" || req.policyCtx.runtime == nil || req.policyCtx.session == "" {
 			return nil, errAdminRequest
@@ -372,7 +383,7 @@ func (a *adminAPI) call(method, path string, payload any, revision string, outpu
 	case http.StatusConflict, http.StatusPreconditionFailed:
 		return errAdminConflict
 	case http.StatusNotFound:
-		return errors.New("Объект или метод API не найден. Проверьте адрес, версию сервера и актуальность запроса.")
+		return errAdminNotFound
 	case http.StatusTooManyRequests:
 		return errors.New("Сервер ограничил число запросов. Повторите позже.")
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:

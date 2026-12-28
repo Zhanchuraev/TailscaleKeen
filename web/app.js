@@ -8,7 +8,7 @@ const labels={accept_dns:uiText("Принимать DNS с сервера"),acce
 async function api(url,body,signal){
  const opt={headers:{},credentials:'same-origin',signal:signal||AbortSignal.timeout(45000)};
  if(url==='/api/dashboard'&&body===undefined)opt.headers['X-Panel-Jobs']='summary';
- if(url==='/api/usb-replica'||url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'||url==='/api/usb-manager'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
+ if(url==='/api/usb-replica'||url==='/api/fleet-extra'||url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'||url==='/api/usb-manager'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
  if(body!==undefined){opt.method='POST';opt.headers={'Content-Type':'application/json','X-CSRF-Token':session.csrf||''};opt.body=JSON.stringify(body)}
  let r;try{r=await fetch(url,opt)}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw Error(uiText("Роутер не ответил вовремя. Проверьте состояние операции перед повтором."));throw Error(uiText("Нет связи с панелью. Проверьте подключение к роутеру."))}
  let d;try{d=await r.json()}catch{throw Error(uiText("Роутер вернул неполный ответ. Проверьте соединение."))}
@@ -970,7 +970,7 @@ const publicRoutes=(()=>{
   form.onsubmit=e=>{
    e.preventDefault();
    const params={};
-   for(const k of ['mode','bridges','devices','grants','device_modes','subnets','peer_grants','limits'])if(state[k]!=null)params[k]=state[k];
+   for(const k of ['mode','bridges','devices','grants','device_modes','subnets','peer_grants','ipv6_grants','limits'])if(state[k]!=null)params[k]=state[k];
    params.public_sources=Object.fromEntries(draft);
    if(changed())plan('lan_access',params,revision,editor);
   };
@@ -1317,7 +1317,7 @@ async function loadHealth(){
  catch(error){toast(error.message,true)}finally{b.disabled=false}
 }
 function logsView(){return intro(uiText("Журналы"),uiText("События панели и доступные журналы клиента. Ключи и секреты скрываются."))+`<section class="surface"><div class="section-heading"><h2>${uiText("События")}</h2><div class="actions"><select id="log-kind" aria-label="${uiText("Выбрать журнал")}"><option value="panel">${uiText("Панель")}</option><option value="client">Tailscale</option></select><button id="load-logs">${uiText("Обновить")}</button></div></div><pre id="logs-output" class="console" tabindex="0" aria-labelledby="log-kind">${uiText("Загрузка…")}</pre></section>`}
-function backupsView(){return intro(uiText("Резервные копии"),uiText("Сохранение настроек клиента без переноса секретного ключа устройства."),`<button class="primary" id="create-backup">${uiText("Создать копию")}</button><button id="import-backup">${uiText("Импортировать")}</button><input type="file" id="backup-file" accept="application/json,.json" hidden>`)+`<section class="surface"><h2>${uiText("Сохранённые настройки")}</h2><div id="backup-list" class="muted">${uiText("Загрузка…")}</div><div class="note">${uiText("Копия содержит настройки клиента и подсетей. Выбор Exit node, его объявление и ключ устройства не восстанавливаются автоматически: они управляются отдельно.")}</div></section>`+backupStorePanel.view()}
+function backupsView(){return intro(uiText("Резервные копии"),uiText("Сохранение настроек клиента без переноса секретного ключа устройства."),`<button class="primary" id="create-backup">${uiText("Создать копию")}</button><button id="import-backup">${uiText("Импортировать")}</button><input type="file" id="backup-file" accept="application/json,.json" hidden>`)+`<section class="surface"><h2>${uiText("Сохранённые настройки")}</h2><div id="backup-list" class="muted">${uiText("Загрузка…")}</div><div class="note">${uiText("Копия содержит настройки клиента и подсетей. Выбор Exit node, его объявление и ключ устройства не восстанавливаются автоматически: они управляются отдельно.")}</div></section>`+backupStorePanel.view()+rescueGuide.view()}
 function awgView(){
  return intro('AmneziaWG',uiText("Дополнительный режим подключения Tailscale. По умолчанию используется официальный клиент с WireGuard."))+
   `<section id="awg-section" aria-live="polite"><p class="muted">${uiText("Загрузка…")}</p></section>`;
@@ -1732,6 +1732,7 @@ function bindLanAccess(){
  const openPicker=$('[data-lan-open]',form);
  const grants=new Map((state.devices||[]).map(device=>[device,new Set(state.grants?.[device]??state.subnets)]));
  const peerGrants=new Map((state.devices||[]).map(device=>[device,new Set(state.peer_grants?.[device]||[])]));
+ const v6=lanV6Editor(state);
  const externalSupported=data.route_sources===true;
  const groups=data.route_groups===true?state.public_groups||[]:[];
  const groupFor=row=>groups.length&&deviceModes.get(row)!=='deny'?publicationPanel.groupAssignments([row],groups).get(row):undefined;
@@ -1781,6 +1782,7 @@ function bindLanAccess(){
   if(last&&!window.confirm(uiText("Удалить последнее правило? После применения панель снимет ограничения доступа для всех устройств. Другие правила роутера останутся в силе.")))return;
   grants.delete(active);
   peerGrants.delete(active);
+  v6.remove(active);
   externalSources.delete(active);
   deviceModes.delete(active);
   limits.delete(active);
@@ -1964,6 +1966,7 @@ function bindLanAccess(){
    `<button type="button" data-lan-select>${uiText("Разрешить все")}</button><button type="button" data-lan-clear>${uiText("Снять все отметки")}</button></div></div>`+
    (available.length?'<div data-lan-routes></div>':`<button type="button" class="quiet" data-lan-setup-fixed>${uiText("Добавить подсети вручную")}</button>`):'');
   $('[data-lan-remove]',editor).onclick=removeDevice;
+  if(access!=='deny')v6.mount(editor,active);
   const choose=$('[data-lan-mode]',editor);
   choose.onchange=()=>{
    deviceModes.set(active,choose.value);
@@ -2219,6 +2222,7 @@ function bindLanAccess(){
     if(state.public_dns)params.public_dns=state.public_dns.filter(row=>params.public_lists[row]);
    }
   }
+  v6.save(params);
   return params;
  }
  const snapshot=()=>JSON.stringify(paramsForPlan());
@@ -2271,7 +2275,7 @@ function bindLanAccess(){
     return;
    }
    const missing=params.devices.find(device=>(hasPeers(device)&&!peerGrants.get(device).size)||
-    (deviceModes.get(device)==='manual'&&!params.subnets.length&&!externalSources.has(device)&&!groupFor(device)));
+    (deviceModes.get(device)==='manual'&&!params.subnets.length&&!params.ipv6_grants?.[device]?.length&&!externalSources.has(device)&&!groupFor(device)));
    if(missing){
     active=missing;
     render();
@@ -2363,7 +2367,7 @@ function systemFooter(){
   </div>
  </footer>`;
 }
-const renderers={'automation':()=>intro(pages.automation,'')+automationPanel.view(),'path-choice':()=>intro(pages['path-choice'],'')+pathChoicePanel.view(),'topology':()=>intro(pages.topology,'')+topologyPanel.view(),fleet:fleetPanel.render,admin:networkAdmin.view,profiles:networkProfiles.view,monitor:panelMonitor.view,serve:serveView,awg:awgView,overview,exit:exitView,peers:peersView,files:filesView,routes:routesView,publish:publicRoutes.publishView,routing:routeMap.view,'lan-access':lanAccessView,native:nativeView,diagnostics:()=>diagnosticsView()+clientToolsView(),logs:logsView,backups:backupsView,system:()=> (session.role==='viewer'?intro(pages.system,''):systemView())+panelAccounts.view()+(!session.role||session.role==='owner'?panelAccessView():'')+systemFooter()};
+const renderers={'automation':()=>intro(pages.automation,'')+automationPanel.view(),'path-choice':()=>intro(pages['path-choice'],'')+pathChoicePanel.view(),'topology':()=>intro(pages.topology,'')+topologyPanel.view(),fleet:fleetPanel.render,admin:()=>networkAdmin.view()+deploymentPanel.view(),profiles:networkProfiles.view,monitor:panelMonitor.view,serve:serveView,awg:awgView,overview,exit:exitView,peers:peersView,files:filesView,routes:routesView,publish:publicRoutes.publishView,routing:routeMap.view,'lan-access':lanAccessView,native:nativeView,diagnostics:()=>diagnosticsView()+clientToolsView(),logs:logsView,backups:backupsView,system:()=> (session.role==='viewer'?intro(pages.system,''):systemView())+panelAccounts.view()+(!session.role||session.role==='owner'?panelAccessView():'')+systemFooter()};
 async function render(){if(!data)return;systemDashboard.cancel();if(page==='serve')cancelServeRead();if(page==='diagnostics')troublePanel.reset();if(page==='admin')networkAdmin.reset();if(page==='topology')topologyPanel.reset();if(page==='path-choice')pathChoicePanel.reset();if(page==='automation')automationPanel.reset();if(page==='fleet')fleetPanel.reset();if(page==='files'&&typeof publicLinks!=='undefined')publicLinks.reset();if(page==='files'&&typeof usbManager!=='undefined')usbManager.reset();page=location.hash.slice(1)||'overview';if(!pages[page])page='overview';panelAccounts.navigation();if(page!=='peers')wakePanel.reset();$('#page-title').textContent=pages[page];$$('#nav a').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);if(a.dataset.page===page){a.setAttribute('aria-current','page');revealNavLink(a)}else a.removeAttribute('aria-current')});panelFavorites.sync();$('#main').className='page-'+page;if(session.role==='viewer'){
  $('#main').innerHTML=page==='system'?renderers.system():panelAccounts.viewer();
  panelAccounts.bind();
@@ -2757,7 +2761,7 @@ if($('#peer-search'))$('#peer-search').oninput=e=>{query=e.target.value;const cu
 if($('#load-logs')){$('#load-logs').onclick=loadLogs;$('#log-kind').onchange=loadLogs}
 if($('#create-backup'))bindBackups();
 if($('#check-health')){$('#check-health').onclick=loadHealth;policyHook.bind();troublePanel.bind()}
-if(page==='admin')networkAdmin.bind();
+if(page==='admin'){networkAdmin.bind();deploymentPanel.bind()}
 if($('#profiles'))networkProfiles.bind();
 if($('#routing'))routeMap.bind();
 if($('#awg-section'))void loadAWG();
@@ -2792,7 +2796,7 @@ async function changeBackups(write,message){
  finally{backupBusy=false;syncBackupButtons()}
 }
 function bindBackups(){
- backupStorePanel.bind();
+ backupStorePanel.bind();rescueGuide.bind();
  const input=$('#backup-file');
  syncBackupButtons();
  $('#create-backup').onclick=()=>changeBackups(()=>api('/api/backups',{}),uiText("Настройки сохранены"));

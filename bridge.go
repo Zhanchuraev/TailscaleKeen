@@ -232,7 +232,7 @@ func (s *Service) planFor(fields M, owner bool) (M, error) {
 					return nil, e
 				}
 				for _, g := range next.Grants {
-					if g.Extras.Packages && !old.extras(g.ID).Packages {
+					if g.Extras.addsOwnerRights(old.extras(g.ID)) {
 						return nil, E(fleetDenied, 403)
 					}
 				}

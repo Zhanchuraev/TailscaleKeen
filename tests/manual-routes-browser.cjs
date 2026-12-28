@@ -351,6 +351,20 @@ test('named lists isolate devices, allow sharing and preserve LAN',async t=>{
  assert.deepEqual(params.grants[b],['192.168.7.0/24']);
 });
 
+test('AAAA needs a separate opt-in and survives review without static IPv6',async t=>{
+ const item={kind:'list',enabled:false,policy:'system',name:'Dual stack',entries:['video.example.com']};
+ const {page,state}=await fixture(t,{...catalog,width:390,overrides:{catalog:[item]}});
+ await page.click('[data-edit="0"]');
+ assert.equal(await page.isChecked(dlg+' [name=aaaa]'),false);
+ await page.check(dlg+' [name=aaaa]');
+ await page.click(save);
+ await page.check('[data-enable="0"]');
+ await page.click(submit);
+ await review(page);
+ const p=state.plans.at(-1).params;
+ assert.deepEqual(p.entries,item.entries);
+ assert.deepEqual(p.catalog,[{...item,enabled:true,aaaa:true}]);
+});
 test('IPv6 publishing is explicit and the actual prefixes are in the review',async t=>{
  const item={kind:'list',enabled:false,policy:'system',name:'IPv6',entries:['2001:4860:4805::/48']};
  const {page,state}=await fixture(t,{...catalog,width:390,overrides:{catalog:[item],received_ipv6:[{name:'Peer <img>',route:'2606:4700::/48'}]}});

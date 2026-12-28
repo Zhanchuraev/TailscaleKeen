@@ -189,7 +189,7 @@ func TestCareRejectsStalePreviewAndFinalNodeChange(t *testing.T) {
 	if _, e := c.a.care(c.q, c.now); e != errAdminConflict || c.read().Kind != "" {
 		t.Fatal("enabled a changed plan", e)
 	}
-	job, d, e := c.a.careSnapshot("42")
+	job, d, e := c.a.careSnapshot("42", false)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -394,5 +394,24 @@ func TestCareDiscardChecksEffectiveGrant(t *testing.T) {
 	c.call("careDiscard")
 	if c.read().Kind != "" || c.writes != 1 {
 		t.Fatal("could not clear the confirmed revocation")
+	}
+}
+
+func TestCareOptInIPv6(t *testing.T) {
+	c := newCareTest(t)
+	c.call("carePreview")
+	c.q.IncludeIPv6 = true
+	c.q.Action = "careEnable"
+	if _, e := c.a.care(c.q, c.now); e != errAdminConflict {
+		t.Fatal("broadened previous scope", e)
+	}
+	view := c.call("carePreview")
+	if !slices.Contains(view["removed"].([]string), "2606:4700:4700::1111/128") {
+		t.Fatal("missing public IPv6 address")
+	}
+	c.nodes[2]["enabledRoutes"] = append(c.nodes[2]["enabledRoutes"].([]string), "2606:4700:4700::/64", "fd00::1/128", "2001:db8::1/128")
+	view = c.call("carePreview")
+	if !slices.Equal(view["removed"].([]string), []string{"8.8.8.8/32"}) {
+		t.Fatal("overlap, documentation or private route")
 	}
 }

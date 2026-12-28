@@ -35,6 +35,7 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1440]])test('connection t
  assert.match(await page.innerText('#insight-log'),/42 °C \/ 52 °C/);
  assert.match(await page.innerText('[data-continuity]'),/Direct → DERP/);
  assert.match(await page.innerText('[data-disconnects]'),/WAN/);
+ assert.match(await page.innerText('[data-outage-summary]'),/120 .*1\/3.*1$/);
  assert.match(await page.innerText('[data-disconnects]'),/91[.,]7 %/);
  assert.match(await page.innerText('[data-disconnects]'),/87[.,]1 °C/);
  assert.match(await page.innerText('[data-disconnects]'),/4 \/ 7/);

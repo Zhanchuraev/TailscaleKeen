@@ -45,6 +45,17 @@ func parseLinkChild(child string) (string, int, bool) {
 func (s *Service) servePublicChild(v usbVolume, root *os.File, g *linkGrant, w http.ResponseWriter, r *http.Request, child string) bool {
 	l := g.link
 	child, preview := strings.CutPrefix(child, "preview/")
+	archive := !preview && (child == "zip" || strings.HasPrefix(child, "zip/"))
+	if archive {
+		if len(r.Header.Values("Range"))+len(r.Header.Values("If-Range")) != 0 || child == "zip/" {
+			return false
+		}
+		if child == "zip" {
+			child = ""
+		} else {
+			child = "0/" + strings.TrimPrefix(child, "zip/")
+		}
+	}
 	rel, page, ok := parseLinkChild(child)
 	if !ok {
 		return false
@@ -95,7 +106,7 @@ func (s *Service) servePublicChild(v usbVolume, root *os.File, g *linkGrant, w h
 		return false
 	}
 	if !st.IsDir() {
-		if page != 0 || !st.Mode().IsRegular() {
+		if archive || page != 0 || !st.Mode().IsRegular() {
 			return false
 		}
 		l.Path, l.Size, l.Modified = p, st.Size(), st.ModTime().UnixNano()
@@ -104,6 +115,12 @@ func (s *Service) servePublicChild(v usbVolume, root *os.File, g *linkGrant, w h
 	}
 	if preview {
 		return false
+	}
+	if archive {
+		if view.spent(count) {
+			return false
+		}
+		return s.servePublicArchive(v, g, w, r, p, f)
 	}
 	items, more, err := v.items(f, p, page*usbPageSize)
 	if err != nil || g.ctx.Err() != nil || l.expired() || view.spent(count) {
@@ -116,42 +133,66 @@ func (s *Service) servePublicChild(v usbVolume, root *os.File, g *linkGrant, w h
 		return true
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(20 * time.Second))
-	title := html.EscapeString(path.Base(p))
-	fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>%s</title><style>:root{color-scheme:light dark}body{max-width:48rem;margin:3rem auto;padding:0 1.25rem;font:16px/1.5 system-ui;overflow-wrap:anywhere}a{display:flex;align-items:center;gap:1em;justify-content:space-between;color:#008bd2;padding:.85rem 0;text-decoration:none;border-bottom:1px solid #8885}a:hover{text-decoration:underline}small{opacity:.82;white-space:nowrap}h1{font-size:1.55rem}</style>%s<h1>%s</h1>`, title, l.Presentation.heading(), title)
-	linkPageLimits(w, view, count)
-	row := func(label, detail, p string, n int) {
-		fmt.Fprintf(w, `<a href="%s"><span>%s</span><small>%s</small></a>`, linkChildPath(l, p, n), html.EscapeString(label), detail)
+	renderPublicFolder(w, view, count, path.Base(p), rel, page, items, more)
+	return true
+}
+
+func linkFolderZip(l publicLink, rel string) string {
+	if rel == "" {
+		return "/d/" + l.Token + "/zip"
 	}
+	return "/d/" + l.Token + "/zip/" + base64.RawURLEncoding.EncodeToString([]byte(rel))
+}
+
+func renderPublicFolder(w http.ResponseWriter, l publicLink, count int64, name, rel string, page int, items []usbItem, more bool) {
+	l.pageStart(w, name, false)
 	if rel != "" {
 		parent := path.Dir(rel)
 		if parent == "." {
 			parent = ""
 		}
-		row("↑ На уровень выше", "", parent, 0)
+		fmt.Fprintf(w, `<a class="arrow" href="%s">← На уровень выше</a>`, linkChildPath(l, parent, 0))
 	}
-	if page > 0 {
-		row("← Назад", "", rel, page-1)
-	}
+	dirs := 0
 	for _, item := range items {
-		if g.ctx.Err() != nil || l.expired() {
-			return true
-		}
-		detail := linkPageSize(item.Size)
 		if item.Dir {
-			detail = "Папка →"
+			dirs++
 		}
+	}
+	scope := ""
+	if page > 0 || more {
+		scope = "На странице · "
+	}
+	fmt.Fprintf(w, `<section><div class="lead">%s<div class="head"><h1><bdi>%s</bdi></h1><div class="meta">%sПапки · %d &nbsp; Файлы · %d</div></div><a class="primary" href="%s" download>%sСкачать папку ZIP</a></div><div class="note">`, publicFolderIcon, html.EscapeString(name), scope, dirs, len(items)-dirs, linkFolderZip(l, rel), publicDownloadIcon)
+	linkPageLimits(w, l, count)
+	fmt.Fprint(w, `</div>`)
+	for _, item := range items {
 		target := path.Join(rel, item.Name)
-		row(item.Name, detail, target, 0)
-		if !item.Dir {
-			view.previewLink(w, item.Name, strings.Replace(linkChildPath(l, target, 0), "/0/", "/preview/0/", 1))
+		label := html.EscapeString(item.Name)
+		dest := linkChildPath(l, target, 0)
+		icon, detail, action, download, kind := publicFileIcon(item.Name), linkPageSize(item.Size), "Скачать", dest, "file"
+		if item.Dir {
+			icon, detail, action, download, kind = publicFolderIcon, "Открыть папку →", "ZIP", linkFolderZip(l, target), "folder"
 		}
+		fmt.Fprintf(w, `<div class="entry %s"><a class="name" href="%s">%s<span><bdi>%s</bdi><small>%s</small></span></a><div class="tools">`, kind, dest, icon, label, detail)
+		if !item.Dir {
+			l.previewLink(w, item.Name, strings.Replace(dest, "/0/", "/preview/0/", 1))
+		}
+		fmt.Fprintf(w, `<a class="action" download href="%s" aria-label="Скачать %s%s">%s<span>%s</span></a></div></div>`, download, label, map[bool]string{true: " в ZIP"}[item.Dir], publicDownloadIcon, action)
 	}
 	if len(items) == 0 && !more && page == 0 {
-		fmt.Fprint(w, "<p>Нет доступных файлов</p>")
+		fmt.Fprint(w, `<div class="empty">Нет доступных файлов</div>`)
 	}
-	if more && page < 8192 {
-		row("Далее →", "", rel, page+1)
+	if page > 0 || more {
+		fmt.Fprint(w, "<nav><span>")
+		if page > 0 {
+			fmt.Fprintf(w, `<a href="%s">← Назад</a>`, linkChildPath(l, rel, page-1))
+		}
+		fmt.Fprintf(w, "</span>Страница %d<span>", page+1)
+		if more && page < 8192 {
+			fmt.Fprintf(w, `<a href="%s">Далее →</a>`, linkChildPath(l, rel, page+1))
+		}
+		fmt.Fprint(w, "</span></nav>")
 	}
-	fmt.Fprint(w, "</html>")
-	return true
+	publicPageEnd(w)
 }

@@ -3,11 +3,13 @@
 // Keep the remote draft and confirmation private to the currently selected
 // router. Only its verified peer can redeem the ticket, once, within 90s.
 const fleetServices=(()=>{
- function mount(root,{node,call,alive}){
+ function mount(root,{node,call,alive,advanced=false}){
   const t=serveText;
   const router=[node.name,node.ip].filter(Boolean).join(' · ');
   const refresh=t('Обновить','Refresh'), cancel=t('Отмена','Cancel');
-  let s,named=false,busy=false,closed=false,dirty=false;
+  let s,named=false,busy=false,closed=false,dirty=false,funnel=false;
+  const canFunnel=advanced&&node.extras?.funnel;
+  const send=params=>funnel?call(params,'funnel'):call(params);
   root.innerHTML=`<section class="fleet-control">
    <div class="section-heading"><h3>${E(router)}</h3><button type="button" data-refresh>${refresh}</button></div>
    <div role="status" aria-live="polite"></div><div data-body></div></section>`;
@@ -30,7 +32,7 @@ const fleetServices=(()=>{
    body.replaceChildren();
    status(t('Получаем правила…','Reading rules…'));
    try{
-    const data=await call({action:'list'});
+    const data=await send({action:'list'});
     if(!active())return;
     s=data;
     list(message);
@@ -42,10 +44,11 @@ const fleetServices=(()=>{
    dirty=false;
    reload.hidden=false;
    status(message);
+   if(funnel){renderFunnel();return}
    const disabled=!s.supported||(named&&(!s.services_supported||!s.tagged));
    const hint=named?
     t('Сначала задайте имя и порт сервиса в консоли Tailscale. Для публикации нужны тег роутера и одобрение сети.','Define the service name and port in the Tailscale console first. Hosting requires a tagged router and tailnet approval.'):
-    t('Доступ к приложению на роутере из сети Tailscale. Публичные порты Funnel доступны только для просмотра.','Reach an application on this router within your tailnet. Public Funnel ports are read-only.');
+    t('Доступ к приложению на роутере из сети Tailscale. Публичные порты Funnel здесь доступны только для просмотра.','Reach an application on this router within your tailnet. Public Funnel ports are read-only.');
    const notes=(s.warnings||[]).map(w=>panelMessage(w));
    if(!s.supported)notes.push(t('Serve недоступен. Проверьте подключение и версию Tailscale.','Serve unavailable. Check your connection and Tailscale version.'));
    else if(named&&(!s.services_supported||!s.tagged))notes.push(t('Нужны клиент с поддержкой Services, домен MagicDNS и тег роутера.','Requires Services support, a MagicDNS domain and a tagged router.'));
@@ -76,11 +79,12 @@ const fleetServices=(()=>{
    }).join('');
    body.innerHTML=`<div class="serve-tabs" role="group" aria-label="${t('Тип публикации','Publication type')}">
     <button type="button" data-tab="serve" aria-pressed="${!named}">Serve</button>
-    <button type="button" data-tab="services" aria-pressed="${named}">Services</button></div>
+    <button type="button" data-tab="services" aria-pressed="${named}">Services</button>${canFunnel?'<button type="button" data-tab="funnel" aria-pressed="false">Funnel</button>':''}</div>
     <p class="muted">${hint}</p>${notes.map(n=>`<p class="note">${E(n)}</p>`).join('')}
     <button type="button" data-add class="primary" ${disabled?'disabled':''}>${t('Добавить правило','Add rule')}</button>
     ${hosts}${rows?`<div class="table-wrap"><table class="table fleet-table fleet-clients"><thead><tr>${headings.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`:`<p class="muted">${t('Нет правил','No rules')}</p>`}`;
    for(const b of body.querySelectorAll('[data-tab]'))b.onclick=()=>{
+    if(b.dataset.tab==='funnel'){funnel=true;void load();return}
     named=b.dataset.tab==='services';
     list();
     body.querySelector('[aria-pressed=true]').focus();
@@ -94,6 +98,45 @@ const fleetServices=(()=>{
    for(const b of body.querySelectorAll('[data-service]'))b.onclick=()=>{
     const v=services[b.dataset.service];
     void plan({operation:v.advertised?'drain':'advertise',service:v.service});
+   };
+  }
+  function renderFunnel(){
+   const hint={headscale:t('Funnel доступен только в официальной сети Tailscale. На этом роутере используется Headscale.','Funnel requires the official Tailscale network. This router uses Headscale.'),
+    permission:t('У сети нет разрешения Funnel на доступные порты.','No Funnel grant for the available ports.'),
+    busy:t('Нет свободных публичных портов.','No available public ports.'),
+    https:t('Проверьте MagicDNS и сертификаты HTTPS.','Check MagicDNS and HTTPS certificates.')};
+   const rules=s.rules||[];
+   body.innerHTML=`<div class="serve-tabs" role="group" aria-label="Tailscale">
+    <button type="button" data-tab="serve" aria-pressed="false">Serve</button>
+    <button type="button" data-tab="services" aria-pressed="false">Services</button>
+    <button type="button" aria-pressed="true" data-tab="funnel">Funnel</button></div>
+    ${s.reason?`<p class="note">${Object.hasOwn(hint,s.reason)?hint[s.reason]:t('Проверьте подключение и разрешения Funnel.','Check connectivity and Funnel grants.')}</p>`:''}
+    ${!s.reason&&s.ports?.length?`<form>
+     <div class="serve-fields">
+      <label>${t('Публичный порт HTTPS','Public HTTPS port')}<select name="port">${s.ports.map(port=>`<option value="${E(port)}">${E(port)}</option>`).join('')}</select></label>
+      <label>${t('Порт HTTP на 127.0.0.1','HTTP port on 127.0.0.1')}<input type="number" inputmode="numeric" name="target" min="1024" max="65535" required></label>
+     </div>
+     <p class="note warn">${t('Все страницы приложения будут доступны из интернета без входа в Tailscale. Проверьте защиту приложения. Не публикуйте панели управления.','All application pages will be public without Tailscale login. Verify application security. Do not publish admin panels.')}</p>
+     <label class="check-row"><input type="checkbox" name="public" required>${t('Разрешаю доступ из интернета','Allow public access')}</label>
+     <button type="submit" class="primary">${t('Проверить','Review')}</button>
+    </form>`:''}
+    ${rules.map((r,i)=>`<div class="serve-host"><code>${E(r.address)}</code><span>127.0.0.1:${E(r.target_port)}</span>
+     <button data-copy="${i}">${t('Копировать','Copy')}</button><button data-unpublish="${i}">${t('Закрыть доступ','Revoke access')}</button></div>`).join('')}
+    ${s.foreign?`<p class="muted">${t('Чужие правила Funnel доступны через клиент Tailscale.','Use the Tailscale client to manage rules created elsewhere.')}</p>`:''}`;
+   for(const tab of body.querySelectorAll('[data-tab]'))tab.onclick=()=>{
+    if(tab.dataset.tab==='funnel'||dirty&&!window.confirm(t('Сбросить изменения?','Discard changes?')))return;
+    funnel=false;named=tab.dataset.tab==='services';void load();
+   };
+   for(const b of body.querySelectorAll('[data-copy]'))b.onclick=()=>copyAddress(rules[b.dataset.copy].address,b);
+   for(const b of body.querySelectorAll('[data-unpublish]'))b.onclick=()=>void plan({operation:'remove',port:rules[b.dataset.unpublish].port});
+   const form=body.querySelector('form');
+   if(!form)return;
+   decorateFields(form);
+   const fields=form.elements;
+   form.oninput=form.onchange=e=>{dirty=true;if(e.target!==fields.public)fields.public.checked=false};
+   form.onsubmit=e=>{
+    e.preventDefault();
+    if(form.reportValidity())void plan({operation:'publish',port:Number(fields.port.value),target_port:Number(fields.target.value),public:fields.public.checked});
    };
   }
   function editor(rule){
@@ -142,7 +185,7 @@ const fleetServices=(()=>{
    lock(true);
    status(t('Проверка…','Checking…'));
    try{
-    const review=await call({action:'plan',rule:{...rule,revision:s.revision}});
+    const review=await send({action:'plan',rule:{...rule,revision:s.revision}});
     if(!active())return;
     if(review.problem){
      const msg=review.problem.startsWith('Укажите свободный локальный порт')?t(review.problem,'Choose an available local application port from 1024 to 65535. Administrative ports are reserved.'):panelMessage(review.problem);
@@ -150,7 +193,7 @@ const fleetServices=(()=>{
      return;
     }
     if(!/^[a-f0-9]{32}$/.test(review.ticket))throw Error(t('Обновите список правил.','Refresh the rule list.'));
-    const labels={remove:t('Удалить правило','Delete rule'),drain:t('Приостановить сервис','Pause service'),advertise:t('Объявить сервис','Advertise service'),update:t('Изменить правило','Edit rule'),add:t('Добавить правило','Add rule')};
+    const labels={publish:t('Опубликовать через Funnel','Publish with Funnel'),remove:t('Удалить правило','Delete rule'),drain:t('Приостановить сервис','Pause service'),advertise:t('Объявить сервис','Advertise service'),update:t('Изменить правило','Edit rule'),add:t('Добавить правило','Add rule')};
     const value=v=>v==='Приостановлено'?t(v,'Paused'):v==='Включено'?t(v,'Enabled'):v||'—';
     status();
     dirty=true;
@@ -158,7 +201,7 @@ const fleetServices=(()=>{
     body.innerHTML=`<h3>${labels[rule.operation]}</h3><p>${E(review.name)}</p>
      <dl class="fleet-stats"><div><dt>${t('Сейчас','Before')}</dt><dd>${E(value(review.before))}</dd></div>
      <div><dt>${t('После изменения','After')}</dt><dd>${E(value(review.after))}</dd></div></dl>
-     <p class="muted">${['drain','advertise'].includes(rule.operation)?t('Изменятся все порты этого сервиса на выбранном роутере.','This affects all ports of this service on the selected router.'):t('Проверьте адрес и права доступа в сети Tailscale.','Check the address and tailnet access rules.')}</p>
+     <p class="muted">${funnel?(rule.operation==='publish'?t('Все страницы приложения станут общедоступными.','All application pages will be public.'):t('Ссылка Funnel перестанет работать.','The Funnel link will stop working.')):['drain','advertise'].includes(rule.operation)?t('Изменятся все порты этого сервиса на выбранном роутере.','This affects all ports of this service on the selected router.'):t('Проверьте адрес и права доступа в сети Tailscale.','Check the address and tailnet access rules.')}</p>
      <div class="form-actions"><button type="button" class="primary" data-apply>${t('Подтвердить','Confirm')}</button><button type="button" data-cancel>${cancel}</button></div>`;
     bindCancel();
     body.querySelector('[data-apply]').onclick=()=>void apply(review.ticket);
@@ -178,7 +221,7 @@ const fleetServices=(()=>{
    body.replaceChildren();
    status(t('Применяем и проверяем…','Applying and verifying…'));
    try{
-    const result=await call({action:'apply',ticket,confirm:true});
+    const result=await send({action:'apply',ticket,confirm:true});
     if(!result?.ok)throw Error();
    }catch(e){
     if(active()){

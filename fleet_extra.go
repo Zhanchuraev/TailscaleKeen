@@ -10,15 +10,35 @@ import (
 // Extra permissions never follow from a network role. omitzero on the grant
 // keeps a legacy access file and its revision unchanged until explicitly edited.
 type fleetExtras struct {
-	Packages bool `json:"packages,omitempty"`
-	Topology bool `json:"topology,omitempty"`
-	Probe    bool `json:"probe,omitempty"`
-	Files    bool `json:"files,omitempty"`
-	Publish  bool `json:"publish,omitempty"`
-	Services bool `json:"services,omitempty"`
+	Requests    bool `json:"requests,omitempty"`
+	LinkOptions bool `json:"linkOptions,omitempty"`
+	Funnel      bool `json:"funnel,omitempty"`
+	Replicas    bool `json:"replicas,omitempty"`
+	Packages    bool `json:"packages,omitempty"`
+	Topology    bool `json:"topology,omitempty"`
+	Probe       bool `json:"probe,omitempty"`
+	Files       bool `json:"files,omitempty"`
+	Publish     bool `json:"publish,omitempty"`
+	Services    bool `json:"services,omitempty"`
 }
 type fleetExtrasKey struct{}
 type fleetTopologyKey struct{}
+type fleetPublicationKey struct{}
+
+func fleetExtraOwnerOnly(kind string) bool {
+	switch kind {
+	case "packages", "file-requests", "link-options", "funnel", "replicas":
+		return true
+	}
+	return false
+}
+func (x fleetExtras) hasPublicationRights() bool {
+	return x.Requests || x.LinkOptions || x.Funnel || x.Replicas
+}
+func (x fleetExtras) addsOwnerRights(old fleetExtras) bool {
+	return x.Packages && !old.Packages || x.Requests && !old.Requests || x.LinkOptions && !old.LinkOptions || x.Funnel && !old.Funnel || x.Replicas && !old.Replicas
+}
+
 type fleetFilesSource struct{}
 
 func fleetExtraLogName(name string) bool {
@@ -27,7 +47,7 @@ func fleetExtraLogName(name string) bool {
 	}
 	switch name {
 	case "fleet_wake", "fleet_install", "fleet_usb_mkdir", "fleet_usb_move", "fleet_usb_prepare", "fleet_usb_send",
-		"fleet_link_create", "fleet_link_access", "fleet_link_revoke", "fleet_service_apply", "fleet_change_failed":
+		"fleet_request_change", "fleet_link_options", "fleet_replica_change", "fleet_funnel_change", "fleet_link_create", "fleet_link_access", "fleet_link_revoke", "fleet_service_apply", "fleet_change_failed":
 		return true
 	}
 	return false
@@ -35,9 +55,11 @@ func fleetExtraLogName(name string) bool {
 
 var fleetLocalExtras = fleetExtras{Probe: true, Files: true, Publish: true, Services: true}
 
-func (x fleetExtras) valid() bool { return !x.Publish || x.Files }
+func (x fleetExtras) valid() bool {
+	return (!x.Publish || x.Files) && (!x.Funnel || x.Services) && (!(x.Requests || x.LinkOptions || x.Replicas) || x.Publish)
+}
 func (x fleetExtras) covers(next fleetExtras) bool {
-	if next.Packages && !x.Packages {
+	if next.addsOwnerRights(x) {
 		return false
 	}
 	return (!next.Topology || x.Topology) && (!next.Probe || x.Probe) && (!next.Files || x.Files) && (!next.Publish || x.Publish) && (!next.Services || x.Services)
@@ -52,6 +74,18 @@ func (x fleetExtras) label() string {
 	}
 	if x.Publish {
 		names = append(names, "Публичные ссылки")
+	}
+	if x.Requests {
+		names = append(names, "Запросы файлов")
+	}
+	if x.LinkOptions {
+		names = append(names, "Параметры публичных ссылок")
+	}
+	if x.Replicas {
+		names = append(names, "Копии на VPS")
+	}
+	if x.Funnel {
+		names = append(names, "Публичный доступ Funnel")
 	}
 	if x.Services {
 		names = append(names, "Порты и сервисы")
@@ -80,6 +114,14 @@ func (x fleetExtras) allows(kind, role string) bool {
 		return false
 	}
 	switch kind {
+	case "file-requests":
+		return role == "admin" && x.Requests
+	case "link-options":
+		return role == "admin" && x.LinkOptions
+	case "replicas":
+		return role == "admin" && x.Replicas
+	case "funnel":
+		return role == "admin" && x.Funnel
 	case "packages":
 		return role == "admin" && x.Packages
 	case "topology":
@@ -118,7 +160,7 @@ func (c fleetExtraCommand) timeout() time.Duration {
 	switch c.Kind {
 	case "journal", "route-sync", "probe", "topology":
 		return 12 * time.Second
-	case "services":
+	case "services", "funnel":
 		return 70 * time.Second
 	default:
 		return 100 * time.Second
@@ -136,7 +178,7 @@ func (c fleetExtraCommand) valid() bool {
 	case "probe":
 		host := gs(c.Params, "host")
 		return len(c.Params) == 2 && (gs(c.Params, "action") == "head" || gs(c.Params, "action") == "sample") && host != "" && len(host) <= 253 && siteDomain(host) == host && proxyWebName(host) == host
-	case "files", "services", "route-sync":
+	case "files", "services", "route-sync", "file-requests", "link-options", "replicas", "funnel":
 		return true // Dedicated dispatchers enforce per-action schemas.
 	case "journal":
 		return len(c.Params) == 1 && gs(c.Params, "action") == "recent"
@@ -155,6 +197,21 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 	var data any
 	var err error
 	switch c.Kind {
+	case "file-requests", "link-options", "replicas", "funnel":
+		if !rights.allows(c.Kind, "admin") || !serviceScopeRE.MatchString(lanPeerRealm(snap)) || !lanPeerID.MatchString(source) {
+			return &fleetExtraResult{Error: "denied"}
+		}
+		owner := [2]string{lanPeerRealm(snap), source}
+		switch c.Kind {
+		case "file-requests":
+			data, err = fleetLinkRows(ctx, c.Params, usbDisks, s.publicLinks, true)
+		case "link-options":
+			data, err = fleetLinkOptions(ctx, c.Params, s.publicLinks)
+		case "replicas":
+			data, err = s.fleetReplicaAction(ctx, owner, c.Params)
+		case "funnel":
+			data, err = s.fleetFunnel(ctx, owner, snap, c.Params)
+		}
 	case "packages":
 		if !rights.Packages {
 			return &fleetExtraResult{Error: "denied"}
@@ -209,6 +266,16 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 			"files/access":   "fleet_link_access",
 			"services/apply": "fleet_service_apply",
 		}[c.Kind+"/"+gs(c.Params, "action")]
+		switch c.Kind {
+		case "file-requests":
+			event = "fleet_request_change"
+		case "link-options":
+			event = "fleet_link_options"
+		case "replicas":
+			event = "fleet_replica_change"
+		case "funnel":
+			event = "fleet_funnel_change"
+		}
 		if event != "" {
 			if err != nil {
 				event = "fleet_change_failed"
@@ -255,6 +322,7 @@ func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
 	if id == self {
 		rights := fleetLocalExtras
 		rights.Packages = true
+		rights.Requests, rights.LinkOptions, rights.Replicas, rights.Funnel = true, true, true, true
 		out = s.runFleetExtra(ctx, snap, id, cmd, rights)
 	} else {
 		addr := catalogPeer(snap, id)
@@ -267,7 +335,7 @@ func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
 		if err != nil {
 			return nil, E(fleetControlUnknown, 502)
 		}
-		if reply.Status == "locked" || reply.Result == nil || cmd.Kind == "topology" && reply.Role != "admin" {
+		if reply.Status == "locked" || reply.Result == nil || (cmd.Kind == "topology" || fleetExtraOwnerOnly(cmd.Kind)) && reply.Role != "admin" {
 			return nil, E(fleetDenied, 403)
 		}
 		out = reply.Result

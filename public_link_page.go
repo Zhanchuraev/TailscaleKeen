@@ -41,20 +41,11 @@ func (l publicLink) filePage(w http.ResponseWriter, r *http.Request, count int64
 		return
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(20 * time.Second))
-	name := html.EscapeString(path.Base(l.Path))
-	heading := l.Presentation.heading()
-	if heading == "" {
-		heading = "Обмен файлами"
-	}
-	fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>%s · Скачать файл</title><style>
-:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}
-body{margin:0}main{max-width:29rem;margin:10vh auto;padding:1.5rem;overflow-wrap:anywhere}
-h1{font-size:1.55rem;line-height:1.25;margin:.6rem 0}p{opacity:.82}
-a{display:block;color:white;text-align:center;text-decoration:none;background:#0078b8;border-radius:4px;padding:.7rem;margin:1.6rem 0;font-weight:600}
-a:hover,a:focus{background:#005e95}small{font-size:.875rem}
-</style><main><small>%s</small><h1><bdi>%s</bdi></h1><p>%s</p>`, name, heading, name, linkPageSize(l.Size))
+	name := path.Base(l.Path)
+	l.pageStart(w, name, true)
+	fmt.Fprintf(w, `<section>%s<h1><bdi>%s</bdi></h1><p class="meta">%s</p><div class="note">`, publicFileIcon(name), html.EscapeString(name), linkPageSize(l.Size))
 	linkPageLimits(w, l, count)
+	fmt.Fprintf(w, `</div><a class="primary" href="/d/%s" download>%sСкачать файл</a>`, html.EscapeString(l.Token), publicDownloadIcon)
 	l.previewLink(w, l.Path, "/d/"+l.Token+"/preview")
-	fmt.Fprintf(w, `<a href="/d/%s" download>Скачать файл</a><small>Открывайте файлы только от знакомых отправителей.</small></main></html>`, html.EscapeString(l.Token))
+	publicPageEnd(w)
 }

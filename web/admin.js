@@ -213,6 +213,7 @@ const networkAdmin=(()=>{
   const alive=()=>root.isConnected&&session===owner&&session.authenticated&&abandon===dispose;
   const connected=()=>alive()&&!!login;
   function forget(){
+   deploymentPanel.reset();
    clearTimeout(timer);
    flight?.abort();flight=null;
    if(login){login.token='';login.savedToken=''}
@@ -413,7 +414,7 @@ const networkAdmin=(()=>{
    const controller=flight=new AbortController();
    const cutoff=setTimeout(()=>controller.abort(),45000);
    root.setAttribute('aria-busy','true');
-   try{return await api('/api/admin',action==='controllerJournal'?{action}:{...fields,...login,action},controller.signal)}
+   try{return await api('/api/admin',['controllerJournal','tailLockView','tailLockSign'].includes(action)?{...fields,action}:{...fields,...login,action},controller.signal)}
    finally{
     clearTimeout(cutoff);
     if(flight===controller){flight=null;root.removeAttribute('aria-busy')}
@@ -482,11 +483,12 @@ const networkAdmin=(()=>{
     <button id="admin-users" type="button" aria-pressed="${section==='users'}">${usersLabel} <span class="pill">${state.users.length}</span></button>
     ${hs?`<button id="admin-policy" type="button" aria-pressed="${section==='policy'}">${t('Правила доступа','Access rules')}</button>`:''}
     ${cloudOwner?`<button id="admin-cloud-policy" type="button" aria-pressed="${section==='policy'}">${t('Правила доступа','Access rules')}</button>
+      <button id="admin-tenant" type="button" aria-pressed="${section==='tenant'}">${t('Доступ и безопасность','Access and security')}</button>
       <button id="admin-cloud" type="button" aria-pressed="${section==='cloud'}">${t('Журналы и вебхуки','Logs and webhooks')}</button>`:''}
     ${hs?`<button id="admin-health" type="button" aria-pressed="${section==='health'}">${t('Проверка сети','Network checks')}</button>`:''}
     ${owner.role==='owner'?`<button id="admin-journal" type="button" aria-pressed="${section==='journal'}">${t('История изменений','Change history')}</button>`:''}
    </div>
-   ${section==='policy'||section==='health'||section==='cloud'||section==='journal'?'':`<div class="section-heading admin-tools">
+   ${section==='policy'||section==='health'||section==='cloud'||section==='tenant'||section==='journal'?'':`<div class="section-heading admin-tools">
     <input id="admin-filter" class="search" type="search" autocomplete="off" placeholder="${t('Имя, адрес или пользователь','Name, address or user')}" aria-label="${t('Поиск в списке','Search this list')}" maxlength="160">
     ${hs&&!stale?`<div class="actions">${owner.role==='owner'?actionButton('admin-batch',section==='users'?t('Изменить имена','Edit names'):t('Переименовать','Rename devices')):''}${actionButton('admin-new-user',t('Добавить пользователя','Add user'),section==='users'?'primary':'')}${state.users.length?actionButton('admin-register',t('Зарегистрировать устройство','Register device'),section==='devices'?'primary':''):''}</div>`:''}
    </div>`}
@@ -509,7 +511,7 @@ const networkAdmin=(()=>{
    $('#admin-disconnect').onclick=()=>{if(canLeave()){pauseSaved();signIn()}};
    if($('#admin-forget'))$('#admin-forget').onclick=()=>{if(canLeave()&&readSaved()?.savedToken===login.savedToken)removeSaved(readSaved())};
    $('#admin-refresh').onclick=()=>{if(!flight&&canLeave()){policy=null;void refreshList()}};
-   const tabs=hs?['users','devices','policy','health']:cloudOwner?['users','devices','policy','cloud']:['users','devices'];
+   const tabs=hs?['users','devices','policy','health']:cloudOwner?['users','devices','policy','cloud','tenant']:['users','devices'];
    if(owner.role==='owner')tabs.push('journal');
    for(const tab of tabs){
     const selector=tab==='policy'&&!hs?'#admin-cloud-policy':'#admin-'+tab;
@@ -519,6 +521,7 @@ const networkAdmin=(()=>{
     section=tab;query='';dashboard();$(selector).focus();
     };
    }
+   if(section==='tenant'&&cloudOwner)return tenantTools();
    if(section==='cloud'&&cloudOwner)return cloudTools();
    if(section==='journal'&&owner.role==='owner')return void controllerJournal();
    if(section==='policy'){
@@ -558,6 +561,168 @@ const networkAdmin=(()=>{
    }catch(error){if(login===identity&&connected()&&el.isConnected)status(error.message,true)}
   }
 
+  function tenantTools(){
+   const pane=$('#admin-results'),identity=login,valid=()=>connected()&&login===identity&&section==='tenant'&&pane.isConnected;
+   if(stale||!valid())return;
+   const topics=[
+    ['memberView',usersLabel],['memberInvites',t('Приглашения в сеть','Tailnet invitations')],
+    ['authKeys',t('Сроки и замена ключей','Key expiry and replacement')],
+    ['shareList',t('Доступ к одному устройству','Share one device')],
+    ['postureView',t('Проверка устройства','Device posture')],
+    ['tailLockView','Tailnet Lock'],['streamView',t('Экспорт журналов','Log streaming')]
+   ];
+   const options=items=>items.map(([id,text])=>`<option value="${E(id)}">${E(text)}</option>`).join('');
+   const select=(id,label,items)=>`<label>${label}<select id="${id}">${options(items)}</select></label>`;
+   pane.innerHTML=`<section class="admin-cloud-tools"><p class="muted small">${t('Доступ зависит от прав токена и тарифа. Tailnet Lock относится к сети самого роутера.','Features depend on token scopes and plan. Tailnet Lock refers to the router’s own network.')}</p>
+   <div class="section-heading">${select('tenant-kind',t('Раздел','View'),topics)}
+    <div id="tenant-target"></div>${actionButton('tenant-load',t('Проверить','Check'),'primary')}</div>
+    <div id="tenant-area" aria-live="polite"></div></section>`;
+   const area=$('#tenant-area'),target=$('#tenant-target'),kind=$('#tenant-kind'),load=$('#tenant-load');
+   decorateFields(pane);
+   const actions=t('Действия','Actions'),revoke=t('Отозвать','Revoke'),expiry=t('Действует до','Expires'),until=t('Дней до истечения','Lifetime in days');
+   function change(){
+    const view=kind.value;
+    target.innerHTML=view==='memberView'?select('tenant-id',t('Пользователь','User'),state.users.map(u=>[u.id,userName(u)])):
+     view==='streamView'?select('tenant-id',t('Тип журнала','Log type'),[['configuration',t('Аудит изменений','Configuration audit')],['network',t('Сетевые потоки','Network flows')]]):
+     ['shareList','postureView'].includes(view)?select('tenant-id',uiText('Устройство'),state.devices.map(d=>[d.id,deviceName(d)+' · '+d.id])):'';
+    const item=$('#tenant-id',target);
+    decorateFields(target);
+    const reset=()=>{
+     area.replaceChildren();status('');
+     load.disabled=!!item&&!item.value;
+     if(load.disabled)area.textContent=t('Нет доступных записей.','No entries available.');
+    };
+    if(item)item.onchange=reset;
+    reset();
+   }
+   kind.onchange=change;change();
+   load.onclick=async()=>{
+    if(!valid()||flight)return;
+    const view=kind.value,item=$('#tenant-id',target),id=item?.value,label=item?.selectedOptions[0]?.textContent;
+    const params=item?(view==='streamView'?{name:id}:{id}):{};
+    const current=()=>valid()&&view===kind.value&&(!item||(item.isConnected&&item.value===id));
+    area.replaceChildren();status(uiText('Загрузка…'));
+    load.disabled=true;
+    try{
+     const reply=await send(view,params);
+     if(!current())return;
+     status('');
+     const revision=reply.revision;
+     const button=(id,text,fn,style='')=>{
+      area.insertAdjacentHTML('beforeend',actionButton(id,text,style));
+      $('#'+id,area).onclick=fn;
+     };
+     function review(op,title,hint,fields='',read=()=>({})){
+      if(!current()||flight)return;
+      openEditor(title,`<div class="admin-care"><strong>${E(label||topics.find(([k])=>k===view)[1])}</strong>
+       <p>${E(hint)}</p><form id="tenant-form" autocomplete="off">${fields}
+       <label class="check-row"><input id="tenant-ack" type="checkbox" required><span>${t('Подтверждаю действие','I confirm this action')}</span></label>
+       <div class="dialog-actions"><button type="submit" class="primary">${title}</button>${actionButton('admin-cancel',uiText('Отмена'))}</div></form></div>`);
+      const curr=dialog;
+      $('#admin-cancel').onclick=()=>curr.close();
+      $('#tenant-form').onsubmit=async ev=>{
+       ev.preventDefault();if(!current()||flight||!curr.open||!$('#tenant-ack').checked)return;
+       const body={...params,revision,...read(),expect:op};
+       lockEditor();
+       try{
+        const result=await send(op,body);
+        if(!current()||curr!==dialog||!curr.open)return;
+        area.replaceChildren();
+        if(result.issued){
+         openEditor(title,`<p>${t('Скопируйте ключ сейчас. Прежний ключ можно отозвать отдельно после проверки нового.','Copy the key now. You can revoke the previous key separately after checking the new one.')}</p>
+          <strong>ID ${E(result.id)}</strong><input id="tenant-key" type="password" aria-label="Auth key" autocomplete="off" readonly>
+          <div class="dialog-actions">${actionButton('tenant-copy',t('Скопировать','Copy'),'primary')}${actionButton('admin-cancel',uiText('Закрыть'))}</div>`);
+         const box=$('#tenant-key');box.value=result.issued;result.issued='';
+         $('#tenant-copy').onclick=async ev=>{
+          const btn=ev.currentTarget;
+          try{if(!window.isSecureContext||!navigator.clipboard?.writeText)throw Error();await navigator.clipboard.writeText(box.value);btn.textContent=t('Скопировано','Copied')}
+          catch{if(box.isConnected){box.type='text';box.select();btn.textContent=t('Скопируйте вручную','Copy manually')}}
+         };
+         $('#admin-cancel').onclick=()=>{box.value='';curr.close()};
+        }else curr.close();
+        status(t('Запрос принят. Нажмите «Проверить» для повторной сверки.','Request accepted. Select Check to verify the result.'));
+       }catch(e){if(current()&&dialog===curr){clear(curr);curr.close();area.replaceChildren();status(e.message,true)}}
+      };
+     }
+     if(view==='memberView'){
+      const u=reply.member;
+      area.innerHTML=table([t('Пользователь','User'),t('Роль','Role'),uiText('Состояние'),devicesLabel],[[E(u.loginName),E(u.role),E(u.status),E(String(u.deviceCount))]]);
+      if(u.type!=='member'||u.role==='owner')return;
+      const warn=t('Действие затронет все устройства пользователя.','This affects all devices owned by this user.');
+      const control=(op,text)=>button('tenant-'+op,text,()=>review(op,text,u.loginName+' · '+warn));
+      if(u.status==='needs-approval')control('memberApprove',t('Одобрить','Approve'));
+      if(u.status==='suspended')control('memberRestore',t('Вернуть доступ','Restore access'));
+      if(['active','idle'].includes(u.status)){
+       const role=t('Сменить роль','Change role');
+       button('tenant-role',role,()=>review('memberRole',role,u.loginName+' · '+u.role+'. '+t('Проверьте, какие права вы передаёте. Изменение собственной роли может закрыть доступ к API.','Check the permissions you grant. Changing your own role can remove API access.'),
+        select('tenant-role-value',t('Новая роль','New role'),['member','auditor','it-admin','network-admin','billing-admin','admin'].filter(v=>v!==u.role).map(v=>[v,v])),()=>({name:$('#tenant-role-value').value})));
+       control('memberSuspend',t('Приостановить доступ','Suspend access'));
+      }
+     }else if(view==='memberInvites'||view==='shareList'){
+      const one=view==='shareList',title=one?t('Открыть доступ к узлу','Share device'):t('Пригласить в сеть','Invite to tailnet');
+      const info=one?t('Используйте личный токен API. Tailscale отправит на почту одноразовое приглашение к этому устройству без права использовать Exit Node. Уже принятый доступ отзывайте в консоли Tailscale.','Use a personal API token. Tailscale will email a single-use invitation to this device without exit node access. Revoke accepted shares in the Tailscale console.'):
+       t('Tailscale отправит приглашение в сеть с ролью member. Доступ определяют правила сети.','Tailscale will email a tailnet invitation with the member role. Access depends on network policy.');
+      area.innerHTML=`<p>${info}</p>`+table([t('Получатель','Recipient'),t('Доступ','Access'),actions],reply.entries.map((v,i)=>[E(v.email||v.id),
+       E(one?(v.exit?'Exit Node':t('Только узел','Device only')):v.role),v.accepted?t('Принято','Accepted'):v.multi?'—':actionButton('tenant-cancel-'+i,revoke,'text-link')]));
+      reply.entries.forEach((v,i)=>{
+       const b=$('#tenant-cancel-'+i);if(b)b.onclick=()=>review(one?'shareCancel':'memberCancel',revoke,v.email||v.id,'',()=>({userId:v.id}));
+      });
+      button('tenant-invite',title,()=>review(one?'shareInvite':'memberInvite',title,info,slots('recipient',t('Электронная почта','Email'),'','type="email" maxlength="254"'),()=>({email:$('#admin-recipient').value.trim()})));
+     }else if(view==='authKeys'){
+      const issue=t('Создать одноразовый ключ','Create single-use key'),replace=t('Заменить','Replace');
+      const create=old=>review('authIssue',old?replace:issue,(old?old.id+' · ':'')+t('Новый ключ для регистрации одного устройства без тегов и автоматического одобрения. Старый ключ продолжит действовать до отдельного отзыва.','The new key enrolls one device without tags or preapproval. The old key remains valid until you explicitly revoke it.'),
+       slots('days',until,'','type="number" min="1" max="90" value="1"')+`<label class="check-row"><input id="tenant-ephemeral" type="checkbox"><span>${t('Временное устройство','Ephemeral device')}</span></label>`,
+       ()=>({id:old?.id||'',days:Number($('#admin-days').value),ephemeral:$('#tenant-ephemeral').checked}));
+      const eligible=v=>v.keyType==='auth'&&!v.invalid&&!v.revoked;
+      const soon=reply.keys.filter(v=>v.expires&&Date.parse(v.expires)<=Date.now()+604800000).length;
+      area.innerHTML=`<p>${t('Показаны ключи текущей учётной записи. Истекают за 7 дней','Current account keys. Expiring within 7 days')} · <strong>${soon}</strong></p>`+table(['ID',t('Тип','Type'),expiry,actions],reply.keys.map((v,i)=>[E(v.id),E(v.keyType),E(formatDate(v.expires)),eligible(v)?`<div class="actions">${actionButton('tenant-rotate-'+i,replace,'text-link')}${actionButton('tenant-revoke-'+i,revoke,'text-link')}</div>`:'—']));
+      reply.keys.forEach((v,i)=>{
+       if(!eligible(v))return;
+       $('#tenant-rotate-'+i).onclick=()=>create(v);
+       $('#tenant-revoke-'+i).onclick=()=>review('authRevoke',revoke,v.id+' · '+t('Новые регистрации по этому ключу станут невозможны. Уже подключённые устройства сохранят доступ.','New registrations with this key will stop. Already enrolled devices retain access.'),'',()=>({id:v.id}));
+      });
+      button('tenant-key-new',issue,()=>create());
+     }else if(view==='postureView'){
+      const rows=reply.rows.sort((a,b)=>a.attribute.localeCompare(b.attribute));
+      area.innerHTML=`<p>${t('Проверка фактических атрибутов устройства. Окончательный доступ определяют правила сети.','Check actual device attributes. Tailnet policy determines effective access.')}</p>`;
+      if(!rows.length){area.append(t('Нет атрибутов.','No attributes.'));return}
+      area.insertAdjacentHTML('beforeend',table([t('Атрибут','Attribute'),t('Значение','Value'),expiry],rows.map(v=>[E(v.attribute),E(String(v.value)),(v.expired?`<span class="error">${t('Истёк','Expired')}</span> `:'')+E(formatDate(v.expires))])));
+      area.insertAdjacentHTML('beforeend',`<form id="tenant-compare">${select('tenant-attr',t('Атрибут','Attribute'),rows.map((v,i)=>[String(i),v.attribute]))}${slots('expected',t('Ожидаемое значение','Expected value'),'','maxlength="512"')}<button type="submit">${t('Сравнить','Compare')}</button><output></output></form>`);
+      const form=$('#tenant-compare');decorateFields(form);
+      form.oninput=form.onchange=()=>{$('output',form).textContent=''};
+      form.onsubmit=e=>{
+       e.preventDefault();const row=rows[Number($('#tenant-attr').value)];
+       const validUntil=!row.expires||Date.parse(row.expires)>Date.now();
+       $('output',form).textContent=validUntil&&!row.expired&&String(row.value)===$('#admin-expected').value?t('Совпадает','Match'):t('Значение отличается или срок истёк','Mismatch or expired');
+      };
+     }else if(view==='tailLockView'){
+      const yes=v=>v?t('Да','Yes'):t('Нет','No');
+      area.innerHTML=`<p>${t('Локальный клиент роутера. Включение, отключение и восстановление выполняются в штатной консоли.','Local router client. Use the official console for initialization, disabling and recovery.')}</p>`+
+       table([t('Роутер','Router'),t('Включено','Enabled'),t('Подписан','Signed'),t('Доверенные ключи','Trusted keys'),t('Видимые узлы','Visible peers')],[[E(reply.router),yes(reply.enabled),yes(reply.signed),String(reply.trusted),String(reply.visible)]]);
+      if(!reply.pending.length)return;
+      area.insertAdjacentHTML('beforeend',table([t('Без подписи','Filtered peers'),t('Конец ключа','Key suffix')],reply.pending.map(v=>[E(v.name),E(v.suffix)])));
+      if(!reply.canSign){area.append(t('Для подписи нужен доверенный роутер.','A trusted router is required to sign.'));return}
+      const sign=t('Подписать узел','Sign device');
+      button('tenant-sign',sign,()=>review('tailLockSign',sign,reply.router+' · '+t('Сверьте оба публичных ключа на самом добавляемом устройстве командой tailscale lock status. Подпись разрешит подключение узла.','Verify both public keys on the joining device using tailscale lock status. Signing authorizes the node.'),
+       slots('node-key',t('Публичный ключ узла','Public node key'),'nodekey:…','pattern="nodekey:[a-f0-9]{64}"')+slots('rotation',t('Публичный ключ ротации','Public rotation key'),'tlpub:…','pattern="[tn]lpub:[a-f0-9]{64}"'),
+       ()=>({node:$('#admin-node-key').value.trim(),rotation:$('#admin-rotation').value.trim()})));
+     }else if(view==='streamView'){
+      const destinations=['elastic','splunk','panther','cribl','crowdstrike','datadog','axiom'];
+      area.innerHTML=reply.destination?table([t('Приёмник','Destination'),t('Сервер','Server'),t('Сжатие','Compression'),t('Интервал, мин','Interval, min')],[[E(reply.destination),E(reply.host),E(reply.compression),E(String(reply.period))]]):`<p>${reply.unconfirmed?t('Нет настроек или чтение недоступно. Проверьте права и тариф до замены.','No configuration or read access unavailable. Verify permissions and plan before replacing.'):t('Выгрузка не настроена.','No stream configured.')}</p>`;
+      if(reply.destination&&!destinations.includes(reply.destination)){area.append(t('Используйте консоль Tailscale для этого приёмника.','Manage this destination in the Tailscale console.'));return}
+      const setup=t('Настроить выгрузку','Configure stream'),stop=t('Остановить выгрузку','Stop streaming');
+      button('tenant-setup',setup,()=>review('streamSet',setup,(reply.host?reply.host+' · ':'')+t('Полная замена настроек. Tailscale будет отправлять данные этого журнала указанному получателю. Используйте отдельный токен получателя.','Replaces the entire configuration. Tailscale will send this log to the specified recipient. Enter a separate destination token.'),
+       select('tenant-destination',t('Приёмник','Destination'),destinations.map(v=>[v,v]))+slots('stream-url','HTTPS','https://logs.example.org/events','type="url" maxlength="2048" pattern="https://.+"')+
+       `<label>${t('Логин, если нужен','Optional username')}<input id="tenant-user" autocomplete="off" maxlength="256"></label>`+
+       password('stream-token',t('Токен получателя','Destination token'))+select('tenant-compression',t('Сжатие','Compression'),['none','gzip','zstd'].map(v=>[v,v]))+
+       slots('period',t('Интервал, мин','Interval, min'),'','type="number" min="0" max="1440" value="5"'),
+       ()=>({stream:{destinationType:$('#tenant-destination').value,url:$('#admin-stream-url').value.trim(),user:$('#tenant-user').value,token:$('#admin-stream-token').value,compressionFormat:$('#tenant-compression').value,uploadPeriodMinutes:Number($('#admin-period').value)}})));
+      if(reply.destination)button('tenant-stop',stop,()=>review('streamStop',stop,reply.host+' · '+t('Настройки получателя будут удалены.','The destination configuration will be deleted.')));
+     }
+    }catch(error){if(current())status(error.message,true)}
+    finally{if(current())load.disabled=false}
+   };
+  }
   function cloudTools(){
    const pane=$('#admin-results'),identity=login,valid=()=>connected()&&login===identity&&section==='cloud'&&pane.isConnected;
    if(stale||!valid())return;
@@ -574,6 +739,7 @@ const networkAdmin=(()=>{
     <div id="cloud-period-row"><label>${t('Период','Period')}<select id="cloud-period"><option value="5">5 ${t('минут','minutes')}</option><option value="60">1 ${t('час','hour')}</option><option value="1440">24 ${t('часа','hours')}</option></select></label></div>
     <div id="cloud-stream-row" hidden><label>${t('Тип журнала','Log type')}<select id="cloud-stream"><option value="configuration">${actions[0][1]}</option><option value="network">${actions[1][1]}</option></select></label></div>
     ${actionButton('cloud-read',uiText('Обновить'),'primary')}
+    <button id="cloud-stream-settings" type="button" hidden>${t('Настроить выгрузку','Configure stream')}</button>
    </div>
    <div id="cloud-table" aria-live="polite"></div></section>`;
    decorateFields(pane);
@@ -584,7 +750,14 @@ const networkAdmin=(()=>{
     area.replaceChildren();status('');
     $('#cloud-period-row').hidden=!['cloudAudit','cloudTraffic'].includes(kind.value);
     $('#cloud-stream-row').hidden=kind.value!=='cloudStatus';
+    $('#cloud-stream-settings').hidden=kind.value!=='cloudStatus';
    }
+   $('#cloud-stream-settings').onclick=()=>{
+    if(!valid()||flight)return;
+    const name=stream.value;$('#admin-tenant').click();
+    $('#tenant-kind').value='streamView';$('#tenant-kind').onchange();
+    $('#tenant-id').value=name;$('#tenant-id').onchange();$('#tenant-load').click();
+   };
    kind.onchange=period.onchange=stream.onchange=change;
    refresh.onclick=()=>load();
    async function load(){
@@ -1081,6 +1254,7 @@ const networkAdmin=(()=>{
     <div class="actions">
      ${actionButton('policy-check',t('Проверить правила','Check policy'),'primary')}
      ${actionButton('policy-download',t('Скачать файл','Download file'))}
+     ${login.provider==='tailscale'&&owner.role==='owner'?actionButton('policy-recorder',t('Запись SSH','SSH recording')):''}
      ${!file&&p.canRestore?actionButton('policy-restore',t('Вернуть из копии','Restore backup')):''}
      ${actionButton('policy-revert',t('Сбросить черновик','Discard draft'),'text-link')}
     </div>
@@ -1104,6 +1278,7 @@ const networkAdmin=(()=>{
    };
    $('#policy-code').addEventListener('toggle',()=>{if(!$('#policy-code',el)?.open&&policy===p)policyRows()});
    $('#policy-check').onclick=()=>void checkPolicy();
+   if($('#policy-recorder'))$('#policy-recorder').onclick=()=>deploymentPanel.prepare(source.value);
    $('#policy-download').onclick=()=>{
     const url=URL.createObjectURL(new Blob([p.draft],{type:'text/plain;charset=utf-8'}));
     const link=document.createElement('a');
@@ -1742,16 +1917,17 @@ const networkAdmin=(()=>{
    if(job.kind==='archive')return archiveStatus(job);
    if(!job.kind){
     const choices=state.devices.filter(d=>d.online&&d.authorized&&!d.expired&&!d.routesUnavailable&&
-     d.approved?.some(s=>s.endsWith('/32')&&!d.advertised?.includes(s)));
+     d.approved?.some(s=>(s.endsWith('/32')||s.endsWith('/128'))&&!d.advertised?.includes(s)));
     openEditor(careTitle,`<div class="admin-care"><h3>${t('Очистка одобрений','Approval cleanup')}</h3>
-     <p>${t('Разовая проверка выбранного узла каждый час в течение 7 дней. Если за это время он не объявит указанные публичные IPv4 /32, панель снимет их одобрение и сохранит копию.','One batch, checked hourly for 7 days. The panel backs up and removes approvals for the listed public IPv4 /32s if the selected device never advertises them during checks.')}</p>
+     <p>${t('Разовая проверка выбранного узла каждый час в течение 7 дней. Если за это время он не объявит выбранные публичные адреса, панель снимет их одобрение и сохранит копию.','One batch, checked hourly for 7 days. The panel backs up and removes approvals for the selected public host addresses if the selected device never advertises them during checks.')}</p>
      <p class="muted small">${t('Подсети, Exit Node, адреса с автоодобрением и пересечения с другими узлами исключены. При изменениях или пропуске проверок задание отменяется.','Subnets, exit routes, automatic approvals and overlaps with other nodes are excluded. Changes or missed checks cancel this task.')}</p>
      ${choices.length?`<label>${t('Устройство','Device')}<select id="care-id">${choices.map(d=>`<option value="${E(d.id)}">${E(deviceName(d))} · ID ${E(d.id)}</option>`).join('')}</select></label>
-       ${actionButton('care-preview',t('Проверить адреса','Check addresses'),'primary')}`:`<p class="muted">${t('Нет подключённых устройств с лишними одобрениями /32.','No online devices with unused /32 approvals.')}</p>`}
+       <label class="check-row"><input id="care-v6" type="checkbox"><span>${t('Помимо IPv4 /32 проверить публичные IPv6 /128','Include public IPv6 /128 alongside IPv4 /32')}</span></label>
+       ${actionButton('care-preview',t('Проверить адреса','Check addresses'),'primary')}`:`<p class="muted">${t('Нет подключённых устройств с лишними одобрениями /32 или /128.','No online devices with unused /32 or /128 approvals.')}</p>`}
      <h3>${t('Временный доступ','Temporary access')}</h3>
      <p>${t('Откройте «Правила доступа». В сохранённых изолированных группах выберите направление и время доступа.','Open Access rules to schedule a one-way connection between saved, isolated groups.')}</p></div>`);
     if($('#care-preview'))$('#care-preview').onclick=()=>{
-     const args={id:$('#care-id').value};
+     const args={id:$('#care-id').value,...($('#care-v6').checked?{includeIPv6:true}:{})};
      void careRequest('carePreview',args,j=>reviewCare(j,args));
     };
     return;
@@ -1897,7 +2073,7 @@ const networkAdmin=(()=>{
     `<li><button type="button" class="text-link" data-owner-node="${i}">${E(deviceName(node))}</button>
      <span class="muted small">${E(node.ips[0]||node.id)}</span></li>`).join('')}</ul>`:'';
    const readOnly=hs?t('Внешняя учётная запись. Профилем управляет поставщик входа.','This account is managed by its identity provider.'):
-    t('Пользователи Tailscale доступны для просмотра. Изменяйте их в консоли Tailscale.','Tailscale accounts are read-only here. Manage them in the Tailscale console.');
+    owner.role==='owner'?t('Для управления ролями и доступом откройте «Доступ и безопасность».','Manage roles and status under Access and security.'):t('Пользователи Tailscale доступны для просмотра. Изменяйте их в консоли Tailscale.','Tailscale accounts are read-only here. Manage them in the Tailscale console.');
    const info=!local?readOnly:count?t('Удаление недоступно, пока у пользователя есть устройства.','This user cannot be deleted while they own devices.'):
     state.users.length<2?t('Последнего пользователя удалить нельзя.','The last user cannot be deleted.'):'';
    openEditor(user.name||user.displayName||user.id,pairs(fields)+
@@ -2191,5 +2367,256 @@ const networkAdmin=(()=>{
   if(stored?.auto&&stored.control===activeControl())resume(stored);
   else signIn();
  }
- return {view,bind,reset,accessNotice,watchNotice};
+ return {view,bind,reset,accessNotice,watchNotice,policyTree,knownServer:host=>profiles().some(p=>new URL(p.server).hostname===host)||activeControl()==='https://'+host};
+})();
+
+// Local export only. Inputs are never posted, persisted or interpolated as
+// shell fragments. Images are pinned to multi-platform Docker Hub manifests.
+const deploymentPanel=(()=>{
+ const t=(ru,en)=>panelLanguage==='en'?en:ru;
+ const hsImage='docker.io/headscale/headscale:0.29.9@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8';
+ const betaImage='docker.io/headscale/headscale:0.30.0-beta.1@sha256:0262ab94c6fc367abbc71781f2c28258357ffb939ea1c9d028ef14a7a5738151';
+ const sshImage='docker.io/tailscale/tsrecorder:stable@sha256:2d141b9088627d111bcae66c500d4e1afea46715f3dd40c007d1d8353a4afcc3';
+ const authorized=()=>session.authenticated&&session.role==='owner'&&page==='admin';
+ const node=()=>$('#deployment-panel');
+ function view(){
+  if(!authorized())return '';
+  return `<details id="deployment-panel">
+   <summary>${t('Подготовка сервера Headscale и записи SSH','Prepare a Headscale server or SSH recorder')}</summary>
+   <p class="muted">${t('Мастер формирует файлы в браузере. Настройки роутера, сервера и правила доступа останутся прежними.','The wizard generates local files in your browser. Router settings, servers and access policies stay unchanged.')}</p>
+   <form id="deploy-form" autocomplete="off">
+    <div class="deploy-fields"><label>${t('Сценарий','Deployment')}<select id="deploy-kind"><option value="headscale">${t('Отдельная сеть Headscale','Independent Headscale network')}</option><option value="ssh">Tailscale SSH · tsrecorder</option></select></label>
+    <label>${t('Имя проекта','Project name')}<input id="deploy-name" placeholder="office" maxlength="24" required autocapitalize="off" spellcheck="false"></label></div>
+    <p class="muted small">${t('Начните с латинской буквы. Допускаются строчные буквы, цифры и дефисы. Выберите новое имя, чтобы не использовать чужие тома Docker.','Start with a letter. Use lowercase letters, digits and hyphens. Choose a new name to avoid reusing other Docker volumes.')}</p>
+    <div id="deploy-headscale">
+     <div class="deploy-fields">
+      <label>${t('Версия Headscale','Headscale version')}<select id="deploy-version"><option value="beta">0.30.0-beta.1 · API v0</option><option value="stable">0.29.9 · API v1</option></select></label>
+      <label>${t('Новый домен без https://','New domain without https://')}<input id="deploy-domain" placeholder="hs.example.org" maxlength="245" required autocapitalize="off" spellcheck="false"></label>
+      <label>${t('Порт на 127.0.0.1','Port on 127.0.0.1')}<input id="deploy-port" type="number" min="1024" max="65535" step="1" value="18080" required></label>
+      <label>${t('Номер подсети','Subnet number')}<input id="deploy-slot" type="number" min="1" max="8191" step="1" value="257" required></label>
+      <output id="deploy-ranges" dir="ltr"></output>
+     </div>
+     <p class="note warn">${t('Для управления из панели нужен API v0 в предварительной версии 0.30.0-beta.1. Стабильная 0.29.9 использует другой API. Мастер предназначен для нового проекта, исключите совпадения с действующей установкой.','Panel administration requires API v0 from preview release 0.30.0-beta.1. Stable 0.29.9 has a different API. This wizard is for new projects only. Avoid conflicts with existing installations.')}</p>
+     <p>${t('Каждому серверу нужны свой домен, свободный порт, уникальный проект и отдельный план адресов. Доступ извне обеспечит действующий HTTPS-прокси на хосте.','Use a separate domain, free port, unique project and address plan for each server. A working HTTPS proxy on the host provides external access.')}</p>
+    </div>
+    <div id="deploy-ssh" hidden>
+     <p class="note warn">${t('Tailscale оставил tsrecorder прежним пользователям до августа 2027 года. Для новых подключений предлагается Tailscale PAM. Проверьте доступность и предупредите участников о записи.','Tailscale has deprecated tsrecorder and plans to end support for existing customers in August 2027. New deployments should use Tailscale PAM. Verify eligibility and notify participants before recording.')}
+      <a href="https://tailscale.com/docs/features/tailscale-ssh/tailscale-ssh-session-recording" target="_blank" rel="noopener noreferrer">${t('Документация','Documentation')}</a></p>
+     <p>${t('Ключ с тегом регистратора задайте на хосте через TS_AUTHKEY при первом запуске. Вставлять его в панель не нужно.','Set TS_AUTHKEY on the host for the first start using a key tagged for your recorder. Keep it out of the panel.')}</p>
+     <label class="check-row"><input type="checkbox" id="deploy-patch"><span>${t('Подготовить правку существующего правила SSH','Prepare a change to an existing SSH rule')}</span></label>
+     <div id="deploy-patch-fields" hidden>
+      <div class="deploy-fields"><label>${t('Тег регистратора','Recorder tag')}<input id="deploy-tag" value="tag:recorder" maxlength="67" autocapitalize="off" spellcheck="false" required></label>
+       <label>${t('Номер правила, начиная с 1','Rule number, starting at 1')}<input id="deploy-index" type="number" value="1" min="1" max="4096" step="1" required></label></div>
+      <label>${t('Правила сети HuJSON с разделами ssh и tagOwners','Tailnet HuJSON including ssh and tagOwners')}<textarea id="deploy-source" dir="ltr" spellcheck="false" autocapitalize="off" maxlength="262144" required></textarea></label>
+      <label class="check-row"><input type="checkbox" id="deploy-enforce"><span>${t('При недоступности регистратора запрещать новые сеансы и прерывать текущие','Block new sessions and terminate active ones when recording is unavailable')}</span></label>
+      <p class="muted">${t('По умолчанию сеанс продолжится без записи. Сохраните независимый способ входа до включения обязательной записи.','By default, sessions continue without recording. Keep an independent access method before enforcing recording.')}</p>
+     </div>
+    </div>
+    <div class="actions"><button type="submit" class="primary" id="deploy-build">${t('Подготовить файлы','Prepare files')}</button>
+      <button type="button" class="text-link" id="deploy-clear">${t('Очистить','Clear')}</button></div>
+   </form>
+   <p id="deploy-error" class="error" role="alert"></p>
+   <div id="deploy-out" aria-live="polite"></div>
+  </details>`;
+ }
+ function ranges(){
+  const slot=Number($('#deploy-slot').value);
+  if(!Number.isInteger(slot)||slot<1||slot>8191)return null;
+  return {slot,v4:`100.${64+Math.floor(slot/256)}.${slot%256}.0/24`,v6:`fd7a:115c:a1e0:${slot.toString(16)}::/64`};
+ }
+ function headscale(name){
+  const host=$('#deploy-domain').value.trim().toLowerCase(),port=Number($('#deploy-port').value),subnet=ranges();
+  const labels=host.split('.');
+  if(!subnet||!Number.isInteger(port)||port<1024||port>65535||host.length>245||labels.length<2||
+    !labels.every(s=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s))||!/[a-z]/.test(labels.at(-1))||
+    /(?:^|\.)(?:localhost|local|internal|onion|invalid|ts\.net|tailscale\.com)$/.test(host)||/^(?:0x[a-f0-9]+|\d+)$/.test(labels.at(-1))||
+    networkAdmin.knownServer(host))throw Error(t('Укажите отдельный домен, свободный порт и номер подсети от 1 до 8191.','Use a separate domain, a free port, and a subnet number from 1 to 8191.'));
+  const beta=$('#deploy-version').value==='beta',version=beta?'0.30.0-beta.1':'0.29.9';
+  const project='tsk-hs-'+name+'-'+subnet.slot+(beta?'-v0':'-v1');
+  const yaml=`name: ${project}
+services:
+  headscale:
+    image: ${beta?betaImage:hsImage}
+    restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp", "/var/run/headscale"]
+    ports: ["127.0.0.1:${port}:8080"]
+    volumes: ["state:/var/lib/headscale"]
+    networks: [control]
+    configs:
+      - source: instance
+        target: /etc/headscale/config.yaml
+    command: ["serve"]
+    healthcheck:
+      test: ${beta?'["CMD", "headscale", "debug", "health"]':'["CMD", "headscale", "health"]'}
+      interval: 30s
+      timeout: 5s
+      retries: 3
+networks:
+  control: {}
+volumes:
+  state: {}
+configs:
+  instance:
+    content: |
+      server_url: "https://${host}"
+      listen_addr: "0.0.0.0:8080"
+      metrics_listen_addr: "127.0.0.1:9090"
+      noise:
+        private_key_path: /var/lib/headscale/noise_private.key
+      prefixes:
+        v4: "${subnet.v4}"
+        v6: "${subnet.v6}"
+        allocation: sequential
+      derp:
+        server:
+          enabled: false
+        urls: ["https://controlplane.tailscale.com/derpmap/default"]
+      database:
+        type: sqlite
+        sqlite:
+          path: /var/lib/headscale/db.sqlite
+          write_ahead_log: true
+      policy:
+        mode: database
+      dns:
+        magic_dns: true
+        base_domain: "nodes.${host}"
+        override_local_dns: false
+      unix_socket: /var/run/headscale/headscale.sock
+      logtail:
+        enabled: false
+`;
+  const filename=project+'.yaml',cmd='docker compose -f '+filename;
+  return {filename,yaml,summary:`Headscale ${version} · https://${host} → http://127.0.0.1:${port} · ${subnet.v4} · ${subnet.v6}`,
+   steps:[
+    t('Проверьте проект, том, порт и пересечения сетей на хосте. Каждый проект использует свою базу SQLite и ключи. Команды рассчитаны на Docker Compose 2.23.1 или новее.','Check project, volume, port and network conflicts on the host. Each project uses a separate SQLite database and keys. These commands require Docker Compose 2.23.1 or later.'),
+    cmd+' config --quiet',cmd+' run --rm --no-deps headscale '+(beta?'check config':'configtest'),
+    t('После успешной проверки настройте HTTPS на 443 с передачей Host, Connection и Upgrade для протокола Tailscale на указанный локальный адрес.','After validation, proxy HTTPS on port 443 to the indicated local address. Forward Host, Connection and Upgrade for the Tailscale protocol.'),
+    cmd+' up -d','curl -fsS https://'+host+(beta?'/ready':'/health'),
+    t('Настройте права до регистрации устройств. Для возврата остановите только новый проект и уберите его запись из прокси. Сохраните том с базой и ключами.','Set access rules before registering devices. For rollback, stop only this new project and remove its proxy entry. Retain the database and keys volume.'),
+    cmd+' down'
+   ]};
+ }
+ function recorderPatch(){
+  const source=$('#deploy-source').value,index=Number($('#deploy-index').value)-1,tag=$('#deploy-tag').value.trim();
+  if(source.length>262144||/(?:tskey-|hskey-|-----BEGIN [^-]+PRIVATE KEY)/i.test(source))throw Error(t('Уберите секреты и проверьте размер файла.','Remove secrets and check the file size.'));
+  const doc=networkAdmin.policyTree(source).root.value;
+  const r=doc.ssh?.[index];
+  const unique=(obj,key)=>Object.keys(obj).filter(k=>k.toLowerCase()===key.toLowerCase()).length===1;
+  if(!Number.isInteger(index)||index<0||index>=4096||!Array.isArray(doc.ssh)||!unique(doc,'ssh')||!r||!['accept','check'].includes(r.action)||
+    !['src','dst','users'].every(k=>Array.isArray(r[k])&&r[k].length&&r[k].every(v=>typeof v==='string'&&v))||
+    Object.keys(r).some(k=>!['src','dst','users','action','checkPeriod','acceptEnv'].includes(k))||
+    ('checkPeriod' in r&&typeof r.checkPeriod!=='string')||('acceptEnv' in r&&(!Array.isArray(r.acceptEnv)||!r.acceptEnv.every(s=>typeof s==='string')))){
+   throw Error(t('Нужно существующее правило SSH с действием accept или check, без ранее настроенной записи и нестандартных полей.','Select an existing accept or check rule with no recorder settings or custom fields.'));
+  }
+  if(!/^tag:[a-z][a-z0-9-]{0,62}$/.test(tag)||!unique(doc,'tagOwners')||!Array.isArray(doc.tagOwners?.[tag])||!doc.tagOwners[tag].length){
+   throw Error(t('Выберите существующий тег с владельцем из tagOwners.','Choose an existing recorder tag with an owner in tagOwners.'));
+  }
+  const path='/ssh/'+index,changes=[{op:'test',path,value:r},{op:'add',path:path+'/recorder',value:[tag]}];
+  if($('#deploy-enforce').checked)changes.push({op:'add',path:path+'/enforceRecorder',value:true});
+  return JSON.stringify(changes,null,2)+'\n';
+ }
+ function recorder(name){
+  const project='tsk-rec-'+name,filename=project+'.yaml',cmd='docker compose -f '+filename;
+  const yaml=`name: ${project}
+services:
+  recorder:
+    image: ${sshImage}
+    restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+    environment:
+      - TS_AUTHKEY
+    volumes: ["archive:/data"]
+    networks: [recording]
+    command: ["/tsrecorder", "--hostname=${project}", "--dst=/data/recordings", "--statedir=/data/state"]
+networks:
+  recording: {}
+volumes:
+  archive: {}
+`;
+  const patch=$('#deploy-patch').checked?recorderPatch():'';
+  return {filename,yaml,patch,summary:project+' · /data/recordings · /data/state',steps:[
+   t('Проверьте, что имя проекта свободно. На Docker-хосте подготовьте одноразовый ключ с тегом регистратора через TS_AUTHKEY и ограничьте доступ к тому и службе Docker.','Check that the project name is free. On the Docker host supply a single-use tagged key via TS_AUTHKEY and restrict access to the volume and Docker daemon.'),
+   cmd+' config --quiet',cmd+' up -d',
+   t('После регистрации уберите ключ из окружения и пересоздайте контейнер с тем же томом. Убедитесь, что регистратор остаётся в сети.','After enrollment, clear the key from the environment, recreate the container with its original volume and check that the recorder stays online.'),
+   'unset TS_AUTHKEY',cmd+' up -d --force-recreate',
+   t('Проверяйте свободное место и доступ к записям. Чтобы отключить запись, сначала верните исходное правило SSH, затем остановите регистратор.','Monitor storage and access to recordings. To disable recording restore the original SSH rule before stopping the recorder.'),
+   cmd+' down'
+  ]};
+ }
+ function clearOutput(){
+  $('#deploy-error').textContent='';
+  $('#deploy-out').replaceChildren();
+ }
+ function mode(){
+  const ssh=$('#deploy-kind').value==='ssh',patch=ssh&&$('#deploy-patch').checked;
+  for(const [selector,visible] of [['#deploy-headscale',!ssh],['#deploy-ssh',ssh],['#deploy-patch-fields',patch]]){
+   const el=$(selector);
+   el.hidden=!visible;
+   for(const input of $$('input,textarea',el))input.disabled=!visible;
+  }
+  const subnet=ranges();
+  $('#deploy-ranges').textContent=subnet?subnet.v4+' · '+subnet.v6:'—';
+  clearOutput();
+ }
+ function reset(){
+  if(!node())return;
+  $('#deploy-form').reset();
+  $('#deploy-source').value='';
+  mode();
+  node().open=false;
+ }
+ function prepare(text){
+  if(!node()||!authorized())return;
+  node().open=true;
+  $('#deploy-kind').value='ssh';
+  $('#deploy-patch').checked=true;
+  $('#deploy-enforce').checked=false;
+  mode();
+  try{
+   if(text.length>262144||/(?:tskey-|hskey-|-----BEGIN [^-]+PRIVATE KEY)/i.test(text))throw Error(t('Уберите секреты из черновика.','Remove secrets from the draft.'));
+   const doc=networkAdmin.policyTree(text).root.value;
+   if(!Array.isArray(doc.ssh)||!doc.ssh.length||Object.keys(doc).filter(k=>['ssh','tagowners'].includes(k.toLowerCase())).length!==2)throw Error(t('Нужны разделы ssh и tagOwners.','The ssh and tagOwners sections are required.'));
+   $('#deploy-source').value=JSON.stringify({ssh:doc.ssh,tagOwners:doc.tagOwners},null,2);
+  }catch(error){$('#deploy-source').value='';$('#deploy-error').textContent=error.message}
+  $('#deploy-name').focus();
+ }
+ function bind(){
+  const root=node();
+  if(!authorized()||!root)return;
+  decorateFields(root);mode();
+  const form=$('#deploy-form');
+  form.oninput=form.onchange=mode;
+  $('#deploy-clear').onclick=()=>{reset();root.open=true;$('#deploy-name').focus()};
+  form.onsubmit=e=>{
+   e.preventDefault();clearOutput();
+   if(!authorized()||root!==node())return;
+   const name=$('#deploy-name').value.trim();
+   try{
+    if(!/^[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?$/.test(name))throw Error(t('Проверьте имя проекта.','Check the project name.'));
+    const plan=$('#deploy-kind').value==='ssh'?recorder(name):headscale(name);
+    const out=$('#deploy-out');
+    out.innerHTML=`<h3>${E(plan.summary)}</h3>
+     <div class="actions"><button id="deploy-download" type="button">${t('Скачать Compose','Download Compose')}</button>
+      ${plan.patch?`<button type="button" id="deploy-download-patch">${t('Скачать JSON Patch','Download JSON Patch')}</button>`:''}</div>
+     ${plan.patch?`<p>${t('Сверьте правило в test с текущей политикой. Внесите только поля из add, проверьте черновик в редакторе и отдельно подтвердите запись. Файл содержит выбранное правило, храните его приватно.','Compare the test rule with the current policy. Add only the fields listed in add, validate the draft and confirm separately. Keep the patch private as it contains the selected rule.')}</p><pre dir="ltr">${E(plan.patch)}</pre>`:''}
+     <details><summary>${t('Просмотреть Compose','Preview Compose')}</summary><pre dir="ltr">${E(plan.yaml)}</pre></details>
+     <h3>${t('Действия на хосте','Steps on the host')}</h3>
+     <ol>${plan.steps.map(s=>`<li>${/^(docker compose |curl |unset )/.test(s)?`<code>${E(s)}</code>`:E(s)}</li>`).join('')}</ol>`;
+    const save=(content,file,type)=>{
+     if(!authorized()||root!==node())return;
+     const link=document.createElement('a');
+     link.href=URL.createObjectURL(new Blob([content],{type}));link.download=file;link.click();
+     setTimeout(()=>URL.revokeObjectURL(link.href),2000);
+    };
+    $('#deploy-download').onclick=()=>save(plan.yaml,plan.filename,'application/yaml');
+    if(plan.patch)$('#deploy-download-patch').onclick=()=>save(plan.patch,plan.filename.replace('.yaml','.patch.json'),'application/json-patch+json');
+   }catch(error){$('#deploy-error').textContent=error.message}
+  };
+ }
+ return {view,bind,prepare,reset};
 })();

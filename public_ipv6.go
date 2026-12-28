@@ -18,13 +18,31 @@ var routeV6Reserved = []netip.Prefix{
 }
 
 // Keep listPrefix IPv4-only. It gates IPv4 netfilter and the LAN feed.
-// Manually supplied IPv6 is only announced by Tailscale after explicit opt-in.
+// Both static IPv6 and DNS AAAA need an explicit, independent opt-in.
 func publicV6Prefix(p netip.Prefix) bool {
 	return p.IsValid() && p.Bits() >= 32 && p.Addr().Is6() && p == p.Masked() && routeV6Range.Contains(p.Addr()) && !slices.ContainsFunc(routeV6Reserved, p.Overlaps)
 }
 
-func allowedListOrigin(p netip.Prefix, values map[string]bool) bool {
-	return listPrefix(p) || publicV6Prefix(p) && values[p.String()]
+const aaaaPolicy = "Для AAAA добавьте домен и выберите «Как настроено в роутере»."
+
+// Separate opt-in: existing static IPv6 lists never start following AAAA.
+func aaaaNames(raw any) map[string]bool {
+	names := map[string]bool{}
+	for _, row := range nativeMaps(raw) {
+		if !gb(row, "enabled") || !gb(row, "aaaa") || gs(row, "policy") != "system" {
+			continue
+		}
+		for _, v := range strList(row["entries"]) {
+			if !strings.Contains(v, "/") {
+				names[v] = true
+			}
+		}
+	}
+	return names
+}
+
+func allowedListOrigin(p netip.Prefix, values map[string]bool, aaaa bool) bool {
+	return listPrefix(p) || publicV6Prefix(p) && (values[p.String()] || aaaa && p.Bits() == 128)
 }
 
 func (n *networkRuntime) checkPublicV6(intersects func(netip.Prefix) bool) error {
@@ -90,8 +108,8 @@ func (n *networkRuntime) checkPublicV6(intersects func(netip.Prefix) bool) error
 	return nil
 }
 
-// These prefixes are reported by the controller. Physical LAN forwarding
-// still requires separate per-device IPv6 support.
+// These public prefixes are reported by the controller. LAN forwarding
+// is configured separately under device access.
 func primaryIPv6(snap M) []M {
 	var rows []M
 	for _, peer := range nativeMaps(snap["peers"]) {

@@ -293,3 +293,43 @@ const backupStorePanel=(()=>{
  }
  return {view,bind,local};
 })();
+const rescueGuide=(()=>{
+ const t=serveText;
+ function view(){
+  if(session.role!=='owner')return '';
+  return `<section class="surface" id="rescue-guide"><details><summary>${t('Аварийная копия Entware и startup-config','Emergency Entware and startup-config backup')}</summary>
+   <p>${t('Команды для Bash на доверенном ПК с SSH и age. Архив содержит ключи и пароли. Перед копированием остановите запись в файлы. Сохраните пароль age отдельно.','Run in Bash on a trusted PC with SSH and age. The archive contains keys and passwords. Pause file changes first. Keep the age password separately.')}</p>
+   <div class="split"><label>IPv4<input data-rescue-ip maxlength="15" placeholder="192.168.1.1"></label>
+   <label>${t('Порт SSH','SSH port')}<input data-rescue-port type="number" min="1" max="65535" value="222"></label></div>
+   <label>${t('Имя второго накопителя в /tmp/mnt','Second drive name under /tmp/mnt')}<input data-rescue-drive maxlength="64" placeholder="USB2"></label>
+   <p class="muted small">${t('Проверка сверяет модель, версию ОС и архитектуру. Распаковка в новую закрытую папку на отдельном диске не меняет роутер. Прошивка, содержимое общих папок и внешние службы в копию не входят.','Verification checks model, OS version and architecture. Extraction to a new private directory on another drive leaves the router unchanged. Firmware, shared data and external services are excluded.')}</p>
+   <p data-rescue-error role="status"></p><div data-rescue-list></div>
+  </details></section>`;
+ }
+ function bind(){
+  const root=$('#rescue-guide');if(!root)return;
+  const ip=root.querySelector('[data-rescue-ip]'),port=root.querySelector('[data-rescue-port]'),drive=root.querySelector('[data-rescue-drive]'),list=root.querySelector('[data-rescue-list]'),error=root.querySelector('[data-rescue-error]');
+  const valid=s=>s.split('.').length===4&&s.split('.').every(x=>/^(0|[1-9]\d{0,2})$/.test(x)&&Number(x)<=255);
+  if(valid(location.hostname))ip.value=location.hostname;
+  const file='tsk-'+new Date().toISOString().replace(/\D/g,'').slice(0,14)+'.tar.gz.age';
+  function paint(){
+   list.replaceChildren();error.textContent='';
+   if(!valid(ip.value)||!/^\d{1,5}$/.test(port.value)||Number(port.value)<1||Number(port.value)>65535){
+    error.textContent=t('Укажите IPv4 и порт SSH.','Enter an IPv4 address and SSH port.');return;
+   }
+   const cmd=`ssh -T -p ${port.value} root@${ip.value} /opt/bin/tailscalekeen rescue`;
+   const commands=[[t('Создать зашифрованную копию','Create encrypted archive'),`(set -eo pipefail; set -C; umask 077; ${cmd} create --stdout | age -p > ${file})`],
+    [t('Проверить копию','Verify the archive'),`(set -o pipefail; age -d ${file} | ${cmd} verify)`]];
+   if(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(drive.value))commands.push([t('Распаковать на второй накопитель','Extract to second drive'),`(set -o pipefail; age -d ${file} | ${cmd} restore /tmp/mnt/${drive.value})`]);
+   else if(drive.value)error.textContent=t('Для диска допустимы латинские буквы, цифры, дефис, точка и подчёркивание.','Use a drive name with letters, digits, dot, underscore or hyphen.');
+   for(const [caption,line] of commands){
+    const row=document.createElement('p'),label=document.createElement('strong'),code=document.createElement('code'),copy=document.createElement('button');
+    label.textContent=caption;code.textContent=line;copy.type='button';copy.textContent=t('Скопировать','Copy');
+    copy.onclick=async()=>{try{if(window.isSecureContext&&navigator.clipboard?.writeText)await navigator.clipboard.writeText(line);else copySelection(line,code);toast(t('Команда скопирована','Command copied'))}catch{toast(t('Выделите команду и скопируйте вручную.','Select and copy the command manually.'),true)}};
+    row.append(label,code,copy);list.append(row);
+   }
+  }
+  root.oninput=paint;paint();
+ }
+ return {view,bind};
+})();

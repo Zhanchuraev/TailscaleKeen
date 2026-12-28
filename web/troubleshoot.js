@@ -208,12 +208,17 @@ const troublePanel=(function(){
       return `<li>${metric?E(metric)+' · ':''}${E(Object.hasOwn(reason,k)?reason[k]:reason.unknown)}</li>`;
      }).join('')}</ul>${incidentContext(event)}</details>`;
    }).join('');
+  const completed=events.filter(e=>!e.interrupted&&e.recovered>e.at);
+  const duration=completed.reduce((sum,e)=>sum+e.recovered-e.at,0);
+  const allDown=events.filter(e=>e.wan_known>0&&e.wan_up===0).length;
+  const partial=events.filter(e=>e.wan_up>0&&e.wan_lost>0).length;
   const clues={};
   for(const event of events)for(const k of event.signs)if(k!=='unknown'&&Object.hasOwn(reason,k))clues[k]=(clues[k]||0)+1;
   const repeated=Object.entries(clues).filter(([,n])=>n>1).sort((a,b)=>b[1]-a[1]);
   return `<section data-disconnects><h3>${t('Возможные причины обрыва','Possible causes of disconnection')}</h3>
    <p class="muted small">${saved?t('Архив за 30 дней, до 128 обрывов.','30-day archive, up to 128 disconnects.'):t('До 32 обрывов с запуска панели.','Up to 32 disconnects since panel startup.')}
    ${t('Признаки в момент обрыва и до пяти предыдущих замеров помогают проверке, но не доказывают причину. Пропуски не считаются обрывом.','Signals at the transition and up to five preceding samples are clues only. Gaps do not count as outages.')}</p>
+   ${events.length?`<p data-outage-summary>${t('До восстановления по замерам','Sampled time to recovery')} · ${duration} ${t('с','s')} (${completed.length}/${events.length}) · ${t('Все известные WAN отключены','All known uplinks down')} · ${allDown} · ${t('Потеря части WAN','Partial uplink loss')} · ${partial}</p>`:''}
    ${repeated.length?`<p data-repeated>${t('Частый признак за выбранный период','Frequent signal in selected period')} · ${repeated[0][1]} / ${events.length} · ${E(reason[repeated[0][0]])}</p>`:''}
    ${events.length?rows(events):t('Нет переходов с соседними замерами.','No transitions between adjacent samples.')}
    ${saved&&Array.isArray(older)&&older.length?`<details data-earlier><summary>${t('До выбранного периода','Earlier than selected period')} · ${older.length}</summary>${rows(older)}</details>`:''}</section>`;

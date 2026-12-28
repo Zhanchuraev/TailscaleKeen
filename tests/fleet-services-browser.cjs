@@ -2,16 +2,22 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {fixture}=require('./serve-browser.cjs');
 
-async function start(t,lang,custom={}){
+async function start(t,lang,custom={},funnel=false){
  const {page,state}=await fixture(t,lang,{custom_controller:true,proxy_protocol_supported:true,...custom});
  await page.waitForSelector('[data-serve=new]');
- await page.evaluate(snapshot=>{
+ await page.evaluate(({snapshot,funnel})=>{
   const root=document.createElement('main');
   root.id='fleet-content';
   document.querySelector('#serve-content').replaceChildren(root);
   window.requests=[];
   window.live=true;
-  const call=async p=>{
+  const call=async (p,kind)=>{
+   if(kind==='funnel'){
+    requests.push({...p,kind});
+    if(p.action==='list')return {revision:'f1',ports:[443],rules:[]};
+    if(p.action==='plan')return {ticket:'b'.repeat(32),name:'https://test.ts.net',before:'',after:'http://127.0.0.1:5000'};
+    return {ok:true};
+   }
    requests.push(p);
    if(p.action==='list')return snapshot;
    if(p.action==='plan'){
@@ -22,8 +28,8 @@ async function start(t,lang,custom={}){
    if(window.rejectApply)throw Error('Timeout');
    return {ok:true};
   };
-  window.leave=fleetServices.mount(root,{node:{id:'r1',ip:'100.64.1.1',name:'Office <svg>'},call,alive:()=>live});
- },state);
+  window.leave=fleetServices.mount(root,{node:{id:'r1',ip:'100.64.1.1',name:'Office <svg>',extras:{funnel}},advanced:funnel,call,alive:()=>live});
+ },{snapshot:state,funnel});
  await page.waitForSelector('#fleet-content [data-add]');
  return {page,pane:page.locator('#fleet-content'),requests:()=>page.evaluate(()=>requests)};
 }
@@ -90,4 +96,21 @@ test('untagged, unsupported Services cannot create rules and stale remote result
  await pane.locator('[data-remove]').click();
  await page.evaluate(()=>{window.live=false;leave();resume()});
  assert.equal(await pane.locator('[data-apply]').count(),0);
+});
+
+test('Funnel requires internet consent and a separate one-use review',async t=>{
+ const {page,requests}=await start(t,'en',{},true);
+ await page.click('[data-tab=funnel]');
+ await page.fill('#fleet-content input[name=target]','5000');
+ await page.click('#fleet-content form [type=submit]');
+ assert.equal((await requests()).some(x=>x.action==='plan'),false);
+ await page.check('#fleet-content input[name=public]');
+ await page.click('#fleet-content form [type=submit]');
+ await page.click('#fleet-content [data-apply]');
+ await page.waitForSelector('#fleet-content input[name=target]');
+ const sent=(await requests()).filter(x=>x.kind==='funnel');
+ assert.deepEqual(sent.map(x=>x.action),['list','plan','apply','list']);
+ assert.equal(sent[1].rule.public,true);
+ assert.equal(sent[1].rule.revision,'f1');
+ assert.deepEqual(sent[2],{kind:'funnel',action:'apply',ticket:'b'.repeat(32),confirm:true});
 });

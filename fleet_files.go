@@ -187,6 +187,12 @@ func (s *Service) fleetFileRequest(ctx context.Context, owner [2]string, params 
 // listener. The caller cannot select a bind address, arbitrary port or
 // proxy. Native configuration and publication settings stay local.
 func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error), links func(M) (M, error)) (M, error) {
+	return fleetLinkRows(ctx, p, disks, links, false)
+}
+
+// A separate capability controls inbound requests. Only matching IDs can
+// be copied or revoked, and users never supply raw proxy or bind settings.
+func fleetLinkRows(ctx context.Context, p M, disks func() ([]usbVolume, error), links func(M) (M, error), requests bool) (M, error) {
 	view, e := links(nil)
 	if e != nil {
 		return nil, e
@@ -198,22 +204,31 @@ func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error),
 	origins := []M{}
 	byKey := map[string]M{}
 	for _, r := range rows {
-		// Inbound file requests are issued and managed only in the local
-		// panel. A remote publishing grant covers download links only.
-		if _, upload := nativeInteger(r["uploadMiB"], 1, 2048); upload {
+		_, upload := nativeInteger(r["uploadMiB"], 1, 2048)
+		if upload != requests {
 			if (op == "copy" || op == "access" || op == "revoke") && gs(p, "id") == gs(r, "id") {
 				return nil, E(fleetStale, 409)
 			}
-			continue
+			// A request may reuse a running download origin.
+			if !requests {
+				continue
+			}
 		}
-		l := M{}
-		for _, k := range []string{"id", "name", "domain", "folder", "active", "available", "protected", "expires", "downloads", "limit", "exhausted", "setup"} {
-			l[k] = r[k]
+		if upload == requests {
+			l := M{}
+			for _, k := range []string{"id", "name", "domain", "folder", "active", "available", "protected", "expires", "downloads", "limit", "exhausted", "setup"} {
+				l[k] = r[k]
+			}
+			if gb(r, "protected") {
+				l["username"] = gs(r, "username")
+			}
+			if requests {
+				l["uploadMiB"] = r["uploadMiB"]
+			} else {
+				l["paused"] = r["paused"]
+			}
+			public = append(public, l)
 		}
-		if gb(r, "protected") {
-			l["username"] = gs(r, "username")
-		}
-		public = append(public, l)
 		if !gb(r, "active") || byKey[gs(r, "domain")] != nil {
 			continue
 		}
@@ -248,7 +263,7 @@ func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error),
 	if p["confirm"] != true {
 		return nil, bad
 	}
-	if op == "access" && len(p) == 5 && gm(p, "access") != nil && linkIDPattern.MatchString(gs(p, "id")) {
+	if !requests && op == "access" && len(p) == 5 && gm(p, "access") != nil && linkIDPattern.MatchString(gs(p, "id")) {
 		// The local change handler validates the full access schema, revision
 		// and expiry. Never forward its private response to the caller.
 		if _, e = links(p); e != nil {
@@ -267,7 +282,7 @@ func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error),
 	if named {
 		fields++
 	}
-	if op != "create" || len(p) != fields {
+	if requests && op != "request" || !requests && op != "create" || len(p) != fields {
 		return nil, bad
 	}
 	req := maps.Clone(byKey[gs(p, "domain")])
@@ -287,16 +302,20 @@ func fleetFileLinks(ctx context.Context, p M, disks func() ([]usbVolume, error),
 		return nil, e
 	}
 	defer f.Close()
-	if p["folder"] != st.IsDir() || ctx.Err() != nil {
+	if requests && (!st.IsDir() || gs(p, "path") == v.Base) || !requests && p["folder"] != st.IsDir() || ctx.Err() != nil {
 		return nil, bad
 	}
-	for _, k := range []string{"action", "confirm", "volume", "path", "revision", "folder", "limit", "password", "expires"} {
+	for _, k := range []string{"action", "confirm", "volume", "path", "revision", "password", "expires"} {
 		req[k] = p[k]
 	}
 	if named {
 		req["username"] = p["username"]
 	}
-	req["autoCheck"] = false
+	if requests {
+		req["uploadMiB"], req["uploadCount"] = p["uploadMiB"], p["uploadCount"]
+	} else {
+		req["autoCheck"], req["folder"], req["limit"] = false, p["folder"], p["limit"]
+	}
 	after, e := links(req)
 	if e != nil {
 		return nil, e
@@ -313,4 +332,54 @@ func fleetSamePort(actual, supplied any) bool {
 	a, ok := nativeInteger(actual, 1024, 65535)
 	b, valid := nativeInteger(supplied, 1024, 65535)
 	return ok && valid && a == b
+}
+
+// Return configuration for one download at a time. Never include a USB path,
+// raw URL, service credentials, or the sender's history in a settings reply.
+func fleetLinkOptions(ctx context.Context, p M, links func(M) (M, error)) (M, error) {
+	bad := E(fleetStale, 409)
+	if !linkIDPattern.MatchString(gs(p, "id")) || ctx.Err() != nil {
+		return nil, bad
+	}
+	view, e := links(nil)
+	if e != nil {
+		return nil, e
+	}
+	if gs(view, "revision") == "" || p["revision"] != view["revision"] || ctx.Err() != nil {
+		return nil, bad
+	}
+	rows, _ := view["links"].([]M)
+	var row M
+	for _, r := range rows {
+		if p["id"] == r["id"] {
+			row = r
+			break
+		}
+	}
+	if row == nil {
+		return nil, bad
+	}
+	if _, upload := nativeInteger(row["uploadMiB"], 1, 2048); upload {
+		return nil, bad
+	}
+	switch gs(p, "action") {
+	case "view":
+		if len(p) != 3 {
+			return nil, bad
+		}
+		s := M{"externalCheck": gb(view, "externalCheck")}
+		for _, k := range []string{"autoCheck", "speedKiB", "mode", "paused", "proxyAddress", "recipients", "presentation", "transfers", "archiveError"} {
+			s[k] = row[k]
+		}
+		return s, nil
+	case "options", "delivery", "recipient", "presentation", "cancel-transfer":
+		if p["confirm"] != true {
+			return nil, bad
+		}
+		if _, e = links(p); e != nil {
+			return nil, e
+		}
+		return M{"ok": true}, nil
+	}
+	return nil, E(fleetDenied, 403)
 }

@@ -147,7 +147,7 @@ const publicLinks=(()=>{
      ${button('journal',t('Журнал скачиваний','Download history'),'text-link')}</div>`}</div>
    <div class="actions">
     ${ready&&!warning&&!r.folder&&!receive?`<label class="check-row pl-page-choice"><input type="checkbox" data-pl="page"><span>${t('Страница с кнопкой скачивания','Page with a download button')}</span></label>`:''}
-    ${expired||exhausted||warning?'':button('copy',t('Скопировать ссылку','Copy link'))+(ready?button('qr',t('QR-код','QR code')):'')}
+    ${expired||exhausted||warning?'':button('copy',t('Скопировать ссылку','Copy link'))+(r.folder&&!receive?button('copy-zip',t('Скопировать ссылку на ZIP','Copy ZIP link')):'')+(ready?button('qr',t('QR-код','QR code')):'')}
     ${receive?'':ready&&s.externalCheck===true?`<div class="pl-actions-secondary">
      ${button('check',t('Проверить с роутера','Check from router'),'text-link')}
      ${button('external-check',t('Проверить из интернета','Check from the internet'),'text-link')}</div>`:
@@ -622,17 +622,20 @@ const publicLinks=(()=>{
     if(domain)domain.onclick=()=>changeDomain(root,s,r,submit);
     const setup=control(node,'setup');
     if(setup)setup.onclick=()=>setupRouter(root,s,r,submit);
-    const copy=control(node,'copy');
-    if(copy)copy.onclick=async()=>{
+    for(const action of ['copy','copy-zip']){
+     const copy=control(node,action);
+     if(!copy)continue;
+     copy.onclick=async()=>{
      const out=$('.pl-url',node);
-     const address=page?.checked?r.url+'/page':r.url;
+     const address=action==='copy-zip'?r.url+'/zip':page?.checked?r.url+'/page':r.url;
      out.hidden=false;out.textContent=address;
      try{
       if(window.isSecureContext&&navigator.clipboard?.writeText)await navigator.clipboard.writeText(address);
       else copySelection(address,out);
       if(node.isConnected){out.hidden=true;out.textContent='';toast(uiText('Адрес скопирован'))}
      }catch{if(node.isConnected)toast(uiText('Не удалось скопировать. Выделите адрес и нажмите Ctrl+C.'),true)}
-    };
+     };
+    }
     const replace=control(node,'replace');
     if(replace)replace.onclick=()=>edit(root,s,r,close,submit);
     control(node,'revoke').onclick=()=>confirm(root,t('Отозвать ссылку','Revoke link'),
@@ -847,5 +850,5 @@ const publicLinks=(()=>{
     ()=>submit(payload));
   };
  }
- return {render,reset,bind};
+ return {render,reset,bind,editors:{settings,presentation,people,delivery}};
 })();

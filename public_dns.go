@@ -19,6 +19,7 @@ type publicationDNS struct {
 	checked   int
 	missing   []string
 	addresses map[string][]string
+	aaaa      publicAnswers
 }
 
 type publicAnswers map[string][]string
@@ -40,10 +41,14 @@ func (observed publicAnswers) watch(active []string, lookup routeLookup) routeLo
 	}
 }
 
-func (d *publicationDNS) update(cfg M, answers publicAnswers) {
+func (d *publicationDNS) update(cfg M, answers publicAnswers, ipv6 ...publicAnswers) {
+	var aaaa publicAnswers
+	if len(ipv6) > 0 {
+		aaaa = ipv6[0]
+	}
 	missing := []string{}
 	for name, ips := range answers {
-		if len(ips) == 0 {
+		if len(ips) == 0 && len(aaaa[name]) == 0 {
 			missing = append(missing, name)
 		}
 	}
@@ -55,6 +60,7 @@ func (d *publicationDNS) update(cfg M, answers publicAnswers) {
 	d.checked = len(answers)
 	d.missing = missing
 	d.addresses = answers
+	d.aaaa = aaaa
 }
 
 // Values are immutable after update. Use a typed snapshot here so the
@@ -75,5 +81,8 @@ func (d *publicationDNS) include(cfg, view M) {
 	}
 	view["dns_checked"] = d.checked
 	view["dns_addresses"] = d.addresses
+	if len(d.aaaa) > 0 {
+		view["dns_aaaa"] = d.aaaa
+	}
 	view["dns_missing"] = slices.Clone(d.missing)
 }

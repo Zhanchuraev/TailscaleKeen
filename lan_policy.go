@@ -55,7 +55,7 @@ func lanNormalize(p M) (M, error) {
 		bkey = "bridges"
 	}
 	for key := range p {
-		if key != bkey && key != "mode" && key != "devices" && key != "subnets" && key != "grants" && key != "public_groups" && key != "public_sources" && key != "public_lists" && key != "public_primary" && key != "public_dns" && key != "peer_grants" && key != "device_modes" && key != "limits" {
+		if key != bkey && key != "mode" && key != "devices" && key != "subnets" && key != "grants" && key != "public_groups" && key != "public_sources" && key != "public_lists" && key != "public_primary" && key != "public_dns" && key != "peer_grants" && key != "device_modes" && key != "limits" && key != "ipv6_grants" {
 			return nil, E("Укажите режим, сегменты LAN, устройства и подсети")
 		}
 	}
@@ -208,7 +208,12 @@ func lanNormalize(p M) (M, error) {
 			return nil, err
 		}
 	}
-	if len(nets) == 0 && !lanDynamic(m) && !lanDenyOnly(m) {
+	if raw, present := p["ipv6_grants"]; present {
+		if err := parseLAN6(m, raw); err != nil {
+			return nil, err
+		}
+	}
+	if len(nets) == 0 && !lanDynamic(m) && !lanDenyOnly(m) && len(gm(m, "ipv6_grants")) == 0 {
 		return nil, E(lanSelectionRequired)
 	}
 	return m, nil
@@ -388,6 +393,9 @@ func (n *networkRuntime) lanWanted(params, snap, prior M) (M, error) {
 	if gs(c, "mode") == "off" {
 		return c, nil
 	}
+	if _, present := params["ipv6_grants"]; !present && len(gm(prior, "ipv6_grants")) > 0 {
+		return nil, E(lan6Invalid, 409)
+	}
 	// A stale editor must not replace the group policy with a snapshot of
 	// effective recipients. Removal always includes an explicit empty array.
 	if _, ok := params["public_groups"]; !ok && prior["public_groups"] != nil {
@@ -520,6 +528,9 @@ func (n *networkRuntime) lanWanted(params, snap, prior M) (M, error) {
 	} else {
 		c["lan_sources"] = networks[bridges[0]]
 	}
+	if err := n.validateLAN6(c, prior, snap); err != nil {
+		return nil, err
+	}
 	if err := lanCheckCapacity(c); err != nil {
 		return nil, err
 	}
@@ -572,6 +583,7 @@ func (n *networkRuntime) lanPreview(params M) (M, error) {
 			z = []string{}
 		}
 		add(row, a, z)
+		add("IPv6 / 4via6 · "+row, gm(prior, "ipv6_grants")[row], gm(wanted, "ipv6_grants")[row])
 		add("Источники подсетей · "+row, lanPeerLabels(prior, row, snap), lanPeerLabels(wanted, row, snap))
 		add("Маршруты внешних адресов · "+row, lanExternalLabel(prior, row, snap), lanExternalLabel(wanted, row, snap))
 		add("Автоматические подсети · "+row, lanPeerDestinations(prior, row), lanPeerDestinations(wanted, row))

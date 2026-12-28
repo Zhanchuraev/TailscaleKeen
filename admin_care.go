@@ -18,12 +18,13 @@ const careDelay = 7 * 24 * time.Hour
 var errCareBusy = errors.New("Задания пересекаются или заняты все места. Проверьте список заданий Headscale.")
 var errCarePolicy = errors.New("Не удалось однозначно проверить автоодобрения Headscale. Автоочистка недоступна.")
 var errCareOwner = errors.New("Задание принадлежит другому серверу или API-токену.")
-var errCareEmpty = errors.New("Нет подходящих одобрений. Нужен подключённый подтверждённый узел с неиспользуемыми публичными IPv4 /32 без пересечений.")
+var errCareEmpty = errors.New("Нет подходящих одобрений. Нужен подключённый подтверждённый узел с неиспользуемыми публичными адресами выбранного семейства без пересечений.")
 
 // The record is sealed with a router-local key. Never serialize it to a client.
 // A scheduled operation can only shrink its original scope (in fact we abort
 // the whole batch when it changes). Keep a write-ahead copy for manual undo.
 type adminCare struct {
+	IncludeIPv6                                             bool `json:",omitempty"`
 	Slot                                                    int
 	Archives                                                []adminArchive
 	Kind, Phase, Server, Owner, Revision, Credential, Token string
@@ -37,7 +38,7 @@ type adminCare struct {
 
 func careStore(state string) adminPolicyStore { return adminPolicyStore{state, "maintenance-v1"} }
 func (c adminCare) view() M {
-	return M{"slot": c.Slot, "archives": c.archiveList(), "kind": c.Kind, "phase": c.Phase, "id": c.ID, "name": c.Name, "removed": c.Removed, "start": c.Start, "end": c.End, "last": c.Last, "expect": policyRevision(M{"record": c})}
+	return M{"includeIPv6": c.IncludeIPv6, "slot": c.Slot, "archives": c.archiveList(), "kind": c.Kind, "phase": c.Phase, "id": c.ID, "name": c.Name, "removed": c.Removed, "start": c.Start, "end": c.End, "last": c.Last, "expect": policyRevision(M{"record": c})}
 }
 
 func (a *adminAPI) invitation(q adminRequest) (any, error) {
@@ -195,7 +196,7 @@ func careProtected(text string) ([]netip.Prefix, error) {
 func careIdentity(d adminDevice) string {
 	return policyRevision(M{"id": d.ID, "name": d.Name, "owner": d.UserID, "tags": d.Tags, "created": d.Created, "ips": d.IPs})
 }
-func (a *adminAPI) careSnapshot(id string) (adminCare, adminDevice, error) {
+func (a *adminAPI) careSnapshot(id string, includeIPv6 bool) (adminCare, adminDevice, error) {
 	var c adminCare
 	var target adminDevice
 	if !adminNumericID(id) {
@@ -249,7 +250,7 @@ func (a *adminAPI) careSnapshot(id string) (adminCare, adminDevice, error) {
 	if !d.Online || d.Authorized == nil || !*d.Authorized || d.Expired || d.Created == "" || d.Name == "" || d.Revision == "" || len(d.IPs) == 0 {
 		return c, d, errCareEmpty
 	}
-	c = adminCare{ID: id, Name: d.Name, Kind: "cleanup", Identity: careIdentity(d), Policy: doc.Revision, Before: sortedAdminRoutes(d.Approved), After: []string{}}
+	c = adminCare{ID: id, IncludeIPv6: includeIPv6, Name: d.Name, Kind: "cleanup", Identity: careIdentity(d), Policy: doc.Revision, Before: sortedAdminRoutes(d.Approved), After: []string{}}
 	// Bound route comparisons even for unusually large or hostile replies.
 	if len(c.Before) > 4096 || len(protected) > 8192 {
 		return c, d, errAdminSize
@@ -263,14 +264,14 @@ func (a *adminAPI) careSnapshot(id string) (adminCare, adminDevice, error) {
 			return c, d, errAdminInvalid
 		}
 		prefixes[i] = p
-		if p.Bits() > 0 && p.Bits() < 32 {
+		if p.Bits() > 0 && !p.IsSingleIP() {
 			protected = append(protected, p)
 		}
 	}
 	overlaps := routeOverlapCheck(protected)
 	for i, s := range c.Before {
 		p := prefixes[i]
-		can := p.Addr().Is4() && p.Bits() == 32 && adminPublic(p.Addr()) && !overlaps(p)
+		can := (p.Addr().Is4() || includeIPv6) && p.IsSingleIP() && adminPublic(p.Addr()) && !overlaps(p)
 		if can {
 			c.Removed = append(c.Removed, s)
 		} else {
@@ -419,7 +420,7 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 	b = careSlotStore(q.policyCtx.state, free)
 	switch q.Action {
 	case "carePreview", "careEnable":
-		c, _, err = a.careSnapshot(q.ID)
+		c, _, err = a.careSnapshot(q.ID, q.IncludeIPv6)
 	case "roomPreview", "roomSchedule", "peerPreview", "peerSchedule":
 		c, err = a.prepareWindow(q, now)
 	case "archivePreview", "archiveEnable":
@@ -639,7 +640,7 @@ func (a *adminAPI) advanceCare(ctx adminPolicyContext, b adminPolicyStore, c adm
 	if c.Kind != "cleanup" || c.Phase != "waiting" {
 		return
 	}
-	fresh, d, e := a.careSnapshot(c.ID)
+	fresh, d, e := a.careSnapshot(c.ID, c.IncludeIPv6)
 	if e != nil || now.Sub(c.Last) > 2*time.Hour || fresh.Identity != c.Identity || c.Policy != fresh.Policy || !slices.Equal(c.Before, fresh.Before) || !slices.Equal(c.Removed, fresh.Removed) {
 		c.Phase = "cancelled"
 		c.Token = ""

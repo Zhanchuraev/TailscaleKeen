@@ -32,7 +32,7 @@ func fleetNetDevices(lan M) []M {
 func fleetNetDeviceInput(lan M) M {
 	c := lanGroupBase(lan)
 	p := M{"bridges": c["bridges"], "devices": c["devices"], "mode": c["mode"], "subnets": c["subnets"]}
-	for _, field := range []string{"grants", "peer_grants", "device_modes", "public_sources", "public_lists", "limits"} {
+	for _, field := range []string{"grants", "peer_grants", "device_modes", "public_sources", "public_lists", "limits", "ipv6_grants"} {
 		p[field] = M{}
 		maps.Copy(gm(p, field), gm(c, field))
 	}
@@ -80,6 +80,10 @@ func fleetNetDevicePatch(lan, values M) (M, []M, error) {
 		gm(p, "grants")[id] = []string{}
 		delete(gm(p, "peer_grants"), id)
 		if wanted == "deny" {
+			if grants := gm(p, "ipv6_grants"); grants[id] != nil {
+				changes = append(changes, M{"name": "IPv6 / 4via6 · " + id, "before": grants[id], "after": []string{}})
+				delete(grants, id)
+			}
 			delete(gm(p, "public_sources"), id)
 			delete(gm(p, "public_lists"), id)
 			p["public_dns"] = slices.DeleteFunc(p["public_dns"].([]string), func(s string) bool { return s == id })

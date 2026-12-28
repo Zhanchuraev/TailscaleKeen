@@ -116,6 +116,16 @@ for(const [lang,width] of [['ru',320],['en',390],['ru',1024],['en',1440]])test('
   await r.fulfill({json:data});
  });
  await page.goto('http://router.test/?lang='+lang+'&backup=scheduled#backups');
+ await page.click('#rescue-guide summary');
+ await page.fill('[data-rescue-ip]','192.0.2.3');
+ await page.fill('[data-rescue-drive]','USB2');
+ assert.equal(await page.locator('#rescue-guide code').count(),3);
+ assert.match(await page.innerText('#rescue-guide'),/restore \/tmp\/mnt\/USB2/);
+ await page.fill('[data-rescue-drive]','bad;echo');
+ assert.equal(await page.locator('#rescue-guide code').count(),2);
+ await page.fill('[data-rescue-ip]','not an ip');
+ assert.equal(await page.locator('#rescue-guide code').count(),0);
+ await page.click('#rescue-guide summary');
  const root=page.locator('[data-scheduled]'),field=k=>root.locator('[name=daily_'+k+']'),action=k=>root.locator('[data-remote='+k+']');
  await root.locator('summary').click();
  await field('url').fill('https://dav.example.org/store/');

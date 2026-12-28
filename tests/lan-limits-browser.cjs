@@ -32,7 +32,7 @@ async function fixture(t,limits,lang='en'){
   switch(url.pathname){
   case '/api/session':return reply({configured:true,authenticated:true,version:'1.0',user:'test',csrf:'fixture'});
   case '/api/dashboard':return reply({panel_version:'1.0',system:{},config:{},devices:{},jobs:[],lan_access:lan,lan_access_revision:'rev',
-   tailscale:{online:true,backend_state:'Running',version:'1',health:[],prefs:{},self:{},peers:[{ID:'p1',HostName:'Phone',Online:true,TailscaleIPs:['100.64.5.32'],PrimaryRoutes:[subnet]}]}});
+   tailscale:{online:true,backend_state:'Running',version:'1',health:[],prefs:{},self:{},peers:[{ID:'p1',HostName:'Phone',Online:true,TailscaleIPs:['100.64.5.32'],PrimaryRoutes:[subnet,'fd7a:115c:a1e0:b1a:0:1:a00:0/120','::/0']}]}});
   case '/api/lan-segments':return reply([{id:'br0',name:'Home',networks:['192.0.2.0/24']}]);
   case '/api/lan-devices':return reply([a,b].map((d,i)=>({ip:d.split(' ')[0],mac:d.split(' ')[1],bridge:'br0',name:'Laptop '+i})));
   case '/api/actions/plan':plans.push(route.request().postDataJSON());return reply(preview);
@@ -51,6 +51,19 @@ async function fixture(t,limits,lang='en'){
   return plans.at(-1).params;
  }};
 }
+test('IPv6 grants stay with one device and exclude the default route',async t=>{
+ const {page,plan}=await fixture(t);
+ const input=page.locator('[data-ipv6-source]');
+ await page.locator('details:has([data-ipv6-source]) summary').click();
+ await input.fill('fd12::10');
+ assert.equal(await page.locator('[data-ipv6-route]').count(),1);
+ await page.locator('[data-ipv6-route]').check();
+ await page.locator(second).click();
+ assert.equal(await input.inputValue(),'');
+ await page.locator(first).click();
+ assert.equal(await input.inputValue(),'fd12::10');
+ assert.deepEqual((await plan()).ipv6_grants,{[a]:['fd12::10','fd7a:115c:a1e0:b1a:0:1:a00:0/120']});
+});
 test('legacy device grants omit limits. Per-device schedules survive live refresh, preview and device switches',async t=>{
  const {page,plan}=await fixture(t);
  assert.equal(Object.hasOwn(await plan(),'limits'),false);

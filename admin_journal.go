@@ -11,9 +11,12 @@ import (
 func adminAuditLabel(fields M) (string, string) {
 	op := gs(fields, "action")
 	switch op {
+	case "tailLockSign":
+		return "admin/local/tailLockSign", ""
 	case "certIssue":
 		return "admin/local/certIssue", ""
-	case "applyPolicy", "cloudApply", "cloudCreate", "cloudDelete", "cloudUpdate", "cloudTest", "register", "routes", "revokeUnused", "rename", "delete", "authorize", "expire", "tags", "createUser", "updateUser", "deleteUser", "invite", "inviteRevoke", "roomSchedule", "peerSchedule", "careEnable", "careStop", "careRestore", "careDiscard", "archiveEnable", "archivePause", "archiveResume", "archiveErase", "batchCommit", "batchUndo":
+	case "memberRole", "memberSuspend", "memberRestore", "memberApprove", "authIssue", "authRevoke", "shareInvite", "shareCancel", "memberInvite", "memberCancel", "streamSet", "streamStop",
+		"applyPolicy", "cloudApply", "cloudCreate", "cloudDelete", "cloudUpdate", "cloudTest", "register", "routes", "revokeUnused", "rename", "delete", "authorize", "expire", "tags", "createUser", "updateUser", "deleteUser", "invite", "inviteRevoke", "roomSchedule", "peerSchedule", "careEnable", "careStop", "careRestore", "careDiscard", "archiveEnable", "archivePause", "archiveResume", "archiveErase", "batchCommit", "batchUndo":
 	default:
 		return "admin", ""
 	}

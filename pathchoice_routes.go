@@ -33,6 +33,7 @@ func choiceExec(ctx context.Context, args ...string) (string, error) {
 }
 
 type choiceRow struct {
+	Scope   string `json:"scope,omitempty"`
 	TS      string `json:"ts"`
 	ZT      string `json:"zt"`
 	Device  string `json:"device"`
@@ -41,6 +42,7 @@ type choiceRow struct {
 	Applied bool   `json:"applied"`
 }
 type choiceScan struct {
+	nested          map[string]choiceRow
 	rows            []choiceRow
 	eligible        map[string]string // exact IPv4 prefix -> ZeroTier device
 	truncated, ipv6 bool
@@ -134,6 +136,20 @@ func (v *choiceScan) collect(tsText, mainText string, ipv6 bool) {
 			}
 		}
 	}
+	// Only the common (narrower) destination is selectable. Both
+	// participating routes must be the actual longest matches there.
+	if !ipv6 {
+		v.nested = map[string]choiceRow{}
+	}
+	closest := func(pool map[netip.Prefix]string, p, expected netip.Prefix) bool {
+		for i := p.Bits(); i > expected.Bits(); i-- {
+			q := netip.PrefixFrom(p.Addr(), i).Masked()
+			if pool[q] != "" || bad[q] {
+				return false
+			}
+		}
+		return true
+	}
 	add := func(t, z netip.Prefix) {
 		if len(v.rows) >= choiceMaxRows {
 			v.truncated = true
@@ -144,6 +160,15 @@ func (v *choiceScan) collect(tsText, mainText string, ipv6 bool) {
 		switch {
 		case t != z:
 			row.Reason = "nested"
+			p := t
+			if z.Bits() > p.Bits() {
+				p = z
+			}
+			if choicePrefix(key) && choicePrefix(row.ZT) && !bad[t] && !bad[z] && !children[p] && !localConflict(p) && closest(ts, p, t) && closest(zt, p, z) {
+				row.Scope = p.String()
+				row.Reason = ""
+				v.nested[row.Scope] = row
+			}
 		case !choicePrefix(key):
 			row.Reason = "scope"
 		case bad[t] || children[t]:
@@ -201,10 +226,19 @@ func choiceRoutes(ctx context.Context, run choiceCommand, tun string, snap M) (*
 
 func choiceSelector(key, mode string) []string {
 	dst, source, bridge := choiceParts(key)
+	mode, bits, nested := strings.Cut(mode, "/")
 	if !choicePrefix(dst) || mode != "ts" && mode != "zt" {
 		return nil
 	}
 	p, _ := nativePrefix(dst)
+	threshold := p.Bits() - 1
+	if nested {
+		width, e := strconv.Atoi(bits)
+		if bridge != "lo" || e != nil || strconv.Itoa(width) != bits || width < 16 || width >= p.Bits() {
+			return nil
+		}
+		threshold = width - 1
+	}
 	table := "52"
 	if mode == "zt" {
 		table = "main"
@@ -213,7 +247,7 @@ func choiceSelector(key, mode string) []string {
 	if bridge != "lo" {
 		args = append(args, "from", source)
 	}
-	return append(args, "to", dst, "iif", bridge, "fwmark", "0x0/0xffffffff", "lookup", table, "suppress_prefixlength", strconv.Itoa(p.Bits()-1))
+	return append(args, "to", dst, "iif", bridge, "fwmark", "0x0/0xffffffff", "lookup", table, "suppress_prefixlength", strconv.Itoa(threshold))
 }
 
 type choiceLive struct {
@@ -253,11 +287,19 @@ func choiceRules(text string) choiceLive {
 		key := p.String()
 		mark := tags["fwmark"]
 		mode := map[string]string{"52": "ts", "main": "zt", "254": "zt"}[tags["lookup"]]
+		limit, err := strconv.Atoi(tags["suppress_prefixlength"])
 		if !ok || len(tags) != 6 ||
 			!slices.Contains([]string{"0", "0x0", "0/0xffffffff", "0x0/0xffffffff"}, mark) ||
-			!choicePrefix(key) || mode == "" || tags["suppress_prefixlength"] != strconv.Itoa(p.Bits()-1) {
+			!choicePrefix(key) || mode == "" || err != nil || limit < 15 || limit >= p.Bits() || tags["suppress_prefixlength"] != strconv.Itoa(limit) {
 			current.foreign = true
 			continue
+		}
+		if limit < p.Bits()-1 {
+			if tags["from"] != "all" || tags["iif"] != "lo" {
+				current.foreign = true
+				continue
+			}
+			mode += "/" + strconv.Itoa(limit+1)
 		}
 		if tags["from"] != "all" || tags["iif"] != "lo" {
 			key = choiceKey(key, strings.TrimSuffix(tags["from"], "/32"), tags["iif"])
@@ -301,6 +343,13 @@ func (l choiceLive) excludeReserved(scan *choiceScan) {
 	}
 	for i := range scan.rows {
 		row := &scan.rows[i]
+		if row.Scope != "" {
+			if p, ok := nativePrefix(row.Scope); ok && conflict(p) {
+				row.Reason = "path_reserved"
+				delete(scan.nested, row.Scope)
+			}
+			continue
+		}
 		if row.Reason != "" || scan.eligible[row.TS] == "" {
 			continue
 		}

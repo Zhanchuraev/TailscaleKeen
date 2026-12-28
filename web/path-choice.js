@@ -114,15 +114,15 @@ const pathChoicePanel=(()=>{
   const size=20;
   const items=rows.slice(s.offset,s.offset+size).map((r,i)=>{
    const status=r.reason?reason(r.reason):label(r.mode)+(r.mode&&!r.applied?' · '+t('Приостановлен','Suspended'):'');
-   return `<tr><td>${E(r.ts)}</td><td>${E(r.zt)}<div class="small muted">${E(r.device)}</div></td><td>${E(status)}</td>
-    <td>${busy||r.reason||v.blocked?'':`<button class="text-link" data-path-edit="${i+s.offset}" aria-label="${t('Изменить','Edit')} ${E(r.ts)}">${t('Роутер','Router')}</button> ${v.clients?.[r.ts]?.length?`<button class="text-link" data-path-lan="${i+s.offset}">${t('Клиенты LAN','LAN clients')}</button>`:''}`}</td></tr>`;
+   return `<tr><td>${E(r.ts)}</td><td>${E(r.zt)}<div class="small muted">${E(r.device)}</div></td><td>${E(status)}${r.scope?`<div class="small muted">${t('Только','Only')} ${E(r.scope)}</div>`:''}</td>
+    <td>${busy||r.reason||v.blocked?'':`<button class="text-link" data-path-edit="${i+s.offset}" aria-label="${t('Изменить','Edit')} ${E(r.scope||r.ts)}">${t('Роутер','Router')}</button> ${!r.scope&&v.clients?.[r.ts]?.length?`<button class="text-link" data-path-lan="${i+s.offset}">${t('Клиенты LAN','LAN clients')}</button>`:''}`}</td></tr>`;
   }).join('');
   root.innerHTML=`<div class="section-heading"><h2>${t('Пересечения маршрутов','Route overlaps')} · ${rows.length}</h2>${s.edit?'':`<button class="secondary" data-path-refresh>${refresh}</button>`}</div>
    ${v.blocked?`<p class="fleet-warning" role="status">${E(reason(v.blocked))}</p>`:''}
    ${editor(s)}
    ${items?`<div class="table-wrap"><table class="table"><thead><tr><th>Tailscale</th><th>ZeroTier</th><th>${t('Приоритет роутера','Router preference')}</th><th></th></tr></thead><tbody>${items}</tbody></table></div>`:`<p class="empty">${t('Пересечений не найдено','No overlapping routes found')}</p>`}
    ${!busy&&rows.length>size?`<div class="actions"><button class="secondary" data-path-prev ${!s.offset?'disabled':''}>${t('Назад','Previous')}</button> ${s.offset+1}–${Math.min(rows.length,s.offset+size)} <button class="secondary" data-path-next ${s.offset+size>=rows.length?'disabled':''}>${t('Далее','Next')}</button></div>`:''}
-   <p class="muted">${t('Для выбора нужны одинаковые частные IPv4-подсети от /16 до /32 без пересечений с локальной сетью. Сохранено','Choose identical private IPv4 prefixes from /16 to /32 without local network overlap. Saved')} ${E(v.saved)} / ${E(v.limit)}. ${v.ipv6?'':t('IPv6 не проверен.','IPv6 was not checked.')}</p>
+   <p class="muted">${t('Частные IPv4-сети /16–/32. Для вложенных сетей выбор действует только для роутера и только в меньшей подсети. Сохранено','Private /16–/32 IPv4 networks. For nested networks, only the router and the narrower subnet are affected. Saved')} ${E(v.saved)} / ${E(v.limit)}. ${v.ipv6?'':t('IPv6 не проверен.','IPv6 was not checked.')}</p>
    ${!busy?(v.groups||[]).map(g=>`<div class="actions"><strong>${E(g.group)}</strong> · ${E(g.prefix)} · ${label(g.mode)} · ${E(g.members)} ${g.held?t('Правило ещё используется. Проверьте активный путь клиента.','Rule still in use. Check the active client path.'):g.inactive?`<button class="text-link" data-path-drop="${E(g.key)}">${t('Удалить неактивное правило','Remove inactive rule')}</button>`:`<button class="text-link" data-path-modify="${E(g.key)}">${t('Изменить правило группы','Edit group rule')}</button>`}</div>`).join(''):''}
    ${!busy?clientRules(v):''}
    ${Object.entries(v.inactive||{}).map(([key,m])=>`<div class="actions">${E(key)} · ${label(m)} · ${t('Путь недоступен','Path unavailable')} ${busy?'':`<button class="text-link" data-path-forget="${E(key)}">${t('Удалить приоритет','Forget preference')}</button>`}</div>`).join('')}`;
@@ -136,7 +136,8 @@ const pathChoicePanel=(()=>{
    if(window.confirm(t('Удалить сохранённый приоритет для ','Forget saved preference for ')+prefix+'?'))void send(s,{action:'forget',prefix,revision:v.revision});
   });
   click('edit',b=>{
-   s.lan=false;s.edit=rows[Number(b.dataset.pathEdit)];s.ip='';s.mode='';render(s);
+   const row=rows[Number(b.dataset.pathEdit)];
+   s.lan=false;s.edit=row.scope?{...row,ts:row.scope}:row;s.ip='';s.mode='';render(s);
    $('#path-edit input',root).focus();
   });
   click('lan',b=>{

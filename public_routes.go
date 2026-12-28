@@ -169,9 +169,10 @@ func (s *Service) publicConfig(snap M) (M, error) {
 		return nil, E(publicUnknown, 409)
 	}
 	inputs := routeSet(strList(cfg["entries"]))
+	aaaa := len(aaaaNames(cfg["catalog"])) > 0
 	for _, r := range rows {
 		p, e := netip.ParsePrefix(r)
-		if e != nil || !allowedListOrigin(p, inputs) {
+		if e != nil || !allowedListOrigin(p, inputs, aaaa) {
 			return nil, E(publicUnknown, 409)
 		}
 	}
@@ -326,9 +327,10 @@ func (s *Service) applyPublicMode(record M, restoreOnly bool) (M, error) {
 	}
 	var prefixes []netip.Prefix
 	inputs := routeSet(strList(after["entries"]))
+	aaaa := len(aaaaNames(after["catalog"])) > 0
 	for _, r := range strList(after["owned"]) {
 		p, e := netip.ParsePrefix(r)
-		if e != nil || !allowedListOrigin(p, inputs) {
+		if e != nil || !allowedListOrigin(p, inputs, aaaa) {
 			return nil, E(publicInvalid)
 		}
 		prefixes = append(prefixes, p)
@@ -572,7 +574,7 @@ func (s *Service) refreshPublic(ctx context.Context) error {
 	}
 	unchanged := netEqual(gm(r, "route_after"), cfg)
 	if unchanged && len(gm(cfg, "policies")) == 0 {
-		s.publicDNS.update(cfg, answers)
+		s.publicDNS.update(cfg, answers, resolution.aaaa)
 		return nil
 	}
 	if !s.jobs.lock.TryLock() {
@@ -605,13 +607,13 @@ func (s *Service) refreshPublic(ctx context.Context) error {
 				return e
 			}
 			if e = change.apply(); e == nil {
-				s.publicDNS.update(cfg, answers)
+				s.publicDNS.update(cfg, answers, resolution.aaaa)
 			}
 			return e
 		}
 		_, e := s.applyPublic(r)
 		if e == nil {
-			s.publicDNS.update(gm(r, "route_after"), answers)
+			s.publicDNS.update(gm(r, "route_after"), answers, resolution.aaaa)
 			s.event("public_routes_updated", M{"count": len(targets), "degraded": degraded})
 		}
 		return e

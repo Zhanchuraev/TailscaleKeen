@@ -341,6 +341,10 @@ const panelMonitor=(()=>{
     <select id="presence-kind" aria-label="${t('Изменение видимости','Visibility change')}"><option value="">${t('Все изменения','All changes')}</option>
      ${['appeared','hidden','online','offline','expired'].map(k=>`<option value="${k}">${kinds[k]}</option>`).join('')}</select>
    </div>
+   <details id="presence-stats" hidden><summary></summary>
+    <p class="mon-note">${t('До 20 узлов по частоте обрывов. Время вне сети учитывает только завершённые интервалы из выборки. Исчезновение из списка не считается обрывом. JSON содержит имена и все события выборки.','Up to 20 nodes by disconnect count. Offline time includes only completed intervals in the selection. Leaving the peer list is not a disconnect. JSON includes names and all selected events.')}</p>
+    <button id="presence-export" type="button">${t('Скачать JSON','Download JSON')}</button>
+    <div id="presence-summary"></div></details>
    <div id="presence-list" role="list"></div>
    <div id="presence-actions" class="actions"><button type="button" id="presence-back">${t('Назад','Back')}</button>
     <span id="presence-total"></span><button type="button" id="presence-next">${t('Далее','Next')}</button></div></section>`;
@@ -354,6 +358,29 @@ const panelMonitor=(()=>{
   const extended=!!historyData.archive?.events,days=Number($('#presence-range').value)||(extended?30:7);
   const from=historyData.server_time-days*86400;
   const rows=p.rows.filter(r=>r.at>from&&(!kind||r.kind===kind)&&(r.name+' '+r.node).toLowerCase().includes(q));
+  const byNode=new Map();
+  for(const r of rows){
+   const item=byNode.get(r.node)||{node:r.node,name:r.name,offline:0,hidden:0,observed_offline_seconds:0,events:0};
+   item.events++;
+   if(r.kind==='offline')item.offline++;
+   if(r.kind==='hidden')item.hidden++;
+   if(r.before==='offline'&&r.seconds>0)item.observed_offline_seconds+=Math.min(r.seconds,r.at-from);
+   byNode.set(r.node,item);
+  }
+  const totals=[...byNode.values()].sort((a,b)=>b.offline-a.offline||b.events-a.events);
+  $('#presence-export').disabled=!rows.length;
+  $('#presence-export').onclick=()=>{
+   const a=document.createElement('a');
+   const out={from,until:historyData.server_time,gaps:p.gaps,omitted:p.omitted,kind,totals,rows};
+   a.href=URL.createObjectURL(new Blob([JSON.stringify(out,null,2)],{type:'application/json'}));
+   a.download='tailscalekeen-presence.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  };
+  $('#presence-stats').hidden=!rows.length;
+  $('#presence-stats summary').textContent=t('Сводка по узлам','Node summary')+' · '+totals.length;
+  replace($('#presence-summary'),totals.slice(0,20).map(v=>`<div class="mon-event">
+   <bdi>${E(v.name||v.node)}</bdi><span>${t('Уходы из сети','Offline transitions')} · ${v.offline}</span>
+   <span>${t('Скрытия','Hidden')} · ${v.hidden}</span>
+   <small>${v.observed_offline_seconds?elapsed(v.observed_offline_seconds):'—'}</small></div>`).join(''));
   presenceOffset=Math.min(presenceOffset,Math.max(0,Math.floor((rows.length-1)/size)*size));
   const shown=rows.slice(presenceOffset,presenceOffset+size);
   const state={offline:t('Роутер не в сети','Router offline'),incomplete:t('Неполный список устройств','Incomplete peer list'),missing:t('Нет свежих данных','No fresh data')};

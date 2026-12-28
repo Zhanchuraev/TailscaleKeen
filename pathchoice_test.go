@@ -28,8 +28,8 @@ func TestPathChoiceRestrictions(t *testing.T) {
 	}
 	for _, a := range []struct{ ts, zt, want string }{
 		{"10.0.0.0/24 dev opkgtun0", "10.0.0.0/24 dev zt0", ""},
-		{"10.0.0.0/24 dev opkgtun0", "10.0.0.0/25 dev zt0", "nested"},
-		{"10.0.0.0/25 dev opkgtun0", "10.0.0.0/24 dev zt0", "nested"},
+		{"10.0.0.0/24 dev opkgtun0", "10.0.0.0/25 dev zt0", "narrow"},
+		{"10.0.0.0/25 dev opkgtun0", "10.0.0.0/24 dev zt0", "narrow"},
 		{"10.0.0.0/24 dev opkgtun0", "10.0.0.0/24 dev zt0\n10.0.0.0/16 dev br1", "local"},
 		{"10.0.0.0/24 dev opkgtun0", "10.0.0.0/24 dev zt0\n10.0.0.0/25 dev eth0", "ambiguous"},
 		{"10.0.0.0/24 dev opkgtun0", "10.0.0.0/24 dev zt0\n10.0.0.0/24 dev zt1", "ambiguous"},
@@ -38,6 +38,12 @@ func TestPathChoiceRestrictions(t *testing.T) {
 	} {
 		v := &choiceScan{eligible: map[string]string{}, tun: "opkgtun0"}
 		v.collect(a.ts, a.zt, strings.Contains(a.ts, ":"))
+		if a.want == "narrow" {
+			if len(v.rows) != 1 || v.rows[0].Reason != "" || v.rows[0].Scope != "10.0.0.0/25" || len(v.eligible) > 0 || len(v.nested) != 1 {
+				t.Fatal(v.rows)
+			}
+			continue
+		}
 		if len(v.rows) != 1 || v.rows[0].Reason != a.want || (len(v.eligible) > 0) != (a.want == "") {
 			t.Fatalf("%v: %v", a, v.rows)
 		}

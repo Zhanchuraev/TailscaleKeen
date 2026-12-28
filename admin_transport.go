@@ -197,12 +197,15 @@ func (a *App) adminCall(r *http.Request, data M, session *Session) (any, error) 
 		}
 		return M{"events": rows}, nil
 	}
-	if action := gs(data, "action"); action == "certView" || action == "certIssue" {
+	if action := gs(data, "action"); action == "certView" || action == "certIssue" || action == "tailLockView" || action == "tailLockSign" {
 		if session.role != "owner" {
 			return nil, E(errAdminRequest.Error(), 403)
 		}
 		ctx, cancel := session.adminContext(r.Context())
 		defer cancel()
+		if strings.HasPrefix(action, "tailLock") {
+			return a.tailLock(ctx, data, func() bool { _, current := a.current(r); return current == session })
+		}
 		return a.localCertificate(ctx, data, func() bool { _, current := a.current(r); return current == session })
 	}
 	var q adminLoginRequest

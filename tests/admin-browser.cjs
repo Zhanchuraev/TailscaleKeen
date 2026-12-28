@@ -37,6 +37,12 @@ async function fixture(t,{width=1280,origin='http://127.0.0.1:18092',lang='en',s
    const body=req.postDataJSON();
    assert.equal(req.method(),'POST');
    assert.equal(req.headers()['x-csrf-token'],'csrf-fixture');
+   if(['tailLockView','tailLockSign'].includes(body.action)){
+    assert.equal(role,'owner');
+    assert.deepEqual(Object.keys(body).sort(),body.action==='tailLockSign'?['action','expect','node','revision','rotation']:['action']);
+    app.calls.push(body);
+    return send({router:'local-node',revision:'lock-rev',canSign:true,enabled:true,signed:true,trusted:1,visible:1,pending:[{name:'joining',suffix:'0123456789ab'}]});
+   }
    if(['certView','certIssue','controllerJournal'].includes(body.action)){
     assert.equal(role,'owner');
     assert.deepEqual(Object.keys(body).sort(),body.action==='certIssue'?['action','expect','revision']:['action']);
@@ -1133,4 +1139,140 @@ test('The certificate action and consolidated journal never forward a controller
  await page.locator('#cert-info').filter({hasText:'cert.pem'}).waitFor();
  assert.deepEqual(calls.at(-1),{action:'certIssue',expect:'certIssue',revision:'fixture-revision'});
  await fits(page);await clean(page);
+});
+
+test('Tenant console checks roles, invitations, keys and posture on mobile',async t=>{
+ const app=await fixture(t,{role:'owner',width:320,saving:true,lang:'ru'});
+ const {page}=app;
+ app.guard=async(body,r,send)=>{
+  const reply={
+   memberView:{member:{id:'7',loginName:'owner@example.org',type:'member',role:'member',status:'active',deviceCount:1}},
+   shareList:{entries:[]},memberInvites:{entries:[{id:'one',email:'lab@example.org'}]},
+   authKeys:{keys:[{id:'id01',keyType:'auth'},{id:'protected',keyType:'api'}]},
+   authIssue:{issued:'tskey-auth-one-time',id:'id02'},
+   postureView:{rows:[{attribute:'custom:ready',value:true,expired:false}]}
+  }[body.action];
+  if(reply){await send({...reply,revision:'abc'});return true}
+  return false;
+ };
+ await connect(app,true);await page.click('#admin-tenant');
+ const show=async(action,selector)=>{
+  await page.selectOption('#tenant-kind',action);await page.click('#tenant-load');await page.locator(selector).waitFor();await fits(page);
+ };
+ const submit=async()=>{
+  await page.check('#tenant-ack');await page.click('#tenant-form button[type=submit]');
+ };
+ await show('memberView','#tenant-role');
+ await page.click('#tenant-role');await page.selectOption('#tenant-role-value','auditor');await fits(page);await submit();
+ await page.locator('#admin-editor').waitFor({state:'hidden'});
+ assert.equal(app.calls.at(-1).action,'memberRole');assert.equal(app.calls.at(-1).name,'auditor');
+ await show('shareList','#tenant-invite');await page.click('#tenant-invite');
+ await page.fill('#admin-recipient','external@example.org');await submit();
+ await page.locator('#admin-editor').waitFor({state:'hidden'});
+ assert.equal(app.calls.at(-1).action,'shareInvite');assert.equal(app.calls.at(-1).id,sample.id);
+ await show('memberInvites','#tenant-cancel-0');await page.click('#tenant-cancel-0');await page.click('#admin-cancel');
+ assert.equal(app.calls.at(-1).action,'memberInvites');
+ await show('authKeys','#tenant-rotate-0');assert.equal(await page.locator('#tenant-revoke-1').count(),0);
+ await page.click('#tenant-rotate-0');await page.fill('#admin-days','3');await submit();
+ assert.equal(await page.inputValue('#tenant-key'),'tskey-auth-one-time');await fits(page);
+ await page.click('#admin-cancel');assert.equal(app.calls.at(-1).days,3);
+ assert.equal(app.calls.some(c=>c.action==='authRevoke'),false);
+ await show('postureView','#tenant-compare');
+ await page.fill('#admin-expected','true');await page.click('#tenant-compare button[type=submit]');
+ assert.equal(await page.textContent('#tenant-compare output'),'Совпадает');await clean(page);
+});
+test('Tenant console keeps lock local and destination password out of persistent UI',async t=>{
+ const app=await fixture(t,{role:'owner',width:360,saving:true});
+ const {page}=app;
+ app.guard=async(body,r,send)=>{
+  if(body.action==='streamView'){await send({destination:'elastic',host:'logs.example.org',revision:'r1'});return true}return false;
+ };
+ await connect(app,true);await page.click('#admin-tenant');
+ await page.selectOption('#tenant-kind','tailLockView');await page.click('#tenant-load');await page.click('#tenant-sign');
+ await page.fill('#admin-node-key','nodekey:'+'c'.repeat(64));await page.fill('#admin-rotation','tlpub:'+'b'.repeat(64));await fits(page);
+ await page.check('#tenant-ack');await page.click('#tenant-form button[type=submit]');await page.locator('#admin-editor').waitFor({state:'hidden'});
+ assert.equal(app.calls.at(-1).action,'tailLockSign');
+ await page.selectOption('#tenant-kind','streamView');await page.click('#tenant-load');await page.click('#tenant-setup');
+ await page.fill('#admin-stream-url','https://example.org/logs');await page.fill('#admin-stream-token','test-destination-password');
+ await fits(page);await page.check('#tenant-ack');await page.click('#tenant-form button[type=submit]');
+ await page.locator('#admin-editor').waitFor({state:'hidden'});
+ assert.equal(app.calls.at(-1).action,'streamSet');assert.equal(app.calls.at(-1).stream.token,'test-destination-password');
+ assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage,document.body.innerHTML]).includes('test-destination-password')),false);
+ await clean(page);
+});
+
+async function deploymentFile(page,id){
+ const pending=page.waitForEvent('download');
+ await page.click('#'+id);
+ const file=await pending;
+ const text=await require('node:fs/promises').readFile(await file.path(),'utf8');
+ assert.ok(!text.includes(secret)&&!text.includes(wrapped));
+ return text;
+}
+test('Deployment wizard exports isolated Headscale with no API calls',async t=>{
+ const app=await fixture(t,{role:'owner',width:320,lang:'ru'});
+ const {page}=app;
+ await page.click('#deployment-panel > summary');
+ await page.fill('#deploy-name','office');await page.fill('#deploy-domain','hs.example.org');
+ await page.click('#deploy-build');assert.equal(await page.locator('#deploy-download').count(),0);
+ await page.fill('#deploy-domain','second.example.org');await page.fill('#deploy-slot','257');
+ await page.fill('#deploy-port','19191');await page.click('#deploy-build');
+ await fits(page);
+ const beta=await deploymentFile(page,'deploy-download');
+ assert.match(beta,/headscale:0\.30\.0-beta\.1@sha256:[a-f0-9]{64}/);
+ assert.match(beta,/"debug", "health"/);assert.match(await page.textContent('#deploy-out'),/check config/);
+ await page.selectOption('#deploy-version','stable');await page.click('#deploy-build');
+ const yaml=await deploymentFile(page,'deploy-download');
+ assert.match(yaml,/name: tsk-hs-office-257/);assert.match(yaml,/127\.0\.0\.1:19191:8080/);
+ assert.match(yaml,/100\.65\.1\.0\/24/);assert.match(yaml,/fd7a:115c:a1e0:101::\/64/);
+ assert.match(yaml,/headscale:0\.29\.9@sha256:[a-f0-9]{64}/);
+ assert.match(yaml,/https:\/\/second\.example\.org/);assert.match(yaml,/sqlite/);
+ assert.ok(!yaml.includes('TS_AUTHKEY')&&!yaml.includes('external:'));
+ assert.match(await page.textContent('#deploy-out'),/configtest/);
+ await page.fill('#deploy-name','oops$bad');assert.equal(await page.locator('#deploy-download').count(),0);
+ await page.click('#deploy-build');assert.ok(await page.textContent('#deploy-error'));
+ assert.deepEqual(app.calls,[]);await clean(page);
+});
+test('Deployment wizard allows a tested recorder patch without changing grants',async t=>{
+ const app=await fixture(t,{role:'owner',width:360});
+ const {page}=app;
+ const rule={action:'check',src:['group:staff'],dst:['tag:server'],users:['ops']};
+ const cfg={tagOwners:{'tag:recorder':['autogroup:admin']},ssh:[rule]};
+ await page.click('#deployment-panel > summary');await page.selectOption('#deploy-kind','ssh');
+ await page.fill('#deploy-name','logs');await page.check('#deploy-patch');
+ await page.fill('#deploy-source','// Original policy\n'+JSON.stringify(cfg));await page.click('#deploy-build');
+ const patch=JSON.parse(await deploymentFile(page,'deploy-download-patch'));
+ assert.deepEqual(patch,[{op:'test',path:'/ssh/0',value:rule},{op:'add',path:'/ssh/0/recorder',value:['tag:recorder']}]);
+ const compose=await deploymentFile(page,'deploy-download');
+ assert.match(compose,/tailscale\/tsrecorder:stable@sha256:[a-f0-9]{64}/);
+ assert.match(compose,/- TS_AUTHKEY\n/);assert.doesNotMatch(compose,/--ui|ports:|tskey-/);
+ await fits(page);await page.check('#deploy-enforce');await page.click('#deploy-build');
+ assert.deepEqual(JSON.parse(await deploymentFile(page,'deploy-download-patch'))[2],{op:'add',path:'/ssh/0/enforceRecorder',value:true});
+ cfg.ssh[0].recorder=['tag:other'];await page.fill('#deploy-source',JSON.stringify(cfg));await page.click('#deploy-build');
+ assert.ok(await page.textContent('#deploy-error'));assert.equal(await page.locator('#deploy-download').count(),0);
+ await page.click('#deploy-clear');assert.equal(await page.inputValue('#deploy-source'),'');
+ assert.deepEqual(app.calls,[]);await clean(page);
+});
+test('Deployment wizard is unavailable to nonowners',async t=>{
+ const app=await fixture(t,{role:'operator'});
+ assert.equal(await app.page.locator('#deployment-panel').count(),0);
+});
+
+test('Deployment wizard imports only current SSH rules, then clears on sign-out',async t=>{
+ const app=await fixture(t,{role:'owner',saving:true}),{page}=app;
+ app.guard=async(body,r,send)=>{
+  if(body.action==='cloudRead'){
+   await send({mode:'database',revision:'a'.repeat(32),policy:'{"groups":{"group:private":["owner@example.org"]},"tagOwners":{"tag:recorder":["autogroup:admin"]},"ssh":[{"action":"accept","src":["group:ops"],"dst":["tag:lab"],"users":["ops"]}]}'});
+   return true;
+  }
+  return false;
+ };
+ await connect(app,true);await page.click('#admin-cloud-policy');await page.click('#policy-recorder');
+ assert.doesNotMatch(await page.inputValue('#deploy-source'),/group:private|owner@example/);
+ await page.fill('#deploy-name','audit');await page.click('#deploy-build');await page.locator('#deploy-download-patch').waitFor();
+ await page.click('#admin-disconnect');
+ assert.equal(await page.inputValue('#deploy-source'),'');
+ assert.equal(await page.locator('#deploy-download-patch').count(),0);
+ assert.deepEqual(app.calls.map(c=>c.action),['list','cloudRead']);
+ await clean(page);
 });

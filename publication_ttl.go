@@ -41,7 +41,7 @@ func answerTTL(packet []byte, name string) (time.Duration, bool) {
 		return 0, false
 	}
 	q := m.Questions[0]
-	if q.Class != dnsmessage.ClassINET || q.Type != dnsmessage.TypeA || !strings.EqualFold(q.Name.String(), name) {
+	if q.Class != dnsmessage.ClassINET || (q.Type != dnsmessage.TypeA && q.Type != dnsmessage.TypeAAAA) || !strings.EqualFold(q.Name.String(), name) {
 		return 0, false
 	}
 	// Include alias TTLs. Ignore authority and additional sections.
@@ -49,10 +49,10 @@ func answerTTL(packet []byte, name string) (time.Duration, bool) {
 	found := false
 	for _, a := range m.Answers {
 		h := a.Header
-		if h.Class != dnsmessage.ClassINET || (h.Type != dnsmessage.TypeA && h.Type != dnsmessage.TypeCNAME) {
+		if h.Class != dnsmessage.ClassINET || (h.Type != q.Type && h.Type != dnsmessage.TypeCNAME) {
 			continue
 		}
-		found = found || h.Type == dnsmessage.TypeA
+		found = found || h.Type == q.Type
 		ttl = min(ttl, h.TTL)
 	}
 	return time.Duration(ttl) * time.Second, found
@@ -116,17 +116,27 @@ func (l *publicationLeases) bind(scope string, now func() time.Time, query ttlQu
 			return nil, e
 		}
 		l.mu.Lock()
-		v, ok := l.entries[name]
-		hit := network == "ip4" && l.scope == scope && ok && now().Before(v.until)
+		key := name
+		if network == "ip6" {
+			key = "ip6:" + name
+		}
+		v, ok := l.entries[key]
+		hit := (network == "ip4" || network == "ip6") && l.scope == scope && ok && now().Before(v.until)
 		l.mu.Unlock()
 		if hit {
 			return v.ips, nil
 		}
 		ips, ttl, e := query(ctx, network, name)
-		if e != nil || network != "ip4" || len(ips) == 0 || len(ips) > 64 || ttl <= 0 {
+		if e != nil || network != "ip4" && network != "ip6" || len(ips) == 0 || len(ips) > 64 || ttl <= 0 {
 			return ips, e
 		}
 		for _, ip := range ips {
+			if network == "ip6" {
+				if ip.Zone() != "" || !publicV6Prefix(netip.PrefixFrom(ip, 128)) {
+					return ips, e
+				}
+				continue
+			}
 			if !ip.Unmap().Is4() || !publicPrefix(netip.PrefixFrom(ip.Unmap(), 32)) {
 				return ips, e
 			}
@@ -134,8 +144,8 @@ func (l *publicationLeases) bind(scope string, now func() time.Time, query ttlQu
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if l.scope == scope && len(l.entries) < maxLeaseNames && l.count+len(ips) <= 32768 {
-			l.count += len(ips) - len(l.entries[name].ips)
-			l.entries[name] = ttlEntry{ips, now().Add(min(ttl, 10*time.Minute))}
+			l.count += len(ips) - len(l.entries[key].ips)
+			l.entries[key] = ttlEntry{ips, now().Add(min(ttl, 10*time.Minute))}
 		}
 		return ips, e
 	}

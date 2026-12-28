@@ -32,6 +32,7 @@ type choicePreference struct {
 	Device string `json:"device"`
 }
 type choiceTrial struct {
+	Nested   string            `json:"nested,omitempty"`
 	Group    string            `json:"group,omitempty"`
 	ID       string            `json:"id"`
 	Owner    string            `json:"owner"`
@@ -43,6 +44,7 @@ type choiceTrial struct {
 	Failover bool              `json:"failover,omitempty"`
 }
 type choiceState struct {
+	Nested        map[string]string           `json:"nested,omitempty"`
 	Groups        map[string]choiceGroup      `json:"groups,omitempty"`
 	Boot          string                      `json:"boot"`
 	Realm         string                      `json:"realm"`
@@ -76,7 +78,7 @@ func (s *Service) readChoices() (*choiceState, error) {
 		if e != nil || len(b) > 65536 || json.Unmarshal(b, cfg) != nil || cfg.Saved == nil || cfg.Owned == nil || len(cfg.Saved) > choiceMaxRules || len(cfg.Owned) > choiceMaxRules+1 {
 			return nil, invalid
 		}
-		if !cfg.validClients() {
+		if !cfg.validClients() || !cfg.validNested() {
 			return nil, invalid
 		}
 		if cfg.count() > 0 || cfg.Trial != nil {
@@ -153,8 +155,8 @@ func (cfg *choiceState) desired(scan *choiceScan) map[string]string {
 		return result
 	}
 	for key, p := range cfg.Saved {
-		if scan.eligible[key] == p.Device {
-			result[key] = p.Mode
+		if scan.pair(key) == cfg.Nested[key] && scan.routerDevice(key) == p.Device {
+			result[key] = scan.selectorMode(key, p.Mode)
 		}
 	}
 	for key, c := range cfg.effective(scan) {
@@ -164,8 +166,8 @@ func (cfg *choiceState) desired(scan *choiceScan) map[string]string {
 	}
 	if t := cfg.Trial; t != nil && len(t.Clients) == 0 {
 		delete(result, t.Prefix)
-		if t.Next.Mode != "auto" && scan.eligible[t.Prefix] == t.Next.Device {
-			result[t.Prefix] = t.Next.Mode
+		if t.Next.Mode != "auto" && scan.pair(t.Prefix) == t.Nested && scan.routerDevice(t.Prefix) == t.Next.Device {
+			result[t.Prefix] = scan.selectorMode(t.Prefix, t.Next.Mode)
 		}
 	}
 	return result
@@ -296,7 +298,7 @@ func (s *Service) choiceRestore(cfg *choiceState, v *choiceScan) error {
 }
 
 func choiceVerify(ctx context.Context, run choiceCommand, v *choiceScan, t *choiceTrial) bool {
-	if v == nil || v.truncated || v.realm == "" || v.eligible[t.Prefix] != t.Next.Device {
+	if v == nil || v.truncated || v.realm == "" || v.pair(t.Prefix) != t.Nested || v.routerDevice(t.Prefix) != t.Next.Device {
 		return false
 	}
 	if len(t.Clients) > 0 {
@@ -309,19 +311,24 @@ func choiceVerify(ctx context.Context, run choiceCommand, v *choiceScan, t *choi
 func choiceInfo(cfg *choiceState, live choiceLive, v *choiceScan, rt *pathChoiceRuntime, owner string) M {
 	for i := range v.rows {
 		row := &v.rows[i]
-		if row.TS != row.ZT {
+		if row.TS != row.ZT && row.Scope == "" {
 			continue
 		}
-		p := cfg.Saved[row.TS]
+		key := row.TS
+		if row.Scope != "" {
+			key = row.Scope
+		}
+		p := cfg.Saved[key]
 		row.Mode = p.Mode
-		row.Applied = p.Mode != "" && cfg.Owned[row.TS] == p.Mode && live.entries[row.TS] == p.Mode
-		if p.Device != "" && p.Device != row.Device {
+		desired := v.selectorMode(key, p.Mode)
+		row.Applied = p.Mode != "" && cfg.Owned[key] == desired && live.entries[key] == desired
+		if p.Device != "" && (p.Device != row.Device || cfg.Nested[key] != v.pair(key)) {
 			row.Reason = "device"
 		}
 	}
 	inactive := M{}
 	for key, p := range cfg.Saved {
-		if v.eligible[key] != p.Device {
+		if v.routerDevice(key) != p.Device || cfg.Nested[key] != v.pair(key) {
 			inactive[key] = p.Mode
 		}
 	}
@@ -417,8 +424,15 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 				cfg.LAN = cfg.clients()
 			} else if t.Next.Mode == "auto" {
 				delete(cfg.Saved, t.Prefix)
+				delete(cfg.Nested, t.Prefix)
 			} else {
 				cfg.Saved[t.Prefix] = t.Next
+				if t.Nested != "" {
+					if cfg.Nested == nil {
+						cfg.Nested = map[string]string{}
+					}
+					cfg.Nested[t.Prefix] = t.Nested
+				}
 			}
 			cfg.Trial = nil
 			if err = s.saveChoices(cfg); err != nil {
@@ -455,6 +469,7 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 			return nil, E("path_changed", 409)
 		}
 		delete(cfg.Saved, key)
+		delete(cfg.Nested, key)
 		delete(cfg.LAN, key)
 		return M{"ok": true}, s.saveChoices(cfg)
 	}
@@ -464,7 +479,8 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 	if action == "preview" || action == "preview_lan" || action == "preview_group" {
 		key, mode, ip := gs(data, "prefix"), gs(data, "mode"), gs(data, "target")
 		saved := cfg.Saved[key]
-		if gs(data, "revision") != revision || v.eligible[key] == "" || saved.Device != "" && saved.Device != v.eligible[key] {
+		device := v.routerDevice(key)
+		if gs(data, "revision") != revision || device == "" || saved.Device != "" && (saved.Device != device || cfg.Nested[key] != v.pair(key)) || action != "preview" && v.pair(key) != "" {
 			return nil, E("path_changed", 409)
 		}
 		if !choiceTarget(key, ip) || mode != "ts" && mode != "zt" && mode != "auto" {
@@ -483,9 +499,9 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 		if dev == "" || !choicePing(ctx, run, ip) {
 			return nil, E("path_target", 409)
 		}
-		plan := &choicePlan{revision: revision, ticket: randHex(16), at: time.Now(), trial: choiceTrial{ID: randHex(16), Owner: owner, Prefix: key, Target: ip, Next: choicePreference{mode, v.eligible[key]}}}
+		plan := &choicePlan{revision: revision, ticket: randHex(16), at: time.Now(), trial: choiceTrial{Nested: v.pair(key), ID: randHex(16), Owner: owner, Prefix: key, Target: ip, Next: choicePreference{mode, device}}}
 		p.plan = plan
-		return M{"ticket": plan.ticket, "before": dev, "after": map[string]string{"ts": v.tun, "zt": v.eligible[key]}[mode]}, nil
+		return M{"ticket": plan.ticket, "before": dev, "after": map[string]string{"ts": v.tun, "zt": device}[mode]}, nil
 	}
 	plan := p.plan
 	if plan == nil || plan.ticket != gs(data, "ticket") || plan.trial.Owner != owner || plan.revision != revision || time.Since(plan.at) > time.Minute {

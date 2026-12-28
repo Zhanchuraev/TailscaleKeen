@@ -353,7 +353,10 @@ func (n *networkRuntime) syncLAN(c, prior M, test bool) error {
 	if e != nil {
 		return e
 	}
-	if e = n.restoreLAN(body, true); e != nil || test {
+	if e = n.restoreLAN(body, true); e != nil {
+		return e
+	}
+	if e = n.syncLAN6(c, prior, test); e != nil || test {
 		return e
 	}
 	if e = n.restoreLAN(body, false); e != nil {
@@ -514,6 +517,9 @@ func (n *networkRuntime) changeLAN(p M) (M, error) {
 			}
 		}
 		if on {
+			if e := n.checkLAN6Routes(c, old); e != nil {
+				return e
+			}
 			if e := n.checkLANRoutes(lanNewRoutes(c, old), lanSelectedGrants(c)); e != nil {
 				return e
 			}
@@ -596,7 +602,7 @@ func (n *networkRuntime) recoverLANRules(c M, recoverOnly bool) error {
 			ready = lanPermitsMatch(c, n.tun, text)
 		}
 		if ready {
-			return nil
+			return n.syncLAN6(c, c, false)
 		}
 	}
 	return n.syncLAN(c, c, false)
@@ -620,6 +626,9 @@ func (n *networkRuntime) removeLAN() error {
 			prior = old
 		} else if gs(wanted, "mode") != "off" {
 			prior = wanted
+		}
+		if e = n.syncLAN6(lanOff(), wanted, false, old); e != nil {
+			return e
 		}
 		body, e := n.lanPayload(lanOff(), prior)
 		if e != nil {

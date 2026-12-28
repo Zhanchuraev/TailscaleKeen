@@ -947,7 +947,7 @@ func (a *App) doPost(r *http.Request) (response reply) {
 			result, err = svc.usbReplica(r.Context(), data)
 		}
 	case path == "/api/fleet-extra":
-		if gs(data, "kind") == "packages" && session.role != "owner" {
+		if fleetExtraOwnerOnly(gs(data, "kind")) && session.role != "owner" {
 			return errReply(E(fleetDenied, 403), generic)
 		}
 		if gs(data, "kind") == "route-sync" {

@@ -69,6 +69,14 @@ for(const [width,lang] of [[320,'ru'],[390,'en']])test('Map only loads shared pa
  assert.equal(await p.locator('#topo-source option').count(),1);
  assert.equal(await p.inputValue('#topo-source'),'p0');
  assert.deepEqual(state.remote,['find']);
+ await p.click('#topo-pair summary');
+ await p.selectOption('#topo-b','p1');
+ await p.click('#topo-check');
+ await p.waitForFunction(()=>document.querySelector('#topo-both').textContent.includes('→'));
+ assert.match(await p.innerText('#topo-both'),lang==='ru'?/Напрямую.*\n.*Нет данных/:/Direct.*\n.*No observer/);
+ assert.equal(await p.locator('#topo-both img').count(),0);
+ assert.equal(state.remote.pop().source,'p0');
+ await p.click('#topo-pair summary');
  await p.click('#topo-read');
  await p.waitForSelector('#topo-links .topo-idle');
  assert.deepEqual(state.remote,['find',{source:'p0',realm:'network',kind:'topology',params:{action:'paths'}}]);

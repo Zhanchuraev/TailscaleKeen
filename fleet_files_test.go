@@ -242,3 +242,123 @@ func TestFleetFilesTransferOwnerAndConcurrency(t *testing.T) {
 	}
 	t.Fatal("missing confirmation")
 }
+
+func TestFleetRemoteRequestsAndPresentation(t *testing.T) {
+	v, c, l := linkFixture(t)
+	usbTestWrite(t, v.root, "inbox/readme.txt", "sample")
+	disks := func() ([]usbVolume, error) { return []usbVolume{v}, nil }
+	writes := 0
+	links := func(p M) (M, error) {
+		if p != nil {
+			next, _, e := c.change(p, nil, nil, []usbVolume{v})
+			if e != nil {
+				return nil, e
+			}
+			c = next
+			writes++
+		}
+		rows := []M{}
+		for _, x := range c.Links {
+			rows = append(rows, M{"id": x.ID, "name": "doc", "active": true, "available": true, "url": x.url(), "domain": x.Domain, "port": x.Port, "mode": x.Mode, "bind": x.Bind, "peer": x.Peer, "uploadMiB": x.UploadMiB, "path": x.Path, "password": x.Password, "journal": "private journal", "presentation": x.Presentation, "paused": x.Paused})
+		}
+		return M{"links": rows, "revision": c.revision()}, nil
+	}
+	do := func(p M) (M, error) { return fleetLinkRows(t.Context(), p, disks, links, true) }
+	q := M{"action": "request", "confirm": true, "revision": c.revision(), "domain": l.Domain, "port": l.Port, "path": "inbox", "stamp": usbManagerStamp(t, v, "inbox"), "volume": v.ID, "password": "test-remote-pass", "expires": int(time.Now().Unix()) + 3600, "uploadMiB": 12, "uploadCount": 2}
+	if _, e := fleetFileLinks(t.Context(), q, disks, links); e == nil {
+		t.Fatal("old permission created a request")
+	}
+	for k, val := range (M{"confirm": false, "stamp": "unbound", "uploadCount": 17, "uploadMiB": 4096, "password": "", "bind": "0.0.0.0", "domain": "other.test", "revision": "old"}) {
+		bad := maps.Clone(q)
+		bad[k] = val
+		if _, e := do(bad); e == nil || writes != 0 {
+			t.Fatal("invalid request", k)
+		}
+	}
+	created, e := do(q)
+	if e != nil || len(c.Links) != 2 || c.Links[1].Limit != 2 || c.Links[1].UploadMiB != 12 {
+		t.Fatal("request", e)
+	}
+	req := c.Links[1]
+	if gs(created, "id") != req.ID || strings.Contains(string(jsonBytes(created)), req.Token) {
+		t.Fatal("unsafe receipt")
+	}
+	view, e := do(M{"action": "links"})
+	if e != nil || len(view["links"].([]M)) != 1 || strings.Contains(string(jsonBytes(view)), req.Token) {
+		t.Fatal("listing")
+	}
+	if _, e = do(M{"action": "copy", "id": l.ID, "revision": c.revision()}); e == nil {
+		t.Fatal("request exposed download URL")
+	}
+	data, e := do(M{"action": "copy", "id": req.ID, "revision": c.revision()})
+	if e != nil || data["url"] != req.url() {
+		t.Fatal("copy request")
+	}
+	patch := func(p M) (M, error) { p["revision"] = c.revision(); return fleetLinkOptions(t.Context(), p, links) }
+	if _, e = patch(M{"action": "view", "id": req.ID}); e == nil {
+		t.Fatal("request visible through settings")
+	}
+	if _, e = patch(M{"action": "delivery", "id": l.ID, "confirm": true, "delivery": M{"paused": true, "speedKiB": 300, "expires": 0}}); e != nil {
+		t.Fatal("pause", e)
+	}
+	if _, e = patch(M{"action": "presentation", "id": l.ID, "confirm": true, "presentation": M{"title": "Project", "preview": true, "logo": "", "archive": false, "resume": true}}); e != nil {
+		t.Fatal("branding", e)
+	}
+	if _, e = patch(M{"action": "options", "id": l.ID, "confirm": true, "limit": 5, "autoCheck": false}); e != nil {
+		t.Fatal("quota", e)
+	}
+	detail, e := patch(M{"action": "view", "id": l.ID})
+	if e != nil || !gb(detail, "paused") || c.Links[0].Limit != 5 || c.Links[0].Presentation.Title != "Project" {
+		t.Fatal("settings")
+	}
+	for _, k := range []string{"url", "path", "password", "journal"} {
+		if _, present := detail[k]; present {
+			t.Fatal("leaked", k)
+		}
+	}
+	if _, e = patch(M{"action": "revoke", "id": l.ID, "confirm": true}); e == nil {
+		t.Fatal("settings revoked publication")
+	}
+	if _, e = do(M{"action": "revoke", "id": l.ID, "revision": c.revision(), "confirm": true}); e == nil {
+		t.Fatal("request grant revoked download")
+	}
+	if _, e = do(M{"action": "revoke", "id": req.ID, "revision": c.revision(), "confirm": true}); e != nil || len(c.Links) != 1 {
+		t.Fatal("revoke", e)
+	}
+}
+
+func TestFleetReplicaResultSingleUse(t *testing.T) {
+	var jobs fleetReplicaRun
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	owner := [2]string{"realm", "source"}
+	id := jobs.reserve(owner, cancel)
+	if id == "" || jobs.reserve(owner, cancel) != "" {
+		t.Fatal("slot")
+	}
+	if _, e := jobs.collect([2]string{"other", "source"}, id, true); e == nil || ctx.Err() != nil {
+		t.Fatal("other realm cancelled")
+	}
+	if _, e := jobs.collect(owner, id, true); e != nil || ctx.Err() == nil {
+		t.Fatal("cancel")
+	}
+	jobs.finish(id, M{"password": "example"})
+	if _, e := jobs.collect([2]string{"realm", "other"}, id, false); e == nil {
+		t.Fatal("other source")
+	}
+	got, e := jobs.collect(owner, id, false)
+	if e != nil || got["password"] != "example" {
+		t.Fatal("result")
+	}
+	if _, e = jobs.collect(owner, id, false); e == nil {
+		t.Fatal("replay")
+	}
+	next := jobs.reserve(owner, cancel)
+	jobs.finish(next, M{"password": "example"})
+	jobs.mu.Lock()
+	jobs.until = time.Now().Add(-time.Hour)
+	jobs.mu.Unlock()
+	if _, e = jobs.collect(owner, next, false); e == nil {
+		t.Fatal("expired result")
+	}
+}

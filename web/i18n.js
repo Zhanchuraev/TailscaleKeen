@@ -132,6 +132,7 @@ const enMessages = {
     "Удалить список?": "Delete list?",
     "Связанное правило также будет удалено.": "The linked rule will also be removed.",
     "IPv6-адреса": "IPv6 addresses",
+    "Для AAAA добавьте домен и выберите «Как настроено в роутере».": "For AAAA, enter a domain and choose the router default.",
     "Включите публикацию IPv6 в редакторе списка или добавьте домен либо IPv4.": "Enable IPv6 publishing in the list editor or add a domain or IPv4 address.",
     "Для публикации IPv6 нужны внешний адрес и маршрут IPv6 на роутере. Проверьте подключение и общий выход.": "IPv6 publication needs a public address and IPv6 route on this router. Check your connection and default egress.",
     "Для IPv6 выберите «Как настроено в роутере» и укажите публичную сеть /32–/128.": "For IPv6, use the router default and enter a public /32–/128 prefix.",

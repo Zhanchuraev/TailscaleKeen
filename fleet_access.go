@@ -32,6 +32,7 @@ type fleetRuntime struct {
 	speed        fleetSpeedGate
 	files        *taildropAPI
 	fileTransfer fleetTransfer
+	replica      fleetReplicaRun
 	control      fleetControlRuntime
 	queue        fleetQueue
 	installMu    sync.Mutex
@@ -55,7 +56,7 @@ func (c fleetAccess) valid(self string) bool {
 		return false
 	}
 	for i, g := range c.Grants {
-		if g.Extras.Packages && g.Role != "admin" {
+		if (g.Extras.Packages || g.Extras.hasPublicationRights()) && g.Role != "admin" {
 			return false
 		}
 		if !lanPeerID.MatchString(g.ID) || g.ID == self || !fleetRole(g.Role) || !g.Extras.valid() || (g.Extras.Probe || g.Extras.Topology) && g.Role != "admin" || i > 0 && c.Grants[i-1].ID >= g.ID {

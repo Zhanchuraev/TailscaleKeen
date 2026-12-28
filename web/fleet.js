@@ -135,7 +135,9 @@ const fleetPanel=(()=>{
   const rows=peers.map((r,i)=>{
    const current=grants.get(r.id)||'none';
    const extra=s.access.find(g=>g.id===r.id)?.extras||{};
-   const choices=[['packages',t('Обновление утилит Entware (для управления)','Entware utility updates (admin only)')],['files',t('USB и Taildrop','USB and Taildrop')],['publish',t('Публичные ссылки','Public links')],['services',t('Порты и сервисы','Ports and services')],['probe',t('Проверка сайтов (для управления)','Website checks (admin only)')],['topology',t('Связи на карте (для управления) — видимость и тип связи с узлами','Map connections (admin only) — peer visibility and path types')]];
+   const choices=[['packages',t('Обновление утилит Entware (для управления)','Entware utility updates (admin only)')],['files',t('USB и Taildrop','USB and Taildrop')],['publish',t('Публичные ссылки','Public links')],
+    ['requests',t('Запрашивать файлы на USB','Request files on USB')],['linkOptions',t('Настраивать ссылки и получателей','Manage links and recipients')],
+    ['replicas',t('Управлять копиями на VPS','Manage VPS copies')],['services',t('Порты и сервисы','Ports and services')],['funnel',t('Открывать приложения в интернете через Funnel','Publish applications online with Funnel')],['probe',t('Проверка сайтов (для управления)','Website checks (admin only)')],['topology',t('Связи на карте (для управления) — видимость и тип связи с узлами','Map connections (admin only) — peer visibility and path types')]];
    const more=`<div class="fleet-extra-grants" ${current==='none'?'hidden':''}>${choices.map(([key,text])=>
     `<label class="check-row"><input type="checkbox" data-extra-grant="${key}" ${extra[key]?'checked':''} ${(!s.ready||r.missing)&&!extra[key]?'data-no-grant':''}><span>${text}</span></label>`).join('')}</div>`;
    const canGrant=s.ready&&!r.missing;
@@ -151,7 +153,7 @@ const fleetPanel=(()=>{
     <input type="search" class="search" data-fleet-query placeholder="${t('Имя или IP','Name or IP')}" aria-label="${t('Поиск устройств','Find devices')}"></div>
     ${table([t('Устройство','Device'),t('Состояние','Status'),t('Права','Permissions')],rows,'grants')}
     <p data-fleet-empty hidden>${t('Ничего не найдено','No matches')}</p>
-    <p class="note warn" data-extra-warning hidden>${t('Права получает весь выбранный узел. USB разрешает читать, копировать и менять файлы, отправлять их через Taildrop. Публичные ссылки открывают скачивание из интернета. Управление портами позволяет менять Serve и Services. Проверка сайтов отправляет запросы HTTPS с этого роутера.','Permissions apply to the entire selected node. USB allows reading, copying and changing files and sending via Taildrop. Public links allow internet downloads. Port access allows changing Serve and Services. Website checks send HTTPS requests from this router.')}</p>
+    <p class="note warn" data-extra-warning hidden>${t('Права получает весь выбранный узел. USB разрешает читать, копировать и менять файлы, отправлять их через Taildrop. Публичные ссылки открывают скачивание из интернета. Для запросов файлов, настроек ссылок и VPS нужны права администратора, USB и публичных ссылок. Для Funnel нужны администратор и управление портами. По отдельному разрешению узел сможет открыть приложение всему интернету. Управление портами позволяет менять Serve и Services. Проверка сайтов отправляет запросы HTTPS с этого роутера.','Permissions apply to the entire selected node. USB allows reading, copying and changing files and sending via Taildrop. Public links allow internet downloads. File requests, link settings and VPS copies require router administrator, USB and public link permissions. Funnel requires router administrator and port management permissions and can expose an application to the internet. Port access allows changing Serve and Services. Website checks send HTTPS requests from this router.')}</p>
     <p class="note warn" data-fleet-grant-warning hidden>${t('Право на обновление позволит всему выбранному узлу запускать установку панели и официального клиента на этом роутере, в том числе по расписанию. Во время обновления возможен перерыв связи. Разрешайте это только доверенным роутерам.','Update permission lets the entire selected node start panel and official client updates on this router, including scheduled runs. Connectivity can be interrupted. Grant this only to trusted routers.')}</p>
     <p class="note warn" data-fleet-admin-warning hidden>${t('Весь выбранный узел получит права на просмотр журналов, изменение маршрутов, доступа и Exit Node, резервное копирование, восстановление настроек и перезапуск служб. Включает пробуждение, обновления и ручной замер скорости до 8 МиБ в минуту.','The entire selected node can read logs, change routes, access and exit nodes, back up and restore settings and restart services. Includes wake, update and manual speed tests up to 8 MiB per minute.')}</p>
     <div class="form-actions"><button type="submit" class="primary">${t('Проверить изменения','Review changes')}</button><button type="button" data-fleet-reset>${t('Сбросить изменения','Discard changes')}</button></div>
@@ -161,11 +163,14 @@ const fleetPanel=(()=>{
    for(const select of selectors){
     const box=$('.fleet-extra-grants',select.closest('td'));
     box.hidden=select.value==='none';
-    const files=$('[data-extra-grant=files]',box);
+    const enabled=key=>$('[data-extra-grant='+key+']',box).checked;
+    const restricted=['requests','linkOptions','replicas','funnel','packages'];
     for(const input of $$('[data-extra-grant]',box)){
-     input.disabled=box.hidden||['probe','topology','packages'].includes(input.dataset.extraGrant)&&select.value!=='admin'||input.hasAttribute('data-no-grant')||input.dataset.extraGrant==='publish'&&!files.checked;
+     const name=input.dataset.extraGrant;
+     const missing=name==='publish'&&!enabled('files')||name==='funnel'&&!enabled('services')||['requests','linkOptions','replicas'].includes(name)&&!enabled('publish');
+     input.disabled=box.hidden||(['probe','topology'].includes(name)||restricted.includes(name))&&select.value!=='admin'||input.hasAttribute('data-no-grant')||missing;
      if(input.disabled)input.checked=false;
-     if(input.dataset.extraGrant==='packages'&&session.role!=='owner')input.disabled=true;
+     if(restricted.includes(name)&&session.role!=='owner')input.disabled=true;
     }
    }
   }
@@ -241,8 +246,10 @@ const fleetPanel=(()=>{
     pane.replaceChildren();
     const scope=startExtra(state);
     const module=view==='files'?fleetFiles:fleetServices;
-    const call=params=>callExtra(state,scope,r,view,params);
-    trackExtra(scope,module.mount(pane,{node:r,peers:peerList(s),call,alive:scope.alive,publications:state.tab==='hub'&&state.center==='links'}));
+    const call=(params,kind=view)=>callExtra(state,scope,r,kind,params);
+    const advanced=session.role==='owner'&&(local||r.role==='admin');
+    const node=advanced&&local?{...r,extras:{...r.extras,requests:true,linkOptions:true,replicas:true,funnel:true}}:r;
+    trackExtra(scope,module.mount(pane,{node,advanced,peers:peerList(s),call,alive:scope.alive,publications:state.tab==='hub'&&state.center==='links'}));
     return;
    }
    pane.innerHTML=view==='clients'?clients(r,local):view==='routes'?routes(r):settings(s,r);
@@ -840,7 +847,7 @@ const fleetPanel=(()=>{
    main.textContent=text;
    if(current==='links'){
     const list=all.filter(r=>r===s.self||r.status==='ready'&&r.extras?.publish&&r.extras?.files);
-    main.innerHTML='<h2>'+options.links+'</h2>'+note(t('Только роутеры с правами на публикации. Разовые запросы файлов доступны локально.','Routers with publication permissions only. Upload requests are managed locally.'));
+    main.innerHTML='<h2>'+options.links+'</h2>'+note(t('Выберите «Управление», чтобы изменить параметры ссылки, запросить файлы или создать копию на VPS. Для каждого действия нужны отдельные права.','Choose Manage for link settings, file requests or VPS copies. Each action needs its own permission.'));
     for(const node of list){
      if(!scope.alive())return;
      const item=document.createElement('section');
@@ -850,9 +857,14 @@ const fleetPanel=(()=>{
      const area=$('[data-links]',item);
      try{
       const answer=await callExtra(state,scope,node,'files',{action:'links'});
+      if(node.extras?.requests||node===s.self&&answer.revision){
+       const uploads=await callExtra(state,scope,node,'file-requests',{action:'links'});
+       if(uploads.revision!==answer.revision)throw Error();
+       answer.links.push(...(uploads.links||[]));
+      }
       if(!scope.alive())return;
-      const h=[t('Файл','File'),t('Доступ','Access'),t('Скачиваний','Downloads'),t('Срок','Expires')];
-      area.innerHTML=answer.links.length?table(h,answer.links.map(r=>'<tr>'+cell(h[0],E(r.name)+'<small>'+E(r.domain)+'</small>')+cell(h[1],!r.active||!r.available||r.exhausted?t('Недоступно','Unavailable'):r.protected?t('С паролем','Password'):t('По ссылке','By link'))+cell(h[2],E(r.downloads)+' / '+(r.limit?E(r.limit):'∞'))+cell(h[3],E(when(r.expires)))+'</tr>'),'hub'):note(t('Нет публикаций','No publications'));
+      const h=[t('Файл','File'),t('Доступ','Access'),t('Передач','Transfers'),t('Срок','Expires')];
+      area.innerHTML=answer.links.length?table(h,answer.links.map(r=>'<tr>'+cell(h[0],(r.uploadMiB?t('Запрос · ','Request · '):'')+E(r.name)+'<small>'+E(r.domain)+'</small>')+cell(h[1],!r.active||!r.available||r.exhausted?t('Недоступно','Unavailable'):r.protected?t('С паролем','Password'):t('По ссылке','By link'))+cell(h[2],E(r.downloads)+' / '+(r.limit?E(r.limit):'∞'))+cell(h[3],E(when(r.expires)))+'</tr>'),'hub'):note(t('Нет публикаций','No publications'));
      }catch{area.textContent=error}
     }
     return;

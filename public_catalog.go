@@ -38,6 +38,12 @@ func catalogProjection(raw any) ([]string, error) {
 		fields := 4
 		if row["kind"] == "list" {
 			fields = 5
+			if x, present := row["aaaa"]; present {
+				if x != true {
+					return nil, E(catalogInvalid)
+				}
+				fields++
+			}
 			if x, present := row["ipv6"]; present {
 				if x != true {
 					return nil, E(catalogInvalid)
@@ -74,12 +80,13 @@ func catalogProjection(raw any) ([]string, error) {
 			}
 			key = "dns:" + strings.ToLower(name)
 			unique := map[string]bool{}
-			ipv4, ipv6 := false, false
+			ipv4, ipv6, domain := false, false, false
 			for _, value := range entries {
 				if unique[value] || !validListEntry(value) {
 					return nil, E(catalogInvalid)
 				}
 				unique[value] = true
+				domain = domain || !strings.Contains(value, "/")
 				if !strings.Contains(value, ":") {
 					ipv4 = true
 				} else if gb(row, "ipv6") {
@@ -92,6 +99,9 @@ func catalogProjection(raw any) ([]string, error) {
 			}
 			if gb(row, "ipv6") && (!ipv6 || policy != "" && policy != "system") {
 				return nil, E(ipv6Policy)
+			}
+			if gb(row, "aaaa") && (!domain || policy != "" && policy != "system") {
+				return nil, E(aaaaPolicy)
 			}
 			if on && !ipv4 && !ipv6 {
 				return nil, E(listV6)
@@ -166,6 +176,9 @@ func catalogLabels(raw any) []string {
 		}
 		if gb(r, "ipv6") {
 			label += " · IPv6"
+		}
+		if gb(r, "aaaa") {
+			label += " · AAAA"
 		}
 		if gb(r, "enabled") {
 			label = "✓ " + label

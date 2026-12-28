@@ -495,6 +495,8 @@ func lifecycleCLI(args []string) (bool, error) {
 		return true, err
 	}
 	switch args[0] {
+	case "rescue":
+		return true, rescueCLI(args[1:])
 	case "install":
 		return true, installCLI(args[1:])
 	case "panel-worker":

@@ -648,10 +648,14 @@ test('Additional permissions are independent of admin, require USB for links and
  const box=name=>row.locator('[data-extra-grant='+name+']');
  assert.equal(await row.locator('input:checked').count(),0);
  assert.equal(await box('publish').isDisabled(),true);
+ for(const x of ['requests','replicas','linkOptions','funnel'])assert.equal(await box(x).isDisabled(),true);
+ await page.evaluate(()=>{session.role='owner'});
  await box('files').check();
  await box('publish').check();
+ for(const x of ['requests','replicas','linkOptions'])await box(x).check();
  await box('files').uncheck();
  assert.equal(await box('publish').isChecked(),false);
+ for(const x of ['requests','replicas','linkOptions'])assert.equal(await box(x).isChecked(),false);
  await box('services').check();
  await box('topology').check();
  await row.locator('select').selectOption('view');

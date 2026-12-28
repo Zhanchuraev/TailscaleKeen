@@ -169,6 +169,10 @@ func TestPublicDownloadBrandingAndScopedPreview(t *testing.T) {
 	if send(linkChildPath(l, "demo.txt", 0)).Code != 404 {
 		t.Fatal("scoped directory escape")
 	}
+	files := publicArchiveFiles(t, send(linkFolderZip(l, "")))
+	if len(files) != 3 || files["docs/example.pdf"] != "%PDF-1.6\n" {
+		t.Fatal("scoped ZIP escaped", files)
+	}
 	preview := func(name string) string { return strings.Replace(linkChildPath(l, name, 0), "/0/", "/preview/0/", 1) }
 	if w := send(preview("example.pdf")); w.Code != 200 || w.Header().Get("Content-Type") != "application/pdf" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "inline") {
 		t.Fatal("missing preview", w.Code)

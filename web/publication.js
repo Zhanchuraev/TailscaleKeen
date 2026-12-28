@@ -113,7 +113,7 @@ const publicationPanel=(()=>{
   return Array.isArray(actual)&&actual.length===expected.length&&actual.every((r,i)=>{
    const a=expected[i];
    return r&&Object.keys(r).length===Object.keys(a).length&&r.name===a.name&&r.kind===a.kind&&r.enabled===a.enabled&&
-    r.compact===a.compact&&r.ipv6===a.ipv6&&r.policy===a.policy&&JSON.stringify(r.entries)===JSON.stringify(a.entries);
+    r.compact===a.compact&&r.ipv6===a.ipv6&&r.aaaa===a.aaaa&&r.policy===a.policy&&JSON.stringify(r.entries)===JSON.stringify(a.entries);
   });
  }
  function active(list){
@@ -170,13 +170,14 @@ const publicationPanel=(()=>{
   if(bytes>catalogBytes)return tooLarge;
   const keys=new Set();
   for(const [index,r] of list.entries()){
-   if(!r||Object.keys(r).length!==(r.kind==='list'?(5+Number(r.compact===true)+Number(r.ipv6===true)):4)||typeof r.enabled!=='boolean'||typeof r.name!=='string'||
+   if(!r||Object.keys(r).length!==(r.kind==='list'?(5+Number(r.compact===true)+Number(r.ipv6===true)+Number(r.aaaa===true)):4)||typeof r.enabled!=='boolean'||typeof r.name!=='string'||
     r.name!==r.name.trim()||[...r.name].length>64||/[\p{Cc}\p{Cf}]/u.test(r.name)||
     !Array.isArray(r.entries)||!r.entries.length||!r.entries.every(s=>typeof s==='string'))return invalid;
    if(r.kind==='ipv4'){
     if(r.entries.length!==1||!r.entries[0].includes('/'))return invalid;
    }else if(r.kind==='list'){
     if(!r.name||typeof r.policy!=='string'||(!r.policy&&r.enabled)||r.policy&&!/^(system|policy:[a-zA-Z0-9_-]{1,32})$/.test(r.policy))return invalid;
+    if(r.aaaa===true&&(!r.entries.some(v=>!v.includes('/'))||r.policy&&r.policy!=='system'))return tr('Для AAAA добавьте домен и выберите «Как настроено в роутере».');
     if(r.ipv6===true){
      const networks=r.entries.filter(v=>v.includes(':'));
      if(!networks.length||networks.some(v=>Number(v.split('/')[1])<32)||r.policy&&r.policy!=='system')return v6policy;
@@ -416,7 +417,7 @@ const publicationPanel=(()=>{
    const sources=state.received_ipv6;
    incoming.innerHTML=`<details><summary>IPv6 · ${t('Маршруты от узлов сети','Routes from network peers')} · ${sources.length}</summary>
     <p>${state.accept?t('Приём маршрутов в клиенте включён.','The client accepts routes.'):t('Приём маршрутов в клиенте выключен.','The client does not accept routes.')}</p>
-    <p class="muted small">${t('По данным Tailscale. Правила устройств LAN ниже применяются только к IPv4.','Reported by Tailscale. LAN device rules below apply to IPv4 only.')}</p><div></div></details>`;
+    <p class="muted small">${t('Группы ниже относятся к IPv4. Настройте IPv6 и 4via6 в разделе','Groups below apply to IPv4. Set up IPv6 and 4via6 in')} <a href="#lan-access">${t('Доступ устройств','Device access')}</a>.</p><div></div></details>`;
    const labels=new Map(sources.map(v=>[v.route,v.name]));
    routePages($('div',incoming),[...labels.keys()],(el,rows)=>{
     el.innerHTML=rows.map(k=>`<p>${E(k)} · ${E(labels.get(k))}</p>`).join('');
@@ -452,6 +453,19 @@ const publicationPanel=(()=>{
     groups.get(key).push({ip,names:[...names].sort()});
     break;
    }
+  }
+  const six=new Map();
+  for(const [name,ips] of Object.entries(state.dns_aaaa||{})){
+   if(!Array.isArray(ips))continue;
+   for(const ip of ips){
+    if(!live.has(ip+'/128'))continue;
+    if(!six.has(ip))six.set(ip,new Set());
+    six.get(ip).add(name);
+   }
+  }
+  for(const [ip,names] of six){
+   groups.set(ip+'/128',[{ip,names:[...names].sort()}]);
+   if(names.size>1)shared++;
   }
   for(const [k,g] of groups)sources.set(k,g.map(x=>x.ip+' '+x.names.join(' ')).join(' '));
   function describe(v){
@@ -588,13 +602,15 @@ const publicationPanel=(()=>{
     <label class="check-row"><input type="checkbox" name="compact" ${row?.compact?'checked':''}><span>${t('Объединять соседние IPv4 без добавления адресов','Merge adjacent IPv4 routes without adding addresses')}</span></label>
     <p class="muted small">${t('Включает ответы DNS. Для новых подсетей может потребоваться одобрение на сервере.','Includes DNS answers. New subnets may require server approval.')}</p>
     <label class="check-row"><input type="checkbox" name="ipv6" ${row?.ipv6?'checked':''}><span>${t('Публиковать указанные IPv6-адреса и сети','Advertise listed IPv6 addresses and networks')}</span></label>
-    <p class="muted small">${t('Публичные сети /32–/128 с обычным выходом роутера. Нужен IPv6 от провайдера. Доменные имена по-прежнему добавляют только IPv4.','Public /32–/128 prefixes with default router egress. Requires ISP IPv6. Domain lookups still publish only IPv4.')}</p>
+    <label class="check-row"><input type="checkbox" name="aaaa" ${row?.aaaa?'checked':''}><span>${t('Добавлять IPv6-адреса доменов по DNS (AAAA)','Include domain IPv6 addresses from DNS (AAAA)')}</span></label>
+    <p class="muted small">${t('Для IPv6 нужен обычный выход роутера с внешним IPv6. Указанные сети /32–/128 и адреса доменов /128 включаются независимо.','IPv6 requires a public IPv6 address on the default router uplink. Enable explicit /32–/128 prefixes and DNS /128 hosts separately.')}</p>
     <div class="pub-line-count muted small"></div>`,form=>{
      const {values,error}=parseMixed(form.elements.domains.value,parse);
      if(error)return error;
      const item={kind:'list',name:form.elements.labelText.value.trim(),entries:values,enabled:row?.enabled||false,policy:row?policyOf(row):''};
      if(form.elements.compact.checked)item.compact=true;
      if(form.elements.ipv6.checked)item.ipv6=true;
+     if(form.elements.aaaa.checked)item.aaaa=true;
      const next=list.slice();
      next[i<0?list.length:i]=item;
      return replace(next);
@@ -690,7 +706,7 @@ const publicationPanel=(()=>{
       ${policy?`<small>${r.enabled?E(targetName(policy)):t('Правило выключено','Rule off')}</small>`:
        targets.length?`<button type="button" class="text-link pub-shortcut" data-link="${i}" aria-label="${t('Выбрать политику','Choose policy')} · ${title}">${t('Выбрать политику','Choose policy')}</button>`:''}</td>
      <td data-label="${tr('Доменные имена')}">${r.entries.length-v4-v6}</td>
-     <td data-label="IPv4">${v4}</td><td data-label="IPv6">${v6}${v6&&!r.ipv6?' · '+t('Хранение','Stored only'):''}</td>
+     <td data-label="IPv4">${v4}</td><td data-label="IPv6">${v6}${v6&&!r.ipv6?' · '+t('Хранение','Stored only'):''}${r.aaaa?' · AAAA':''}</td>
      <td><div class="pub-tools"><button type="button" class="text-link" data-export="${i}" aria-label="${tr('Сохранить в файл')} · ${title}">${tr('Скачать')}</button>
       <button type="button" class="text-link" data-remove="${i}" aria-label="${tr('Удалить')} · ${title}">${tr('Удалить')}</button></div></td></tr>`;
    }).join('');
@@ -1052,7 +1068,7 @@ const publicationPanel=(()=>{
   form.onsubmit=e=>{
    e.preventDefault();
    const params={};
-   for(const k of ['mode','bridges','devices','grants','device_modes','subnets','peer_grants','limits'])if(state[k]!=null)params[k]=state[k];
+   for(const k of ['mode','bridges','devices','grants','device_modes','subnets','peer_grants','ipv6_grants','limits'])if(state[k]!=null)params[k]=state[k];
    params.public_sources=Object.fromEntries(draft);
    if(filters.size||state.public_lists)params.public_lists=Object.fromEntries(filters);
    if(dns.size||state.public_dns)params.public_dns=[...dns].sort();
@@ -1064,3 +1080,50 @@ const publicationPanel=(()=>{
  }
  return {view,bind,draw,receive,matches,focus,routePages,groupAssignments};
 })();
+
+// Persist only explicit selections. Switching device tabs must not transfer
+// the address or grant a subnet to another device.
+function lanV6Editor(state){
+ const t=(ru,en)=>panelLanguage==='en'?en:ru;
+ const draft=new Map(Object.entries(state.ipv6_grants||{}).map(([row,[source,...routes]])=>[row,{source,routes:new Set(routes)}]));
+ function mount(editor,row){
+  if(!draft.has(row))draft.set(row,{source:'',routes:new Set()});
+  const entry=draft.get(row),available=new Set();
+  for(const p of data.tailscale?.peers||[])if(p.Online&&!p.Expired){
+   for(const cidr of p.PrimaryRoutes||[])if(/^(?:[23][a-f0-9]{3}|f[cd][a-f0-9]{2}):.*\/(?!0$)\d+$/i.test(cidr))available.add(cidr);
+  }
+  const section=document.createElement('details');
+  section.className='lan-mode-info';
+  const add=(parent,tag,text)=>{
+   const el=document.createElement(tag);if(text)el.textContent=text;parent.append(el);return el;
+  };
+  add(section,'summary','IPv6 / 4via6 · '+entry.routes.size);
+  add(section,'p',t('Укажите постоянный IPv6 этого устройства и отметьте до 16 сетей. Порты и расписание действуют и здесь. К отмеченным сетям через Tailscale смогут обращаться только разрешённые адреса LAN.','Enter this device’s stable IPv6 address and select up to 16 networks. Ports and schedules apply here too. Only permitted LAN addresses may use Tailscale to reach selected networks.'));
+  const label=add(section,'label',t('Адрес устройства','Device address'));
+  const input=add(label,'input');
+  input.type='text';input.dataset.ipv6Source='';input.maxLength=45;input.autocomplete='off';input.placeholder='fd00:1::10';input.value=entry.source;
+  input.oninput=()=>{entry.source=input.value.trim();};
+  if(!available.size)add(section,'p',t('Нет активных маршрутов IPv6 или 4via6.','No active IPv6 or 4via6 routes.'));
+  const list=add(section,'div');
+  list.className='check-list';
+  for(const net of [...new Set([...entry.routes,...available])]){
+   const l=add(list,'label'),cb=add(l,'input');
+   l.className='lan-combine';
+   cb.type='checkbox';cb.dataset.ipv6Route=net;cb.checked=entry.routes.has(net);
+   cb.onchange=()=>{
+    if(cb.checked)entry.routes.add(net);else entry.routes.delete(net);
+    section.querySelector('summary').textContent='IPv6 / 4via6 · '+entry.routes.size;
+   };
+   add(l,'span',(/^fd7a:115c:a1e0:b1a:/i.test(net)?'4via6 · ':'')+net+(available.has(net)?'':t(' · недоступно',' · unavailable')));
+  }
+  editor.append(section);
+ }
+ return {mount,remove:row=>draft.delete(row),save(params){
+  const grants={};
+  for(const row of params.devices||[]){
+   const entry=draft.get(row);
+   if(entry?.routes.size&&params.device_modes?.[row]!=='deny')grants[row]=[entry.source,...[...entry.routes].sort()];
+  }
+  if(state.ipv6_grants||Object.keys(grants).length)params.ipv6_grants=grants;
+ }};
+}

@@ -205,3 +205,8 @@
  .nav-basic #toasts{bottom:calc(70px + env(safe-area-inset-bottom))}
 }
 @media(prefers-reduced-motion:reduce){.hub-menu button,#nav a,#phone-pages a{transition:none}}
+#topo-both{white-space:pre-line;overflow-wrap:anywhere}
+#topo-pair select{min-width:0;max-width:100%}
+#presence-summary bdi{overflow-wrap:anywhere}
+#rescue-guide code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;padding-block:10px;user-select:all}
+#rescue-guide input{max-width:100%}

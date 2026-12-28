@@ -455,6 +455,14 @@ for(const [width,lang] of [[320,'ru'],[390,'en']])test('Visibility log separates
  assert.match(await page.innerText('#presence-coverage'),lang==='ru'?/Неполный список/:/Incomplete peer list/);
  assert.match(await page.innerText('#mon-body'),lang==='ru'?/рост памяти/:/memory growth/);
  assert.equal(await page.locator('#presence-list img').count(),0);
+ await page.click('#presence-stats summary');
+ assert.equal(await page.locator('#presence-summary .mon-event').count(),20);
+ assert.equal(await page.locator('#presence-summary img').count(),0);
+ const [file]=await Promise.all([page.waitForEvent('download'),page.click('#presence-export')]);
+ const summary=JSON.parse(require('node:fs').readFileSync(await file.path()));
+ assert.equal(summary.totals.length,24);
+ assert.equal(summary.totals.find(t=>t.node==='abc-1').offline,0);
+ await page.click('#presence-stats summary');
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
  await page.click('#presence-next');
  assert.equal(await page.locator('#presence-list .mon-event').count(),4);

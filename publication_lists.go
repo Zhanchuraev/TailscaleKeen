@@ -65,6 +65,7 @@ type listResolution struct {
 	routes   []netip.Prefix
 	byPolicy M
 	answers  publicAnswers
+	aaaa     publicAnswers
 	missing  []string
 }
 
@@ -136,7 +137,12 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 	}
 	type reply struct {
 		ip  []netip.Addr
+		v6  []netip.Addr
 		err error
+	}
+	aaaa := aaaaNames(raw)
+	if len(aaaa) > 0 {
+		r.aaaa = publicAnswers{}
 	}
 	results := make([]reply, len(names))
 	// Do not retain an unbounded product of names and DNS answer sets on
@@ -162,7 +168,18 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 					cancel()
 					return
 				}
-				results[i] = reply{ip: ips, err: e}
+				var v6 []netip.Addr
+				if aaaa[names[i]] {
+					addrs, err := lookup(ctx, "ip6", names[i]+".")
+					if len(addrs) > 64 || answerBytes.Add(int64(len(addrs))*24) > 2<<20 {
+						cancel()
+						return
+					}
+					if err == nil {
+						v6 = addrs
+					}
+				}
+				results[i] = reply{ip: ips, v6: v6, err: e}
 			}
 		})
 	}
@@ -172,9 +189,17 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 	}
 	for i, name := range names {
 		a := results[i]
+		for _, ip := range a.v6 {
+			if ip.Zone() != "" || !publicV6Prefix(netip.PrefixFrom(ip, 128)) {
+				return r, E(publicDNS, 409)
+			}
+			r.aaaa[name] = append(r.aaaa[name], ip.String())
+		}
 		r.answers[name] = nil
 		if a.err != nil || len(a.ip) == 0 {
-			r.missing = append(r.missing, name)
+			if len(a.v6) == 0 {
+				r.missing = append(r.missing, name)
+			}
 			continue
 		}
 		for _, ip := range a.ip {
@@ -216,6 +241,12 @@ func resolveLists(ctx context.Context, raw any, lookup routeLookup, refresh bool
 			if p, e := netip.ParsePrefix(entry); e == nil {
 				ips = []netip.Prefix{p}
 			} else {
+				if gb(row, "aaaa") {
+					for _, ip := range r.aaaa[entry] {
+						pool[netip.PrefixFrom(netip.MustParseAddr(ip), 128)] = "system"
+						anyValid = true
+					}
+				}
 				for _, ip := range r.answers[entry] {
 					ips = append(ips, netip.PrefixFrom(netip.MustParseAddr(ip), 32))
 				}
