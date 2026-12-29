@@ -155,3 +155,17 @@ func TestAWGFutureReleasePlanAndRestart(t *testing.T) {
 		t.Fatal("receipt authorized a truncated binary")
 	}
 }
+
+func TestAWGSpaceAfterStagingAndBackup(t *testing.T) {
+	var old clientFileState
+	old[0].size, old[1].size = awgFiles[0].size, awgFiles[1].size
+	future := awgBuild{Files: awgFiles}
+	future.Files[0].size, future.Files[1].size = 52<<20, 70<<20
+	if n := awgSwapSpaceMiB(future, old, nil); n != 206 {
+		t.Fatalf("future pair and rollback require 206 MiB, got %d", n)
+	}
+	old[0].size, old[1].size = 32<<20, 45<<20
+	if n := awgSwapSpaceMiB(future, old, []savedFile{{data: []byte("x")}}); n != 208 {
+		t.Fatalf("must round up and account for state, got %d", n)
+	}
+}

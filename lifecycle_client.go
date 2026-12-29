@@ -437,6 +437,14 @@ func installClientPairPinned(s *Service, fresh, awg bool, awgPlan M, pin *fleetP
 				return nil, err
 			}
 		}
+		if awg {
+			// Downloads and backups now occupy real space. Keep the existing
+			// service running if we cannot stage the swap and any rollback.
+			needed := awgSwapSpaceMiB(build, installedClientFiles(s.ts.bin), saved)
+			if err = freeSpace(filepath.Dir(s.ts.bin), needed); err != nil {
+				return nil, err
+			}
+		}
 		network = captureClientNetwork(s, before)
 		if stopErr, recoveryErr := stopClientForUpdate(verifiedRunningTUN, control, before != nil); stopErr != nil {
 			s.ts.invalidate()

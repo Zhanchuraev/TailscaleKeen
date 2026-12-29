@@ -282,3 +282,16 @@ func (s *Service) planAWGUpdate(snap, record, preview M) error {
 func sameAWGState(state awgState, plan M) bool {
 	return state.editable && !state.pending && state.node != "" && state.node == gs(plan, "awg_node") && policyRevision(state.profile) == gs(plan, "awg_revision")
 }
+
+// Reserve both pairs without relying on prompt release of unlinked inodes.
+// Include the state files and a margin for metadata, journal and rounding.
+func awgSwapSpaceMiB(build awgBuild, old clientFileState, saved []savedFile) uint64 {
+	var total uint64
+	for i, f := range build.Files {
+		total += uint64(f.size) + uint64(old[i].size)
+	}
+	for _, item := range saved {
+		total += uint64(len(item.data))
+	}
+	return 8 + ((total + (1 << 20) - 1) >> 20)
+}
