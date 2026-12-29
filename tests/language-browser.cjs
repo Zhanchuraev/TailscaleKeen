@@ -636,6 +636,13 @@ test('device addresses and actions fit their panel on phones and tablets', async
         assert.equal(await list.evaluate(e => e.scrollWidth <= e.clientWidth+1), true, 'list width at '+width);
         assert.equal(await page.getByRole('columnheader').count(), 6);
         assert.equal(await address.isVisible(), true);
+        assert.ok(await address.evaluate(button=>{
+            const cell=button.closest('td'), row=cell.closest('tr');
+            const bottom=button.getBoundingClientRect().bottom;
+            const label=row.querySelector('.compact-label');
+            return bottom<=cell.getBoundingClientRect().bottom+1 &&
+                (!label?.getClientRects().length || bottom<=label.getBoundingClientRect().top+1);
+        }), 'IPv6 copy button must fit above the next label at '+width);
     }
     await page.setViewportSize({width: 320, height: 800});
     await page.locator('[data-device="peer"]').focus();
