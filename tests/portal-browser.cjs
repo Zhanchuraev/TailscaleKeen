@@ -133,8 +133,12 @@ for(const variant of [
   await act('Список.txt','favorite');
   await row('Список.txt').locator('.star.on').waitFor();
   await a('favorites').click();
-  await page.waitForURL(/#favorites/);await page.locator('#listing li:nth-child(3)').waitFor();
-  assert.equal(await page.locator('li').count(),3);
+  await page.waitForURL(/#favorites/);
+  // A hash change precedes the asynchronous render. The old 11 rows
+  // include a third row too, so checking nth-child(3) races the new list.
+  await page.waitForFunction(()=>document.querySelectorAll('#listing li').length===3);
+  assert.equal(await page.locator('#listing li').count(),3);
+  for(const name of ['Личное','Ремонт квартиры.pdf','Список.txt'])await row(name).waitFor();
   await act('Список.txt','open');
   await page.waitForSelector('#viewer pre');
   assert.equal(await page.textContent('#viewer pre'),'<img src=x onerror=alert(1)>');
@@ -171,7 +175,8 @@ test('Cloud portal · moves, uploads, trash, sharing and quota',async t=>{
   await page.waitForSelector('dialog',{state:'hidden'});
   await page.fill('#query','new name');await page.press('#query','Enter');
   await row('new name.txt').waitFor();
-  assert.equal(await page.locator('li').count(),1);
+  await page.waitForFunction(()=>document.querySelectorAll('#listing li').length===1);
+  assert.equal(await page.locator('#listing li').count(),1);
   assert(state.files.some(f=>f.path==='Архив/new name.txt'));
   await act('new name.txt','more');await a('share').click();await submit();
   await page.locator('dialog input[readonly]').waitFor();
