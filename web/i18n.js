@@ -682,6 +682,7 @@ const enMessages = {
     "Клиент Tailscale перезапустится. Туннель временно прервётся. На других устройствах нужен тот же профиль. Проверьте связь и подтвердите результат в течение 120 секунд, иначе роутер вернёт прежний режим.": "Tailscale will restart, briefly interrupting the tunnel. Other devices need the same profile. Test the connection and confirm within 120 seconds or the router will restore the previous transport.",
     "Будет установлен неофициальный совместимый клиент. Tailscale перезапустится, туннель временно прервётся. Подключение AWG потребует отдельного подтверждения.": "An unofficial compatible client will be installed. Tailscale will restart, briefly interrupting the tunnel. Enabling AWG requires separate confirmation.",
     "Файлы": "Files",
+    "Облако": "Cloud",
     "Отправляйте файлы через Taildrop и открывайте входящие на роутере.": "Send files with Taildrop and browse the router’s inbox.",
     "Входящие": "Inbox",
     "Скопировать путь": "Copy path",

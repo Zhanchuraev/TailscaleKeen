@@ -29,6 +29,7 @@ for (const [lang,width] of [['ru',320],['en',1200]]) test('Personal cloud users,
  const a=key=>page.locator('[data-cloud="'+key+'"]'),tab=key=>page.locator('[data-cloud-tab="'+key+'"]');
  const fits=async()=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
  await a('create').waitFor();
+ assert.equal(await page.locator('#nav a[href="#cloud"]:not([hidden])').first().innerText(),lang==='ru'?'Облако':'Cloud');
  await fits();
  await capture(page,'cloud-home-'+lang);
  assert.equal(await a('access').count(),0);

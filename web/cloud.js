@@ -2,7 +2,6 @@
 
 // The home service has its own file login. Only the panel owner can manage
 // cloud users, local service state and the private VPS copy plan.
-Object.assign(enMessages,{'Облако':'Cloud'});
 const cloudPanel=(()=>{
  const t=serveText;
  const tabs={home:t('Домашнее облако','Home cloud'),vps:t('Облако VPS','VPS drive'),sync:t('Синхронизация','Sync')};

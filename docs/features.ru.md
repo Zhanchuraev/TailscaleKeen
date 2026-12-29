@@ -1,6 +1,6 @@
 # Реестр функций TailscaleKeen и ZHeadscale
 
-Срез на 29 декабря 2026 года · [Панель 12.6.0](https://github.com/Zhanchuraev/TailscaleKeen/blob/v12.6.0/README.ru.md) · [Приложение 0.29.0, сборка 43](https://github.com/Zhanchuraev/ZHeadscale/blob/e8c34aaedfaf860d3c18f86b4838762b0e2c8a94/README.md) · [Инструкция](../README.ru.md)
+Срез на 29 декабря 2026 года · [Панель 12.6.1](https://github.com/Zhanchuraev/TailscaleKeen/blob/v12.6.1/README.ru.md) · [Приложение 0.29.0, сборка 43](https://github.com/Zhanchuraev/ZHeadscale/blob/e8c34aaedfaf860d3c18f86b4838762b0e2c8a94/README.md) · [Инструкция](../README.ru.md)
 
 [Разделы](#contents) · [Что уже сделано](#reuse) · [Итоги выпуска](#changes) · [Сравнение с Tailscale](#official) · [Как обновлять реестр](#maintain)
 
@@ -8,7 +8,7 @@
 
 | Проект | Пунктов | Есть | Частично | Нет |
 | --- | --- | --- | --- | --- |
-| TailscaleKeen 12.6.0 | 196 | 184 | 12 | 0 |
+| TailscaleKeen 12.6.1 | 196 | 184 | 12 | 0 |
 | ZHeadscale 0.29.0 · 43 | 38 | 34 | 4 | 0 |
 | Всего | 234 | 218 | 16 | 0 |
 
@@ -68,9 +68,9 @@
 
 В [12.5.1](release-125.ru.md) добавлены личное хранилище VPS, [сравнение доступа](access-125.ru.md), [проверка путей](routing-125.ru.md), [мастер переноса Entware](recovery-125.ru.md) и пошаговый помощник в простом режиме. Реестр сохраняет прежнюю детализацию функций.
 
-Изменения до TailscaleKeen 12.6.0 включительно и ZHeadscale 0.29.0, сборка 43. В таблице отмечены границы каждого сценария.
+Изменения до TailscaleKeen 12.6.1 включительно и ZHeadscale 0.29.0, сборка 43. В таблице отмечены границы каждого сценария.
 
-[Облако 12.6.0](home-cloud.ru.md) · [Новое в 12.5.1](release-125.ru.md) · [Изменения 12.0.1](release-12.ru.md) · [Файлы](transfers-12.ru.md) · [Сети и диагностика](diagnostics-12.ru.md) · [Headscale](headscale-12.ru.md)
+[Облако 12.6.1](home-cloud.ru.md) · [Новое в 12.5.1](release-125.ru.md) · [Изменения 12.0.1](release-12.ru.md) · [Файлы](transfers-12.ru.md) · [Сети и диагностика](diagnostics-12.ru.md) · [Headscale](headscale-12.ru.md)
 
 | Изменение | Реестр | Статус | Результат и ограничения |
 | --- | --- | --- | --- |
