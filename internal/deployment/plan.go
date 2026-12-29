@@ -52,6 +52,26 @@ func (p Plan) Digest() string {
 	sum := sha256.Sum256([]byte(p.Compose()))
 	return hex.EncodeToString(sum[:])
 }
+func Lifecycle(action string) bool {
+	switch action {
+	case "start", "stop", "restart", "https", "unpublish":
+		return true
+	}
+	return false
+}
+
+func ValidRevision(v string) bool {
+	b, err := hex.DecodeString(v)
+	return err == nil && len(b) == sha256.Size && hex.EncodeToString(b) == v
+}
+
+func (p Plan) Site() string {
+	if !p.Valid() {
+		return ""
+	}
+	return fmt.Sprintf("https://%s {\n\treverse_proxy 127.0.0.1:%d\n}\n", p.Domain, p.Port)
+}
+
 func (p Plan) Compose() string {
 	if !p.Valid() {
 		return ""

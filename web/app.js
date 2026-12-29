@@ -2313,6 +2313,7 @@ function openReplicaDialog(button){
   <div data-content>
    ${id?'':`<div role="group" aria-labelledby="replica-title" class="serve-tabs">
     <button type="button" data-tab="copies">${t('Копии','Copies')}</button>
+    <button type="button" data-tab="library">${t('Все копии','All copies')}</button>
     <button type="button" data-tab="catalog">${t('Общий каталог','Catalog')}</button>
     <button type="button" data-tab="health">${t('Служба','Service')}</button>
    </div>`}
@@ -2363,7 +2364,7 @@ function openReplicaDialog(button){
    const expiry=params.days===0?t('\nВключить бессрочный доступ?','\nAllow access without an expiry?'):'';
    if(!window.confirm(title+'?'+expiry))return;
    params.confirm=true;
-   if(secret&&params.action!=='unsync'&&params.action!=='sync-now')params.password=secret.value;
+   if(secret&&params.action!=='unsync'&&params.action!=='sync-now'&&params.action!=='schedule')params.password=secret.value;
    if(secret)secret.value='';
   }
   clear();content.inert=true;
@@ -2407,9 +2408,34 @@ function openReplicaDialog(button){
    run({...kind,id,revision:button.dataset.mirrorRevision,base,days:days(form)},t('Создать копию','Create copy')+' · '+base,receipt);
   };
  }
- const live=r=>!r.pending&&r.verified&&(r.until===0||r.until>Date.now()/1000);
+ const live=r=>!r.cloudPending&&!r.trashUntil&&!r.pending&&r.verified&&(r.until===0||r.until>Date.now()/1000);
  const kind=r=>r.catalog?t('Каталог','Catalog'):r.folder?t('Папка','Folder'):t('Файл','File');
  const link=r=>r.base+'/tsk-download/'+r.id+(r.folder||r.catalog?'?browse=1':'');
+ function library(){
+  area.innerHTML=`<div class="replica-term">
+   <label>${t('Найти копию','Find a copy')}<input type="search" maxlength="160" name="findCopy" autocomplete="off"></label>
+   <label>${t('Сортировка','Sort by')}<select name="copyOrder">
+    <option value="name">${t('По имени','Name')}</option><option value="base">${t('По серверу','Server')}</option>
+    <option value="until">${t('Истекающие сначала','Expiring first')}</option><option value="trash">${t('Корзина','Trash')}</option>
+   </select></label></div><div data-library></div>`;
+  const filter=$('[name=findCopy]',area),order=$('[name=copyOrder]',area),items=$('[data-library]',area);
+  function render(){
+   const q=filter.value.trim().toLocaleLowerCase(),k=order.value;
+   const byName=(a,b)=>a.file.localeCompare(b.file,panelLocale,{numeric:true});
+   const byEnd=r=>r.trashUntil||r.until||Infinity;
+   const rows=list.filter(r=>(k!=='trash'||r.trashUntil)&&[r.file,r.base,kind(r)].join(' ').toLocaleLowerCase().includes(q));
+   rows.sort((a,b)=>(k==='base'?a.base.localeCompare(b.base):k==='until'||k==='trash'?byEnd(a)-byEnd(b):0)||byName(a,b));
+   items.innerHTML=rows.map((r,i)=>`<button type="button" class="text-link" data-copy-index="${i}">${E(r.file)}
+    <small>${E(r.base)} · ${E(kind(r))} · ${r.cloudPending||!r.verified||r.pending?t('Нужна проверка','Check status'):r.trashUntil?t('В корзине до ','In trash until ')+E(when(r.trashUntil)):E(when(r.until))}</small></button>`).join('')||t('Нет копий','No copies');
+   items.onclick=e=>{
+    const button=e.target.closest('[data-copy-index]');
+    if(!button)return;
+    const r=rows[Number(button.dataset.copyIndex)];if(!r)return;
+    navigate('copies');copies(r.id);
+   };
+  }
+  filter.oninput=render;order.onchange=render;decorateFields(area);render();
+ }
  function copies(selected){
   if(!list.length){area.textContent=t('Копий пока нет. Создайте копию из публичной ссылки.','No copies yet. Create one from a public link.');return}
   area.innerHTML=`<label>${t('Копия на сервере','Server copy')}<select name="copyIndex">${list.map((r,i)=>`<option value="${i}">${E([kind(r),r.file,r.base,when(r.until)].join(' · '))}</option>`).join('')}</select></label>
@@ -2422,10 +2448,11 @@ function openReplicaDialog(button){
    const r=list[select.selectedIndex],sync=live(r)&&r.folder&&!r.catalog&&!!r.next;
    view.innerHTML=`<strong>${E(r.file)}</strong>
     <p class="small muted">${E(kind(r))} · ${r.pending?t('Срок не подтверждён. Задайте его повторно или удалите копию.','Expiry unconfirmed. Set it again or remove the copy.'):E(when(r.until))}</p>
-    <p data-info>${live(r)?E(link(r)):t('Передача не подтверждена или срок истёк. Можно удалить остатки на VPS.','Transfer not confirmed or expired. You can delete partial files on the VPS.')}</p>
+    <p data-info>${r.cloudPending?t('Проверьте доступ в разделе «Облако».','Verify access in Cloud.'):r.trashUntil?E(t('В корзине до ','In trash until ')+when(r.trashUntil)):live(r)?E(link(r)):t('Передача не подтверждена или срок истёк. Можно удалить остатки на VPS.','Transfer not confirmed or expired. You can delete partial files on the VPS.')}</p>
     <p class="small muted">${r.catalog?t('Отзыв каталога сохранит отдельные ссылки на папки.','Revoking the catalog keeps individual folder links active.'):independent}</p>
     <p data-sync-info class="small muted"></p>
     <div class="actions">
+     <button type="button" data-cloud ${live(r)||r.cloudPending||r.trashUntil?'':'hidden'}>${t('Облако','Cloud')}</button>
      <button type="button" data-sync-now ${sync?'':'hidden'}>${t('Обновить сейчас','Sync now')}</button>
      <button type="button" class="text-link" data-unsync ${sync?'':'hidden'}>${t('Остановить синхронизацию','Stop sync')}</button>
      <button type="button" data-renew ${live(r)||r.pending?'':'hidden'}>${t('Изменить срок','Change expiry')}</button>
@@ -2444,6 +2471,73 @@ function openReplicaDialog(button){
     list=(await request({action:'view'})).copies||[];
     if(alive())copies(r.id);
    });
+   function cloud(data){
+    clear();
+    const target=$('[data-edit]',view);
+    const action=(op,title,danger=false)=>`<button type="submit" data-op="${op}" class="${danger?'danger':''}" formnovalidate>${title}</button>`;
+    const users=data?.users||[];
+    const schedule=sync?`<div class="replica-term">
+     <label>${t('Проверять изменения','Check for changes')}<select name="minutes">${[15,30,60,360,720,1440].map(n=>`<option value="${n}" ${(r.minutes||60)===n?'selected':''}>${n<60?n+t(' мин',' min'):n/60+t(' ч',' h')}</option>`).join('')}</select></label>
+     <button type="button" data-interval>${t('Сохранить расписание','Save schedule')}</button></div>`:'';
+    target.innerHTML=`${schedule}<form autocomplete="off">
+     <h3>${t('Облако','Cloud')} · tsk-replica 12</h3>
+     ${data&&!data.trashUntil?`<p>${t('Доступ к этой копии','Access to this copy')} · ${users.length} / 16</p>
+      ${users.map(u=>`<div class="cloud-user"><strong>${E(u.name)}</strong> ${E(bytes(u.used||0))} / ${E(bytes(u.limit))}</div>`).join('')}
+      <label>${t('Пользователь','User')}<select name="account"><option value="">${t('Новый пользователь','New user')}</option>${users.map(u=>`<option>${E(u.name)}</option>`).join('')}</select></label>
+      <label data-new>${t('Логин','Login')}<input name="username" maxlength="32" pattern="[A-Za-z0-9._\\-]{1,32}" autocomplete="off" required></label>
+      <label>${t('Всего на скачивание, МиБ','Total download budget, MiB')}<input type="number" min="1" max="1073741824" name="mib" value="1024" required></label>
+      <p class="small muted">${t('Объём списывается при старте, даже при обрыве. Квота действует для этого логина на этой ссылке.','Reserved at download start, even on interruption. Applies to this user on this link.')}</p>`:''}
+     ${password}
+     ${!data?action('status',t('Проверить настройки','Load settings')):data.trashUntil?
+      `<p>${t('В корзине до','In trash until')} ${E(when(data.trashUntil))}</p>${action('restore',t('Восстановить прежний доступ','Restore previous access'))}`:
+      `<div class="actions">${action('add',t('Добавить пользователя','Add user'))}${action('limit',t('Изменить квоту','Change limit'))}${action('remove',t('Отозвать логин','Revoke login'),true)}</div>
+       ${r.folder?`<h3>${t('Версии папки','Folder versions')}</h3>
+        <p class="small muted">${t('При синхронизации можно сохранять предыдущий ZIP. Восстановление вернёт файлы всем получателям и остановит синхронизацию.','Keep the previous ZIP on sync. Restoring it shares old files with all recipients and stops sync.')}</p>
+        <div class="actions">${data.keep?action('forget',t('Отключить и удалить версию','Disable and discard history'),true):action('keep',t('Хранить предыдущую версию','Keep previous version'))}
+        ${data.previous?action('rollback',t('Вернуть версию','Restore version')+' · '+E(bytes(data.previousBytes))):''}</div>`:''}
+       <p class="small muted">${t('Корзина закроет доступ и остановит синхронизацию. Срок хранения до 7 дней, в пределах срока ссылки.','Trash suspends access and stops sync. Retained up to 7 days or expiry, whichever comes first.')}</p>
+       ${action('trash',t('В корзину','Move to trash'),true)}`}
+     </form>`;
+    const form=$('form',target),f=form.elements;
+    if(sync)$('[data-interval]',target).onclick=()=>{
+     const minutes=Number($('[name=minutes]',target).value);
+     run({action:'schedule',id:r.id,minutes},t('Изменить расписание','Change schedule')+' · '+r.file,out=>{r.minutes=minutes;r.next=out.next;show();status.textContent=t('Расписание сохранено','Schedule saved')});
+    };
+    if(f.account){
+     f.account.onchange=()=>{
+      const u=users.find(a=>a.name===f.account.value);
+      $('[data-new]',form).hidden=!!u;
+      f.username.disabled=!!u;
+      f.mib.value=u?Math.ceil(u.limit/1048576):1024;
+      $('[data-op=add]',form).hidden=!!u;
+      $('[data-op=limit]',form).hidden=$('[data-op=remove]',form).hidden=!u;
+     };f.account.onchange();
+    }
+    decorateFields(target);
+    form.onsubmit=e=>{
+     e.preventDefault();
+     const op=e.submitter?.dataset.op;
+     if(!op||!f.password.reportValidity())return;
+     const params={action:'cloud',op,id:r.id};
+     if(op==='add'&&!f.username.reportValidity())return;
+     if(['add','limit','remove'].includes(op)){
+      params.name=op==='add'?f.username.value:f.account.value;
+      if(op!=='remove'){if(!f.mib.reportValidity())return;params.mib=Number(f.mib.value)}
+     }
+     if(op==='rollback')params.previous=data.previous;
+     const title=[e.submitter.textContent,params.name,r.file,r.base].filter(Boolean).join(' · ');
+     run(params,title,out=>{
+      if(op==='add'){receipt(out);return}
+      const wasTrashed=!!r.trashUntil,pending=r.cloudPending;r.cloudPending=false;
+      if(out.trashUntil||op==='rollback'){r.next=0;r.state='stopped'}
+      r.trashUntil=out.trashUntil||0;
+      if(['trash','restore','rollback'].includes(op)||pending||sync&&!r.next||wasTrashed!==!!r.trashUntil){copies(r.id)}
+      else cloud(out);
+      status.textContent=t('Настройки проверены','Settings verified');
+     });
+    };
+   }
+   $('[data-cloud]',view).onclick=()=>cloud(null);
    function edit(renew){
     clear();
     const target=$('[data-edit]',view),label=renew?t('Изменить срок','Change expiry'):$('[data-delete]',view).textContent;
@@ -2524,6 +2618,7 @@ function openReplicaDialog(button){
    run({action:'health',base},t('Проверить службу','Check service')+' · '+base,result=>{
     const data=[['tsk-replica',result.version],[t('Файлы','Files'),result.files],[t('Папки','Folders'),result.folders],
      [t('Каталоги','Catalogs'),result.catalogs],[t('Объём копий','Stored copies'),bytes(result.bytes)],[t('Лимит','Limit'),bytes(result.maxBytes)]];
+    if(result.quota>0)data.push([t('С версиями и корзиной','With versions and trash'),bytes(result.used)+' / '+bytes(result.quota)]);
     info.innerHTML=`<dl class="definition">${data.map(([label,value])=>`<dt>${label}</dt><dd>${E(value)}</dd>`).join('')}</dl>`;
    });
   };
@@ -2532,7 +2627,7 @@ function openReplicaDialog(button){
   if(content.inert||!alive())return;
   clear();
   for(const tab of tabs)tab.setAttribute('aria-pressed',String(tab.dataset.tab===key));
-  if(key==='catalog')catalog();else if(key==='health')health();else copies();
+  if(key==='catalog')catalog();else if(key==='health')health();else if(key==='library')library();else copies();
  }
  for(const tab of tabs)tab.onclick=()=>navigate(tab.dataset.tab);
  if(id)create();

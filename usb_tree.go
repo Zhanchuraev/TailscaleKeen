@@ -172,6 +172,16 @@ func (a *App) usbOutputMode(ctx context.Context, v usbVolume, dest string, excha
 		return E(dropUSBBusy, 429)
 	}
 	defer s.dropSaving.Store(false)
+	return a.usbOutputReserved(ctx, v, dest, exchange, run)
+}
+
+// A bounded set of peer workers can share one dropSaving reservation. The
+// checks and final share lock remain per destination, including for a batch.
+func (a *App) usbOutputReserved(ctx context.Context, v usbVolume, dest string, exchange bool, run func(*os.File, func(func() error) error) error) error {
+	s := a.svc
+	if !s.dropSaving.Load() {
+		return E(dropUSBBusy, 429)
+	}
 	if dest == v.Base || !v.allows(dest) || !dropName(path.Base(dest)) {
 		return E("usb_invalid")
 	}
@@ -273,7 +283,7 @@ func (a *App) usbNewTree(ctx context.Context, v usbVolume, dest string, write fu
 	})
 }
 
-func (a *App) prepareUSBFolder(v usbVolume, p M) (*usbWork, error) {
+func (a *App) prepareUSBFolder(v usbVolume, p M, user string, restart bool) (*usbWork, error) {
 	peer := gm(p, "peer")
 	src, realm, vol, base, stamp := gs(peer, "source"), gs(peer, "realm"), gs(peer, "volume"), gs(peer, "path"), gs(peer, "stamp")
 	if !usbPathOK(base) || !serviceScopeRE.MatchString(realm) || !lanPeerID.MatchString(src) || !usbIdentity.MatchString(vol) || !usbIdentity.MatchString(stamp) {
@@ -291,6 +301,20 @@ func (a *App) prepareUSBFolder(v usbVolume, p M) (*usbWork, error) {
 			j.phase = "running"
 		}
 		j.mu.Unlock()
+		if restart {
+			reader := usbSnapshotReader{
+				usbSnapshotSource: usbSnapshotSource{Peer: src, Realm: realm, Volume: vol, Path: base, Directory: true},
+				list:              s.fleetExtraView, fetch: s.usbPeerFetch,
+			}
+			index, e := reader.indexLimit(ctx, usbPeerMax)
+			if e != nil {
+				return e
+			}
+			if index.Root != stamp || !a.usbQueueOwnerOK(j.auto, user) {
+				return E("usb_changed", 409)
+			}
+			return a.resumeUSBTree(ctx, v, dest, index, reader, user, p, j)
+		}
 		return a.usbNewTree(ctx, v, dest, func(w *usbTreeWriter) error {
 			return w.pullFolder(peer, s.fleetExtraView, s.usbPeerFetch, func() bool { return s.usbRealm() == realm })
 		})

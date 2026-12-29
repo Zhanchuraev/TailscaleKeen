@@ -22,6 +22,9 @@ type monitorArchive struct {
 	Devices     bool   `json:"devices,omitempty"`
 	Lists       bool   `json:"lists,omitempty"`
 	EventID     string `json:"event_id,omitempty"`
+	PathID      string `json:"path_id,omitempty"`
+	pathDigest  string
+	pathCount   int
 	eventDigest string
 	eventCount  int
 	saved       int64
@@ -31,10 +34,13 @@ type monitorArchive struct {
 }
 
 func (a monitorArchive) view() M {
-	return M{"enabled": a.Enabled, "devices": a.Devices, "lists": a.Lists, "events": a.EventID != "", "restored_events": a.eventCount, "revision": a.uiRevision(), "saved": a.saved, "error": a.fault, "skipped": a.skipped, "restored": a.restored}
+	return M{"enabled": a.Enabled, "devices": a.Devices, "lists": a.Lists, "events": a.EventID != "", "restored_events": a.eventCount, "paths": a.PathID != "", "restored_paths": a.pathCount, "revision": a.uiRevision(), "saved": a.saved, "error": a.fault, "skipped": a.skipped, "restored": a.restored}
 }
 
 func (a monitorArchive) uiRevision() string {
+	if a.PathID != "" {
+		return policyRevision(M{"revision": a.Revision, "devices": a.Devices, "lists": a.Lists, "event_id": a.EventID, "path_id": a.PathID})
+	}
 	if a.EventID != "" {
 		return policyRevision(M{"revision": a.Revision, "devices": a.Devices, "lists": a.Lists, "event_id": a.EventID})
 	}
@@ -128,7 +134,9 @@ func (s *Service) archiveConfig(realm string) (monitorArchive, error) {
 		return a, nil
 	}
 	var c monitorArchive
-	if e != nil || !catalogDecode(bytes.NewReader(data), 1024, &c) || !serviceScopeRE.MatchString(c.Revision) || c.EventID != "" && (!c.Enabled || !serviceScopeRE.MatchString(c.EventID)) {
+	if e != nil || !catalogDecode(bytes.NewReader(data), 1024, &c) || !serviceScopeRE.MatchString(c.Revision) ||
+		c.EventID != "" && (!c.Enabled || !serviceScopeRE.MatchString(c.EventID)) ||
+		c.PathID != "" && (!c.Enabled || !serviceScopeRE.MatchString(c.PathID)) {
 		return a, E(archiveFailure, 409)
 	}
 	return c, nil
@@ -145,6 +153,9 @@ func (s *Service) openMonitorArchive(h *monitorHistory, now time.Time) {
 	}
 	dir := s.monitorArchiveDir(h.realm)
 	h.restoreDaily(dir, now)
+	if a.PathID != "" && !h.restorePathHistory(dir, now.Unix()) {
+		h.archive.skipped++
+	}
 	if a.EventID != "" {
 		h.configureEventHistory(true)
 		if !h.restoreEventHistory(dir, now.Unix()) {
@@ -302,6 +313,10 @@ func (s *Service) persistMonitor(h *monitorHistory, force bool) {
 		a.fault = true
 		return
 	}
+	if a.PathID != "" && !h.persistPathHistory(dir, last) {
+		a.fault = true
+		return
+	}
 	if (force || a.saved/3600 != last/3600 || a.saved == 0 || a.fault) && writeJSON(dailyPath(dir), dailyFile{h.realm, a.Revision, h.daily}) != nil {
 		a.fault = true
 		return
@@ -315,7 +330,11 @@ func (s *Service) setMonitorArchive(body M) (M, error) {
 	devices, specified := body["devices"].(bool)
 	lists, hasLists := body["lists"].(bool)
 	events, hasEvents := body["events"].(bool)
+	paths, hasPaths := body["paths"].(bool)
 	n := 4
+	if hasPaths {
+		n++
+	}
 	if hasEvents {
 		n++
 	}
@@ -325,7 +344,7 @@ func (s *Service) setMonitorArchive(body M) (M, error) {
 	if specified {
 		n++
 	}
-	if !ok || (devices || lists || events) && !enabled || len(body) != n || body["confirm"] != true || !s.profileGate.TryRLock() {
+	if !ok || (devices || lists || events || paths) && !enabled || len(body) != n || body["confirm"] != true || !s.profileGate.TryRLock() {
 		return nil, E(archiveStale, 409)
 	}
 	defer s.profileGate.RUnlock()
@@ -355,7 +374,11 @@ func (s *Service) setMonitorArchive(body M) (M, error) {
 	if enabled && !hasEvents {
 		events = wasSavingEvents
 	}
-	if enabled == cfg.Enabled && devices == cfg.Devices && lists == cfg.Lists && events == wasSavingEvents && !h.archive.fault {
+	wasSavingPaths := cfg.PathID != ""
+	if enabled && !hasPaths {
+		paths = wasSavingPaths
+	}
+	if enabled == cfg.Enabled && devices == cfg.Devices && lists == cfg.Lists && events == wasSavingEvents && paths == wasSavingPaths && !h.archive.fault {
 		return h.archive.view(), nil
 	}
 	dir := s.monitorArchiveDir(realm)
@@ -372,6 +395,12 @@ func (s *Service) setMonitorArchive(body M) (M, error) {
 		}
 		next.eventDigest, next.eventCount = "", 0
 	}
+	if paths != wasSavingPaths {
+		next.PathID, next.pathDigest, next.pathCount = "", "", 0
+		if paths {
+			next.PathID = randHex(32)
+		}
+	}
 	if e = writeJSON(filepath.Join(dir, "settings.json"), next); e != nil {
 		return nil, E(archiveFailure, 500)
 	}
@@ -379,7 +408,9 @@ func (s *Service) setMonitorArchive(body M) (M, error) {
 	if events != wasSavingEvents {
 		h.configureEventHistory(events)
 	}
-	if !events && (wasSavingEvents || !enabled || h.archive.fault) && !removeEventHistory(dir) {
+	pathRemovalFailed := !paths && (wasSavingPaths || !enabled || h.archive.fault) && !removePathHistory(dir)
+	eventRemovalFailed := !events && (wasSavingEvents || !enabled || h.archive.fault) && !removeEventHistory(dir)
+	if pathRemovalFailed || eventRemovalFailed {
 		h.archive.fault = true
 		return nil, E(archiveFailure, 500)
 	}

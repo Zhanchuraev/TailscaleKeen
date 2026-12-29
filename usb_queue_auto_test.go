@@ -120,7 +120,7 @@ func TestUSBPeerLargePullLimits(t *testing.T) {
 		return ok
 	}
 	if !valid() {
-		t.Fatal("64 GiB suffix rejected")
+		t.Fatal("1 TiB suffix rejected")
 	}
 	p["size"] = usbPeerMax + 1
 	if valid() {

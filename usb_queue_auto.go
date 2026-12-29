@@ -46,7 +46,7 @@ func (s *usbQueueAdmission) arm(v usbVolume, revision string) error {
 		row := &s.entries[i]
 		p := row.Input
 		_, ok := nativeInteger(gm(p, "peer")["size"], 1, int(usbPeerMax))
-		if row.Kind != "peer" || p["restart"] != true || !ok || gs(p, "volume") != v.ID {
+		if !(row.Kind == "peer" && ok || row.Kind == "folder" && gb(gm(p, "peer"), "directory")) || p["restart"] != true || gs(p, "volume") != v.ID {
 			return E("usb_invalid")
 		}
 		dir, e := v.open(gs(p, "path"))
@@ -88,8 +88,8 @@ func (row usbQueueEntry) bootEligible(rev, realm string) bool {
 	_, ok := nativeInteger(peer["size"], 1, int(usbPeerMax))
 	return row.Auto != nil && rev != "" && realm != "" && row.Auto.Revision == rev && !row.Auto.Paused &&
 		row.Auto.Directory != "" && row.Auto.Run != "" && row.Auto.Run != usbQueueRun &&
-		row.Kind == "peer" && gs(p, "action") == "fetch" && p["restart"] == true && p["confirm"] == true &&
-		ok && gs(peer, "realm") == realm
+		(row.Kind == "peer" && ok || row.Kind == "folder" && gb(peer, "directory")) && gs(p, "action") == "fetch" && p["restart"] == true && p["confirm"] == true &&
+		gs(peer, "realm") == realm
 }
 
 // Poll during startup only. The first healthy profile owns this one attempt.
@@ -153,7 +153,7 @@ func (a *App) resumeUSBQueueOnBoot(ctx context.Context, profile *string, last bo
 			continue
 		}
 		task, err := a.prepareUSBPull(user, v, maps.Clone(row.Input), realm)
-		if err != nil || task.kind != "peer" {
+		if err != nil || task.kind != row.Kind {
 			continue
 		}
 		tasks = append(tasks, task)
@@ -169,10 +169,14 @@ func (a *App) resumeUSBQueueOnBoot(ctx context.Context, profile *string, last bo
 // Stream an unsaved peer transfer under the same privacy, free-space and
 // no-clobber checks as resumable transfers. No persistent checkpoint is made.
 func (a *App) writeUSBPeer(ctx context.Context, v usbVolume, dir, name string, size int64, body *usbFetchBody) error {
+	return a.saveUSBPeer(ctx, v, dir, name, size, body, false)
+}
+
+func (a *App) saveUSBPeer(ctx context.Context, v usbVolume, dir, name string, size int64, body *usbFetchBody, reserved bool) error {
 	if size < 0 || size > usbPeerMax {
 		return E("usb_invalid")
 	}
-	return a.usbOutput(ctx, v, path.Join(dir, name), func(parent *os.File, commit func(func() error) error) error {
+	save := func(parent *os.File, commit func(func() error) error) error {
 		if err := dropUSBCheckSpace(parent, size, v.Base != ""); err != nil {
 			return err
 		}
@@ -193,5 +197,9 @@ func (a *App) writeUSBPeer(ctx context.Context, v usbVolume, dir, name string, s
 			}
 			return nil
 		})
-	})
+	}
+	if reserved {
+		return a.usbOutputReserved(ctx, v, path.Join(dir, name), false, save)
+	}
+	return a.usbOutput(ctx, v, path.Join(dir, name), save)
 }

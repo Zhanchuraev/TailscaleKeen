@@ -157,6 +157,7 @@ type adminLoginRequest struct {
 	adminRequest
 	Remember   bool   `json:"remember"`
 	SavedToken string `json:"savedToken"`
+	Replaces   string `json:"replaces"`
 }
 
 // Do not hold the session lock while waiting for DNS or the controller.
@@ -254,6 +255,15 @@ func (q adminLoginRequest) execute(ctx context.Context, state, origin, revision 
 	// The panel session revision covers the username and salted password hash.
 	// Use the authenticated snapshot even if a password change races the API.
 	scope := jsonBytes([5]string{"admin-v1", origin, revision, q.Provider, q.Server})
+	if q.Replaces != "" {
+		if !q.Remember || q.Provider != "headscale" || q.ownerName == "" || len(q.Replaces) > 5600 {
+			return nil, E(errAdminRequest.Error())
+		}
+		current, err := openAdminToken(state, scope, q.Replaces)
+		if err != nil || current == q.Token {
+			return nil, E("Укажите другой API-токен для текущего профиля Headscale.")
+		}
+	}
 	if q.SavedToken != "" {
 		var err error
 		q.Token, err = openAdminToken(state, scope, q.SavedToken)

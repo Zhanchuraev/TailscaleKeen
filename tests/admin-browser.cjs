@@ -1473,6 +1473,102 @@ test('Headscale · key checks require separate consent and narrowed approvals ne
  assert.ok(await page.isDisabled('#care-arm'));
 });
 
+test('Headscale · via restrictions survive editing and require deliberate removal',async t=>{
+ const grant={src:['group:ops'],dst:['autogroup:internet'],ip:['tcp:443'],via:['tag:west']};
+ const {page,calls}=await policyPage(t,{policy:JSON.stringify({grants:[grant]})},{width:320});
+ await page.selectOption('#policy-kind','grants');
+ await page.click('[data-policy-edit]');
+ await fits(page);assert.equal(await page.inputValue('#policy-via'),'tag:west');
+ await page.fill('#policy-via','invalid');
+ await page.click('#policy-form [type=submit]');
+ assert.match(await page.textContent('#admin-editor-error'),/tag:router/);
+ await page.fill('#policy-via','');
+ page.once('dialog',d=>d.dismiss());
+ await page.click('#policy-form [type=submit]');
+ assert.ok(await page.isVisible('#policy-via'));
+ await page.fill('#policy-via','tag:east\ntag:west');
+ await page.selectOption('#policy-proto','sctp');
+ await page.click('#policy-form [type=submit]');
+ await page.locator('#policy-form').waitFor({state:'hidden'});
+ assert.deepEqual(JSON.parse(await page.inputValue('#policy-source')).grants,[{...grant,ip:['sctp:443'],via:['tag:east','tag:west']}]);
+ assert.equal(calls.length,2);
+});
+
+test('Headscale · scheduled rotation probes again and keeps the original on failure',async t=>{
+ const app=await fixture(t,{width:320,saving:true,role:'owner'}),{page}=app;
+ app.guard=async(body,r,send)=>{if(body.action==='careView'){await send({jobs:[]});return true}};
+ const replacement='different-token-fixture',candidate='encrypted-new-token_'.repeat(4);
+ let probes=0;
+ await page.route('**/api/admin',async r=>{
+  const b=r.request().postDataJSON();
+  if(!(b.replaces||b.savedToken===candidate))return r.fallback();
+  assert.equal(b.action,'list');assert.equal(b.server,app.server);
+  if(b.replaces){
+   assert.equal(b.token,replacement);assert.equal(b.replaces,wrapped);assert.equal(b.remember,true);
+   return r.fulfill({json:{...app.data,savedToken:candidate}});
+  }
+  assert.ok(!b.token);
+  if(++probes===1)return r.fulfill({status:400,json:{error:'Rejected'}});
+  return r.fulfill({json:app.data});
+ });
+ await connect(app);
+ await page.click('#admin-care');await page.click('#care-rotation');await fits(page);
+ await page.fill('#admin-replacement',replacement);
+ await page.fill('#rotation-at','2099-12-01T10:00');
+ await page.click('#rotation-form [type=submit]');
+ await page.locator('#rotation-form').waitFor({state:'hidden'});
+ const profile=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('ts-panel-admin-v1')));
+ const old=await profile();assert.equal(old.savedToken,wrapped);assert.equal(old.rotation.sealed,candidate);
+ assert.ok(!JSON.stringify(old).includes(replacement));
+ await page.evaluate(()=>{const key='ts-panel-admin-v1',p=JSON.parse(localStorage.getItem(key));p.rotation.at=1;localStorage.setItem(key,JSON.stringify(p))});
+ await page.click('#admin-refresh');
+ await page.waitForFunction(()=>!document.querySelector('#admin-refresh')?.disabled&&!!document.querySelector('#admin-refresh'));
+ assert.equal(probes,1);assert.equal((await profile()).savedToken,wrapped);
+ await page.click('#admin-refresh');
+ await page.waitForFunction(()=>!JSON.parse(localStorage.getItem('ts-panel-admin-v1')).rotation);
+ assert.equal((await profile()).savedToken,candidate);assert.equal(probes,2);
+});
+
+test('Headscale · manage mode permits a saved origin but never creates a new project',async t=>{
+ const {page}=await fixture(t,{role:'owner',width:320});
+ await page.route('**/api/headscale-deploy',async route=>{
+  assert.equal(route.request().postDataJSON().action,'check');
+  return route.fulfill({json:{digest:'d'.repeat(64),state:'ready'}});
+ });
+ await page.click('#deployment-panel > summary');await page.selectOption('#deploy-kind','manage');
+ await page.fill('#deploy-name','office');await page.fill('#deploy-domain','hs.example.org');
+ await page.click('#deploy-build');
+ const form=page.locator('#deploy-out form');
+ await form.locator('[name=base]').fill('https://worker.example.org');
+ await form.locator('[name=secret]').fill('z'.repeat(40));
+ await page.click('#deploy-check');await form.getByText('No managed project',{exact:false}).waitFor();await fits(page);
+ assert.ok(await page.isHidden('#deploy-launch'));assert.ok(await page.isDisabled('#deploy-launch'));
+ assert.equal(await page.locator('#deploy-download').count(),0);
+});
+
+test('Headscale · HTTPS activation is distinct from launch and an unverified endpoint is not reported healthy',async t=>{
+ const {page}=await fixture(t,{role:'owner',width:320});
+ const requests=[];
+ await page.route('**/api/headscale-deploy',async route=>{
+  const q=route.request().postDataJSON();requests.push(q);
+  return route.fulfill({json:{digest:'d'.repeat(64),state:'online',revision:'a'.repeat(64),proxy:q.action==='check'?'off':'on',verified:false}});
+ });
+ await page.click('#deployment-panel > summary');
+ await page.fill('#deploy-name','office');await page.fill('#deploy-domain','second.example.org');
+ await page.click('#deploy-build');
+ await page.click('#deploy-out details:has(#deploy-check) > summary');
+ const form=page.locator('#deploy-out form');
+ await form.locator('[name=base]').fill('https://worker.example.org');
+ await form.locator('[name=secret]').fill('z'.repeat(40));
+ await page.click('#deploy-check');await page.waitForSelector('#deploy-https');await fits(page);
+ assert.ok(await page.isDisabled('#deploy-launch'));
+ page.once('dialog',d=>d.accept());await page.click('#deploy-https');
+ await form.getByText('Recheck HTTPS',{exact:false}).waitFor();
+ assert.equal(requests[1].revision,'a'.repeat(64));assert.equal(requests[1].action,'https');assert.equal(requests[1].confirm,true);
+ assert.equal(await page.locator('#deploy-stop').count(),0);
+ assert.equal(await form.locator('[name=secret]').inputValue(),'');
+});
+
 test('Starting a new network requires a fresh approved plan and a separate confirmation',async t=>{
  const app=await fixture(t,{role:'owner',width:320,lang:'en'}),{page}=app;
  const calls=[];

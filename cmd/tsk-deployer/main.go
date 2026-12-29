@@ -1,4 +1,4 @@
-// Command tsk-deployer starts only locally approved, previously unused projects.
+// Command tsk-deployer manages only locally approved projects it created.
 // No command line, Docker image, path, YAML, database or API key comes from the panel.
 package main
 
@@ -27,6 +27,9 @@ type worker struct {
 	dir, key string
 	plans    []deployment.Plan
 	exec     executor
+	manage   bool
+	caddy    string
+	reload   executor
 	mu       sync.Mutex
 }
 
@@ -115,6 +118,9 @@ func (s *worker) run(ctx context.Context, p deployment.Plan, apply bool) string 
 		}
 		return "stopped"
 	}
+	if s.manage && !s.record(ctx, p) {
+		return "inspect"
+	}
 	return "healthy"
 }
 func (s *worker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -129,12 +135,14 @@ func (s *worker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var q struct {
-		Plan           deployment.Plan
-		Action, Digest string
+		Plan                     deployment.Plan
+		Action, Digest, Revision string
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	d.DisallowUnknownFields()
-	if d.Decode(&q) != nil || d.Decode(new(any)) != io.EOF || q.Action != "check" && q.Action != "launch" || !q.Plan.Valid() || q.Digest != q.Plan.Digest() {
+	if d.Decode(&q) != nil || d.Decode(new(any)) != io.EOF || !q.Plan.Valid() || q.Digest != q.Plan.Digest() ||
+		!(q.Action == "check" || q.Action == "launch") && !deployment.Lifecycle(q.Action) ||
+		deployment.Lifecycle(q.Action) && (!s.manage || !deployment.ValidRevision(q.Revision)) {
 		w.WriteHeader(400)
 		return
 	}
@@ -149,9 +157,14 @@ func (s *worker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer s.mu.Unlock()
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
 		defer cancel()
-		state := s.run(ctx, p, q.Action == "launch")
+		result := map[string]string{"digest": p.Digest()}
+		if deployment.Lifecycle(q.Action) || q.Action == "check" && s.manage && s.known(p) {
+			s.lifecycle(ctx, p, q.Action, q.Revision, result)
+		} else {
+			result["state"] = s.run(ctx, p, q.Action == "launch")
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"state": state, "digest": p.Digest()})
+		json.NewEncoder(w).Encode(result)
 		return
 	}
 	w.WriteHeader(403)
@@ -168,6 +181,10 @@ func main() {
 	if e != nil || err != nil {
 		log.Fatal("check plans.json")
 	}
-	srv := &http.Server{Addr: "127.0.0.1:18199", Handler: &worker{plans: plans, dir: dir, key: key, exec: docker}, ReadTimeout: 10 * time.Second, WriteTimeout: 5 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+	w := &worker{plans: plans, dir: dir, key: key, exec: docker, manage: os.Getenv("TSK_DEPLOY_MANAGE") == "1", caddy: os.Getenv("TSK_DEPLOY_CADDY"), reload: caddy}
+	if w.caddy != "" && (!w.manage || !w.caddyOK()) {
+		log.Fatal("check managed Caddyfile and tsk-sites")
+	}
+	srv := &http.Server{Addr: "127.0.0.1:18199", Handler: w, ReadTimeout: 10 * time.Second, WriteTimeout: 5 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	log.Fatal(srv.ListenAndServe())
 }

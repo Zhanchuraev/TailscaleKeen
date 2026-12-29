@@ -353,8 +353,11 @@ func (a *App) prepareUSBPull(user string, v usbVolume, p M, realm string) (*usbW
 	if restart {
 		delete(p, "restart")
 	}
-	if peer := gm(p, "peer"); len(p) == 6 && len(peer) == 6 && peer["directory"] == true && !restart {
-		return a.prepareUSBFolder(v, p)
+	if peer := gm(p, "peer"); len(p) == 6 && len(peer) == 6 && peer["directory"] == true {
+		if realm != "" && gs(peer, "realm") != realm {
+			return nil, E("usb_changed", 409)
+		}
+		return a.prepareUSBFolder(v, p, user, restart)
 	}
 	var open usbFetchOpen
 	switch {

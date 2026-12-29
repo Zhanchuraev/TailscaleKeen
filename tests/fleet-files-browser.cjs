@@ -18,6 +18,7 @@ async function browser(t,publish=false,advanced=false){
     ff.log.push({...p,kind});
     if(kind==='file-requests'&&p.action==='links')return {linkAccess:true,origins:[{domain:'files.example.test',port:18100,mode:'keendns'}],links:[{domain:'files.example.test',name:'Sent',id:'upload',active:true,protected:true,available:true,uploadMiB:8,limit:2,downloads:1}],revision:'linkrev'};
     if(kind==='link-options'&&p.action==='view')return {presentation:{},transfers:[],recipients:[],paused:false};
+    if(kind==='replicas'&&p.action==='view')return {copies:ff.replicas||[]};
     if(kind==='replicas'&&p.action==='create')return {job:'a'.repeat(32)};
     if(kind==='replicas'&&p.action==='status')return {url:'https://files.example.test/tsk-download/'+'a'.repeat(48),login:'file',password:'e'.repeat(48),until:1855000000};
     return {ok:true};
@@ -261,6 +262,10 @@ async function fleetFileCenter(t,owner=false,usbTest=false){
    if(usbTest&&q.source==='peer1')entries.splice(0,entries.length,...(p.path?[]:[{name:'Backup',dir:true,stamp:'backupStamp'}]));
    return send({volumes:[volume],entries,path:p.path,directory_stamp:'dir-'+p.path});
   }
+  case 'usb-copy-batch':return send({id:'group',status:'copying',received:0,total:p.items.reduce((sum,x)=>sum+x.size,0)});
+  case 'usb-copy-queue':
+  case 'usb-copy-first':
+  case 'usb-copy-skip':return send(q.source==='self1'?{status:'idle'}:{id:'group',status:'copying',received:512,total:2048,items:[{position:1,status:'copying'},{position:2,status:p.action==='usb-copy-skip'?'skipped':'waiting'}]});
   case 'usb-copy':return send({id:'job-usb',status:'copying',received:0,total:p.item.size});
   case 'usb-copy-status':return send({id:'job-usb',status:'copied'});
   case 'usb-copy-stop':return send({id:'job-usb',status:'stopped'});
@@ -324,6 +329,7 @@ test('USB folder drag pins a reviewed remote folder and leaves Taildrop untouche
  assert.equal(calls.some(q=>q.params.action==='targets'),false);
  await page.click('[data-ff=show-copy]');
  await page.waitForSelector('[data-ff-router="1"][aria-pressed=true]');
+ await page.locator('.ff-all .fm-path').getByText('/Backup',{exact:true}).waitFor();
  assert.equal(calls.at(-1).params.path,'Backup');
 });
 
@@ -442,4 +448,56 @@ test('Fleet files workspace continues bounded scans with separate cursors and ca
  await page.click('form.ff-tools button[type=submit]');
  await page.getByText(/without its path/).waitFor();
  assert.deepEqual(seen,{self1:5,peer1:5});
+});
+
+test('Batch USB copy and queue controls pin device, operation and original file position',async t=>{
+ const {page,calls}=await fleetFileCenter(t,false,true);
+ await page.setViewportSize({width:360,height:740});
+ const key=x=>'.ff-all [data-ff="'+x+'"]';
+ await page.check(key('select-batch'));
+ const entries=page.locator(key('batch-file'));
+ assert.equal(await entries.count(),2);
+ await entries.nth(1).check();
+ assert.equal(await page.isDisabled(key('batch-copy')),true);
+ await entries.first().check();
+ await page.click(key('batch-copy'));
+ await page.selectOption(key('receiver'),'0');
+ await page.waitForSelector(key('confirm-copy')+':enabled');
+ assert.match(await page.textContent(key('copy-summary')),/movie.bin/);
+ assert.equal(calls.some(q=>q.params.confirm),false);
+ await page.click(key('confirm-copy'));
+ await page.waitForSelector(key('progress'));
+ const sent=calls.find(q=>q.params.action==='usb-copy-batch');
+ assert.equal(sent.source,'peer1');
+ assert.equal(sent.params.source,'self1');
+ assert.deepEqual(sent.params.items.map(x=>x.path),['doc <br>.pdf','movie.bin']);
+ await page.click('[data-ff-tab=queues]');
+ await page.waitForSelector(key('first1'));
+ assert.deepEqual(calls.filter(q=>q.params.action==='usb-copy-queue').map(q=>q.source),['self1','peer1']);
+ await page.click(key('first1'));
+ await page.click(key('skip1'));
+ await page.locator('.ff-all').getByText(/Skipped/).waitFor();
+ assert.deepEqual(calls.at(-1).params,{action:'usb-copy-skip',id:'group',position:2,confirm:true});
+ assert.equal(calls.at(-1).source,'peer1');
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+});
+
+test('Remote copy URLs reflect expiry, trash and pending states, folders use browse links',async t=>{
+ const p=await browser(t,true,true);
+ await p.evaluate(()=>{
+  const base={file:'archive',id:'a'.repeat(48),base:'https://files.example.test',verified:true,until:0};
+  ff.replicas=[{},{folder:true},{catalog:true,until:Math.ceil(Date.now()/1000)+3600},{pending:true},{cloudPending:true},{trashUntil:99},{until:12},{verified:false}]
+   .map((x,i)=>({...base,...x,file:'archive-'+i}));
+ });
+ await p.click('[data-ff=replicas]');
+ const url='https://files.example.test/tsk-download/'+'a'.repeat(48);
+ const value=()=>p.textContent('[data-ff=replica-url]');
+ assert.equal(await value(),url);
+ for(let i=1;i<8;i++){
+  await p.selectOption('dialog select[name=item]',String(i));
+  if(i<3)assert.equal(await value(),url+'?browse=1');
+  else assert.ok(!(await value()).includes('tsk-download'));
+ }
+ assert.ok(!await p.isChecked('dialog [name=confirmed]'));
+ assert.deepEqual(await p.evaluate(()=>ff.log.filter(x=>x.kind==='replicas').map(x=>x.action)),['view']);
 });

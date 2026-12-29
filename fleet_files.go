@@ -114,7 +114,7 @@ func (s *Service) fleetFileRequest(ctx context.Context, owner [2]string, params 
 	app := &App{svc: s, files: s.fleet.files}
 	bad := E(fleetStale, 409)
 	switch op {
-	case "usb-copy-status", "usb-copy-stop":
+	case "usb-copy-status", "usb-copy-stop", "usb-copy-queue", "usb-copy-first", "usb-copy-skip":
 		return s.fleet.fileTransfer.copy.control(owner, p)
 	case "links", "copy", "create", "access", "revoke":
 		if !publish {
@@ -139,7 +139,7 @@ func (s *Service) fleetFileRequest(ctx context.Context, owner [2]string, params 
 			return nil, e
 		}
 		return M{"revision": dropRevision(st), "targets": targets}, nil
-	case "list", "mkdir", "move", "send", "prepare", "storage", "search", "usb-copy", "usb-copy-check":
+	case "list", "mkdir", "move", "send", "prepare", "storage", "search", "usb-copy", "usb-copy-check", "usb-copy-batch":
 	default:
 		return nil, E(fleetDenied, 403)
 	}
@@ -160,6 +160,9 @@ func (s *Service) fleetFileRequest(ctx context.Context, owner [2]string, params 
 		return fleetCheckCopySource(volumes, p, func(id string) bool {
 			return s.fleetTransferAllowed([2]string{owner[0], id})
 		})
+	}
+	if op == "usb-copy-batch" {
+		return app.startFleetBatch(ctx, owner, volumes, p)
 	}
 	if op == "usb-copy" {
 		return app.startFleetCopy(ctx, owner, volumes, p)

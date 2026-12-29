@@ -63,3 +63,28 @@ func TestReplicaIndefiniteAndPendingExpiry(t *testing.T) {
 		t.Fatal("missing expiry")
 	}
 }
+func TestCloudScheduleRequiresActiveVerifiedFolder(t *testing.T) {
+	s := NewService(t.TempDir())
+	rec := usbCopyReceipt{ID: strings.Repeat("a", 48), Base: "https://files.example.org", Verified: true, Folder: true, Next: 1, Sync: "never-expose"}
+	file := filepath.Join(s.state, "usb-replicas.json")
+	if writeJSON(file, []usbCopyReceipt{rec}) != nil {
+		t.Fatal("write")
+	}
+	for _, minutes := range []int{15, 30, 60, 360, 720, 1440, 0, 45, 1441} {
+		_, e := s.usbReplica(t.Context(), M{"action": "schedule", "id": rec.ID, "minutes": float64(minutes), "confirm": true})
+		if (e == nil) != (minutes != 0 && minutes != 45 && minutes != 1441) {
+			t.Fatalf("schedule %d %v", minutes, e)
+		}
+	}
+	v, e := s.usbReplica(t.Context(), M{"action": "view"})
+	if e != nil || strings.Contains(string(jsonBytes(v)), "never-expose") || v["copies"].([]usbCopyReceipt)[0].Minutes != 1440 {
+		t.Fatal("view schedule")
+	}
+	rec.TrashUntil = 1 << 40
+	if writeJSON(file, []usbCopyReceipt{rec}) != nil {
+		t.Fatal("write")
+	}
+	if _, err := s.usbReplica(t.Context(), M{"action": "schedule", "id": rec.ID, "minutes": 60.0, "confirm": true}); err == nil {
+		t.Fatal("schedule trashed copy")
+	}
+}

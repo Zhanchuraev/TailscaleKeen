@@ -105,7 +105,7 @@ func serveSnapshot(w http.ResponseWriter, r *http.Request, m record, f *os.File,
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox allow-downloads")
+	nonce:=browsePolicy(w)
 	if r.Method == "HEAD" {
 		return
 	}
@@ -114,8 +114,9 @@ func serveSnapshot(w http.ResponseWriter, r *http.Request, m record, f *os.File,
 	if prefix != "" {
 		zipPath += "?" + prefix + "zip=1"
 	}
-	fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Общая папка</title><style>:root{color-scheme:light dark}body{font:16px/1.6 system-ui;max-width:48rem;margin:6vh auto;padding:0 1rem;overflow-wrap:anywhere}a{display:block;color:#076ea5;padding:.75rem 0;border-bottom:1px solid #879aaa55}a:first-of-type{background:#076ea5;color:white;border-radius:8px;padding:.65rem 1rem;text-align:center;text-decoration:none;margin-bottom:1rem}small{opacity:.8;margin-left:1em}@media(prefers-color-scheme:dark){a{color:#86caff}}</style><h1><bdi>%s</bdi></h1><a download href="%s">Скачать папку в ZIP</a>`, html.EscapeString(strings.TrimSuffix(root, "/")), html.EscapeString(zipPath))
-	for i, x := range z.File {
+	fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Общая папка</title><style>:root{color-scheme:light dark}body{font:16px/1.6 system-ui;max-width:48rem;margin:6vh auto;padding:0 1rem;overflow-wrap:anywhere}a{display:block;color:#076ea5;padding:.75rem 0;border-bottom:1px solid #879aaa55}body>a:first-of-type{background:#076ea5;color:white;border-radius:8px;padding:.65rem 1rem;text-align:center;text-decoration:none;margin-bottom:1rem}small{opacity:.8;margin-left:1em}@media(prefers-color-scheme:dark){a{color:#86caff}}</style><h1><bdi>%s</bdi></h1><a download href="%s">Скачать папку в ZIP</a>`, html.EscapeString(strings.TrimSuffix(root, "/")), html.EscapeString(zipPath))
+	browseTools(w)
+ for i, x := range z.File {
 		if strings.HasSuffix(x.Name, "/") {
 			continue
 		}
@@ -123,5 +124,5 @@ func serveSnapshot(w http.ResponseWriter, r *http.Request, m record, f *os.File,
 			return
 		}
 	}
-	fmt.Fprint(w, "</html>")
+	finishBrowse(w,nonce)
 }

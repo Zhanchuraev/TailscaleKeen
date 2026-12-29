@@ -50,7 +50,7 @@ async function monitor(t,width,lang){
   state.writes.push({method:r.method(),csrf:r.headers()['x-csrf-token'],body});
   if(state.failure==='lost')return route.abort('connectionreset');
   if(state.failure)return route.fulfill({status:409,json:{error:'Conflict'}});
-  state.archive={enabled:body.enabled,revision:'next',saved:now,restored:3,lists:!!body.lists,devices:false,events:!!body.events,restored_events:6};
+  state.archive={enabled:body.enabled,revision:'next',saved:now,restored:3,lists:!!body.lists,devices:false,events:!!body.events,restored_events:6,paths:!!body.paths,restored_paths:7};
   return route.fulfill({json:state.archive});
  });
  await page.goto('http://router.test/?lang='+lang+'&perf=1#monitor');
@@ -162,6 +162,26 @@ for(const lang of ['ru','en'])test('visibility and disconnect archive explicitly
   if(events)assert.match(await page.innerText('#mon-performance'),/событий · 6|events · 6/);
   assert.deepEqual(state.writes.at(-1).body,{enabled:true,events,confirm:true,revision:'next',epoch});
   assert.equal(await page.isChecked('#mon-list-archive'),false);
+  await fit(page,'#mon-performance');
+ }
+});
+for(const lang of ['ru','en'])test('map journal uses independent consent '+lang,async t=>{
+ const {page,state}=await monitor(t,320,lang);
+ assert.equal(await page.locator('#mon-path-archive').count(),0);
+ await confirm(page,true);
+ const el='#mon-path-archive';
+ await page.waitForSelector(el+':not(:checked)');
+ page.once('dialog',d=>d.dismiss());await page.click(el);
+ assert.equal(state.writes.length,1);
+ for(const paths of [true,false]){
+  let prompt='';
+  page.once('dialog',d=>{prompt=d.message();return d.accept()});
+  await page.click(el);
+  await page.waitForSelector(el+':enabled'+(paths?':checked':':not(:checked)'));
+  assert.match(prompt,paths?/256.*128.*IP/:/Удалить|Delete/);
+  if(paths)assert.match(await page.innerText('#mon-performance'),/карте · 7|events · 7/);
+  assert.deepEqual(state.writes.at(-1).body,{enabled:true,paths,confirm:true,revision:'next',epoch});
+  assert.equal(await page.isChecked('#mon-event-archive'),false);
   await fit(page,'#mon-performance');
  }
 });

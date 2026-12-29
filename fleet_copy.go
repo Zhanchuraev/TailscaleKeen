@@ -17,6 +17,7 @@ import (
 // source URLs or file contents through a job-status response. The slot is
 // independent of Taildrop and of the interactive USB queue's login sessions.
 type fleetCopySlot struct {
+	batch      *fleetCopyBatch
 	mu         sync.Mutex
 	owner      [2]string
 	id, status string
@@ -26,7 +27,11 @@ type fleetCopySlot struct {
 }
 
 func (q *fleetCopySlot) view() M {
-	return M{"id": q.id, "status": q.status, "received": q.received.Load(), "total": q.total}
+	out := M{"id": q.id, "status": q.status, "received": q.received.Load(), "total": q.total}
+	if q.batch != nil {
+		out["items"] = q.batch.view()
+	}
+	return out
 }
 
 func (q *fleetCopySlot) active(owner [2]string) M {
@@ -41,12 +46,23 @@ func (q *fleetCopySlot) active(owner [2]string) M {
 func (q *fleetCopySlot) control(owner [2]string, p M) (M, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if gs(p, "action") == "usb-copy-queue" && len(p) == 1 {
+		if owner != q.owner || q.id == "" {
+			return M{"status": "idle"}, nil
+		}
+		return q.view(), nil
+	}
 	if owner != q.owner || q.id == "" || q.id != gs(p, "id") {
 		return nil, E(fleetStale, 409)
 	}
 	switch gs(p, "action") {
 	case "usb-copy-status":
 		if len(p) != 2 {
+			return nil, E(fleetStale, 409)
+		}
+	case "usb-copy-first", "usb-copy-skip":
+		pos, valid := nativeInteger(p["position"], 1, 8)
+		if len(p) != 4 || !valid || p["confirm"] != true || q.cancel == nil || q.batch == nil || !q.batch.control(pos, gs(p, "action") == "usb-copy-skip") {
 			return nil, E(fleetStale, 409)
 		}
 	case "usb-copy-stop":
@@ -61,11 +77,16 @@ func (q *fleetCopySlot) control(owner [2]string, p M) (M, error) {
 }
 
 func (q *fleetCopySlot) start(ctx context.Context, stop context.CancelFunc, owner [2]string, total int64, run func(*atomic.Int64) error) (M, error) {
+	return q.startBatch(ctx, stop, owner, total, nil, run)
+}
+
+func (q *fleetCopySlot) startBatch(ctx context.Context, stop context.CancelFunc, owner [2]string, total int64, batch *fleetCopyBatch, run func(*atomic.Int64) error) (M, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.cancel != nil {
 		return nil, E(fleetBusy, 429)
 	}
+	q.batch = batch
 	counter := new(atomic.Int64)
 	q.owner, q.id, q.status, q.cancel, q.total, q.received = owner, randHex(16), "copying", stop, total, counter
 	go func() {
@@ -73,6 +94,14 @@ func (q *fleetCopySlot) start(ctx context.Context, stop context.CancelFunc, owne
 		q.mu.Lock()
 		defer q.mu.Unlock()
 		q.status = "copied"
+		if err == nil && batch != nil {
+			for _, row := range batch.view() {
+				if row["status"] == "skipped" {
+					q.status = "partial"
+					break
+				}
+			}
+		}
 		if err != nil {
 			q.status = "failed"
 			switch err.Error() {
@@ -275,6 +304,10 @@ func (r *fleetCopyReader) Read(b []byte) (int, error) {
 }
 
 func (a *App) fleetCopyFile(ctx context.Context, v usbVolume, dest string, selected *os.File, size int64, stamp string, open usbFetchOpen, verify func() bool) error {
+	return a.fleetStreamFile(ctx, v, dest, selected, size, stamp, open, verify, false)
+}
+
+func (a *App) fleetStreamFile(ctx context.Context, v usbVolume, dest string, selected *os.File, size int64, stamp string, open usbFetchOpen, verify func() bool, reserved bool) error {
 	if open == nil || size < 0 || size > usbPeerMax {
 		return E(fleetStale, 409)
 	}
@@ -295,5 +328,5 @@ func (a *App) fleetCopyFile(ctx context.Context, v usbVolume, dest string, selec
 	if job.total != size || body.tag != stamp {
 		return errUSBSource
 	}
-	return a.writeUSBPeer(ctx, v, usbManagerParent(dest), path.Base(dest), size, body)
+	return a.saveUSBPeer(ctx, v, usbManagerParent(dest), path.Base(dest), size, body, reserved)
 }

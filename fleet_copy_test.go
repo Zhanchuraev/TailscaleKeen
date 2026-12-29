@@ -52,14 +52,14 @@ func TestFleetCopyChecksPeerAndBothIdentities(t *testing.T) {
 	if e := check(granted); e != nil {
 		t.Fatal(e)
 	}
-	for _, size := range []float64{0, 1, 1 << 32, 64 << 30} {
+	for _, size := range []float64{0, 1, 1 << 32, 64 << 30, 65 << 30, 1 << 40} {
 		test := maps.Clone(item)
 		test["size"] = size
 		if !fleetCopyItem(test) {
 			t.Fatal("size", size)
 		}
 	}
-	for _, size := range []any{-1, 1.5, float64(64<<30) + 1, "8192"} {
+	for _, size := range []any{-1, 1.5, float64(usbPeerMax) + 1, "8192"} {
 		test := maps.Clone(item)
 		test["size"] = size
 		if fleetCopyItem(test) {

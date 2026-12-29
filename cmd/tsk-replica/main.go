@@ -28,6 +28,10 @@ var objectID = regexp.MustCompile("^[0-9a-f]{48}$")
 var objectHash = regexp.MustCompile("^[0-9a-f]{64}$")
 
 type record struct {
+	Accounts               string          `json:",omitempty"`
+	TrashUntil             int64           `json:",omitempty"`
+	Keep                   bool            `json:",omitempty"`
+	Previous               savedGeneration `json:",omitzero"`
 	Password, Digest, Name string
 	Size, Until            int64
 	Members                string `json:",omitempty"`
@@ -35,6 +39,7 @@ type record struct {
 }
 type vault struct {
 	dir, secret string
+	quota       int64
 	mu          sync.Mutex
 	readers     chan struct{}
 	gate        sync.Mutex
@@ -48,7 +53,7 @@ func (v *vault) read(id string) (record, bool) {
 	var required struct{ Until *int64 }
 	b, e := os.ReadFile(filepath.Join(v.dir, id+".json"))
 	ok := e == nil && json.Unmarshal(b, &required) == nil && required.Until != nil && json.Unmarshal(b, &m) == nil && objectHash.MatchString(m.Password) && objectHash.MatchString(m.Digest) && m.Until >= 0 && (m.Size > 0 && m.Members == "" || m.validCatalog()) && m.Size <= maxFile && (m.Generation == "" || objectID.MatchString(m.Generation))
-	return m, ok
+	return m, ok && m.validHistory()
 }
 func (v *vault) syncDir() bool {
 	if runtime.GOOS == "windows" {
@@ -73,9 +78,12 @@ func (v *vault) remove(id string) bool {
 			delete(v.active, f)
 		}
 	}
-	files := []string{".json", ".bin", ".json.part"}
+	files := []string{".json", ".bin", ".json.part", ".usage", ".usage.part"}
 	if m, ok := v.read(id); ok && m.Generation != "" {
 		files = append(files, "."+m.Generation+".bin")
+		if m.Previous.Generation != "" {
+			files = append(files, "."+m.Previous.Generation+".bin")
+		}
 	}
 	for _, s := range files {
 		if e := os.Remove(filepath.Join(v.dir, id+s)); e != nil && !os.IsNotExist(e) {
@@ -89,7 +97,7 @@ func (v *vault) open(id string, m record) (*os.File, bool) {
 	v.gate.Lock()
 	defer v.gate.Unlock()
 	// The same ID could have been removed and re-published since auth.
-	if now, ok := v.read(id); !ok || now != m || m.expired() {
+	if now, ok := v.read(id); !ok || now != m || m.hidden() {
 		return nil, false
 	}
 	name := filepath.Join(v.dir, m.binary(id))
@@ -137,16 +145,21 @@ func (v *vault) purge() {
 		if part, ok := strings.CutSuffix(suffix, ".bin"); ok && objectID.MatchString(part) {
 			m, valid := v.read(id)
 			_, err := os.Lstat(filepath.Join(v.dir, id+".json"))
-			if os.IsNotExist(err) || valid && m.Generation != part {
+			if os.IsNotExist(err) || valid && m.Generation != part && m.Previous.Generation != part {
 				_ = os.Remove(filepath.Join(v.dir, f.Name()))
 			}
 			continue
 		}
 		switch suffix {
 		case "json":
-			if m, valid := v.read(id); valid && m.expired() {
+			if m, valid := v.read(id); valid && (m.expired() || m.TrashUntil != 0 && m.TrashUntil <= time.Now().Unix()) {
 				v.remove(id)
 			}
+		case "usage.part":
+			// Quota debits run under gate, independently of uploads.
+			v.gate.Lock()
+			_ = os.Remove(filepath.Join(v.dir, f.Name()))
+			v.gate.Unlock()
 		case "json.part", "delta.part":
 			// Exclusive writer lock: no active upload can own this part.
 			_ = os.Remove(filepath.Join(v.dir, f.Name()))
@@ -210,14 +223,27 @@ func (v *vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, ok := v.read(id)
-	if !ok || m.expired() {
+	if !ok || m.hidden() {
 		w.WriteHeader(404)
 		return
 	}
 	if !same(digest(secret), m.Password) || user != "file" {
-		w.Header().Set("WWW-Authenticate", `Basic realm="File"`)
-		w.WriteHeader(401)
-		return
+		var guest account
+		if users, valid := m.accounts(); valid {
+			for _, u := range users {
+				if same(digest(secret), u.Key) && user == u.Name {
+					guest = u
+				}
+			}
+		}
+		if guest.Name == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="File"`)
+			w.WriteHeader(401)
+			return
+		}
+		if r.Method == "GET" && r.URL.RawQuery != "browse=1" && !(m.Members != "" && strings.HasSuffix(r.URL.RawQuery, "&browse=1")) {
+			w = &metered{ResponseWriter: w, v: v, id: id, user: guest}
+		}
 	}
 	select {
 	case v.readers <- struct{}{}:
@@ -256,7 +282,7 @@ func (v *vault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if parent != "" {
 		v.gate.Lock()
 		cur, ok := v.read(parent)
-		if !ok || cur != cat || cur.expired() {
+		if !ok || cur != cat || cur.hidden() {
 			v.gate.Unlock()
 			w.WriteHeader(404)
 			return
@@ -313,7 +339,7 @@ func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
 	var previous record
 	if match != "" {
 		m, ok := v.read(id)
-		if !folder || !ok || m.Generation == "" || match != `"`+m.Digest+`"` || m.expired() || !same(m.Password, pass) {
+		if !folder || !ok || m.Generation == "" || match != `"`+m.Digest+`"` || m.hidden() || !same(m.Password, pass) {
 			w.WriteHeader(412)
 			return
 		}
@@ -326,6 +352,18 @@ func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
 	if delta != "" && (delta != "1" || match == "" || !folder) {
 		w.WriteHeader(400)
 		return
+	}
+	available := int64(maxFile)
+	if v.quota > 0 {
+		used, err := v.occupied()
+		if err != nil || v.quota-used < r.ContentLength {
+			w.WriteHeader(507)
+			return
+		}
+		if delta != "" {
+			used += r.ContentLength
+		}
+		available = min(available, v.quota-used)
 	}
 	var gen string
 	if folder {
@@ -348,7 +386,7 @@ func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
 	h := sha256.New()
 	var size int64
 	if delta != "" {
-		size, e = v.merge(w, r, id, previous, io.MultiWriter(f, h))
+		size, e = v.merge(w, r, id, previous, &budgetWriter{io.MultiWriter(f, h), available})
 	} else {
 		size, e = io.Copy(io.MultiWriter(f, h), io.LimitReader(r.Body, r.ContentLength+1))
 		if size != r.ContentLength {
@@ -367,6 +405,10 @@ func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
 	if match != "" {
 		m.Until = previous.Until
 		m.Name = previous.Name
+		m.Accounts, m.Keep = previous.Accounts, previous.Keep
+		if m.Keep {
+			m.Previous = savedGeneration{previous.Generation, previous.Digest, previous.Size}
+		}
 	}
 	b, _ := json.Marshal(m)
 	// Commit metadata only after both files are durable. Until rename
@@ -392,8 +434,11 @@ func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
 		w.WriteHeader(500)
 		return
 	}
-	if previous.Generation != "" {
-		_ = os.Remove(filepath.Join(v.dir, previous.binary(id)))
+	if previous.Previous.Generation != "" {
+		v.discard(base + "." + previous.Previous.Generation + ".bin")
+	}
+	if previous.Generation != "" && !m.Keep {
+		v.discard(filepath.Join(v.dir, previous.binary(id)))
 	}
 	if folder {
 		w.Header().Set("X-Replica-Folder", "1")
@@ -405,6 +450,13 @@ func (v *vault) upload(w http.ResponseWriter, r *http.Request, id string) {
 }
 func main() {
 	v := &vault{dir: os.Getenv("TSK_DIRECTORY"), secret: os.Getenv("TSK_PUBLISH_PASSWORD"), readers: make(chan struct{}, 8)}
+	if raw := os.Getenv("TSK_QUOTA_BYTES"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 1<<20 {
+			log.Fatal("invalid quota")
+		}
+		v.quota = n
+	}
 	st, e := os.Stat(v.dir)
 	if len(v.secret) < 32 || len(v.secret) > 128 || e != nil || !st.IsDir() || !filepath.IsAbs(v.dir) || st.Mode().Perm()&0077 != 0 {
 		log.Fatal("Provide private directory and publisher password")

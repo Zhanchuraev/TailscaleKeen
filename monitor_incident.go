@@ -204,6 +204,10 @@ func (h *monitorHistory) observeDiagnostics(t time.Time, snap M, ticks performan
 	h.presence.sample(at, snap)
 	h.disconnects.sample(at, snap, ticks.instance, h.links.statusAt(at), resources)
 	if n := len(h.disconnects.rows); n > 0 && h.disconnects.rows[n-1].At == at {
-		h.disconnects.rows[n-1].Before = h.disconnectWindow(at)
+		e := &h.disconnects.rows[n-1]
+		e.Before = h.disconnectWindow(at)
+		if !slices.Contains(e.Signs, "stopped") {
+			h.presence.paths.selfOffline(at)
+		}
 	}
 }

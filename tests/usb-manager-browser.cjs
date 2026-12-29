@@ -479,9 +479,10 @@ test('USB manager · folder pull, opt-in checkpoints and clear waiting jobs',asy
  await page.waitForFunction(()=>document.querySelector('[data-fm=router]').options.length===2);
  await page.selectOption(fm('router'),source);
  await page.click(fm('peer-drive'));await page.click(fm('peer-directory'));
- assert.equal(await page.isVisible(fm('restart')),false);
+ assert.equal(await page.isVisible(fm('restart')),true);
+ await page.check(fm('restart'));
  await page.click(submit);await page.waitForSelector(fm('empty'));
- assert.deepEqual(s.writes[0],{action:'fetch',volume,path:'',name:folder.name,confirm:true,peer:{realm,source,volume,path:folder.name,stamp:folder.stamp,directory:true}});
+ assert.deepEqual(s.writes[0],{action:'fetch',volume,path:'',name:folder.name,confirm:true,restart:true,peer:{realm,source,volume,path:folder.name,stamp:folder.stamp,directory:true}});
  await page.click(fm('fetch-url'));
  await page.fill(fm('url'),'https://example.org/export.zip?ticket=tmp');
  await page.check(fm('restart'));await page.click(submit);
@@ -576,7 +577,7 @@ test('USB manager · batch copy takes files and folders from one peer and respec
  const choices=page.locator(fm('peer-check'));
  await choices.first().check();
  assert.equal(await page.isDisabled(submit),true);
- assert.equal(await page.isVisible(fm('restart')),false);
+ assert.equal(await page.isVisible(fm('restart')),true);
  for(let i=1;i<8;i++)await choices.nth(i).check();
  assert.ok(await choices.last().isDisabled());
  for(let i=7;i>1;i--)await choices.nth(i).uncheck();
@@ -877,7 +878,7 @@ for(const policy of ['both','peer'])test('USB plans · two-way nested folders re
  await page.route('**/api/usb-manager',r=>{
   const q=r.request().postDataJSON();
   if(!q.action.startsWith('plan-'))return r.fallback();
-  if(q.action==='plan-preview')return r.fulfill({json:{proof:'review',count:1,bytes:50,outgoing:3}});
+  if(q.action==='plan-preview')return r.fulfill({json:{proof:'review',count:1,bytes:50,outgoing:3,comparison:{same:1,differences:[{name:'team <br>.xls',kind:'different',remote:30,local:30}]}}});
   if(q.action==='plan-save'){plans=[{...q.spec,id:'sync-job',copied:1,conflicts:1,last:1788000000}];s.writes.push(q)}
   return r.fulfill({json:{revision:'v1',plans}});
  });
@@ -896,6 +897,7 @@ for(const policy of ['both','peer'])test('USB plans · two-way nested folders re
  }
  await page.selectOption(fm('plan-conflict'),policy);await page.click(fm('preview-plan'));
  await page.waitForSelector(fm('save-plan'));
+ assert.match(await page.textContent('.fm-differences'),/team <br>.xls.*Разное содержимое/);
  assert.match(await page.textContent(fm('plan-review')),policy==='peer'?/Каждые 15 минут.*заменены на этом роутере/:/Сохранить обе версии/);
  assert.equal(await page.isVisible(fm('retention')),false);
  assert.deepEqual(s.writes,[]);
@@ -908,7 +910,7 @@ for(const policy of ['both','peer'])test('USB plans · two-way nested folders re
 test('USB manager · large peer archives require explicit automatic recovery consent',async t=>{
  const {page,s}=await open(t,'ru');
  const realm='d'.repeat(64),source='peer';
- const zip={...file,name:'archive.zip',size:2**36};
+ const zip={...file,name:'archive.zip',size:2**40};
  await page.route('**/api/fleet',r=>r.fulfill({json:{realm,ready:true,self:{id:'local'},peers:[
   {id:source,name:'NAS',ip:'100.64.0.2',status:'ready',online:true,extras:{files:true}}
  ]}}));
@@ -932,7 +934,8 @@ test('USB manager · large peer archives require explicit automatic recovery con
   assert.ok(await page.isDisabled(fm(key)));
  }
  await page.click(fm('peer-directory'));
- assert.ok(!await page.isVisible(fm('auto-resume')));
+ assert.ok(await page.isVisible(fm('auto-resume')));
+ assert.ok(!await page.isChecked(fm('auto-resume')));
  await files.first().click();
  assert.ok(!await page.isChecked(fm('auto-resume')));
  await page.check(fm('auto-resume'));

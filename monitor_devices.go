@@ -57,6 +57,10 @@ func deviceCounter(v any) (uint64, bool) {
 	return uint64(n), true
 }
 
+func deviceSampleID(realm, source, identity string) string {
+	return policyRevision(M{"realm": realm, "source": source, "identity": identity})
+}
+
 func (d *deviceLedger) sample(now int64, realm string, snap M, lan []routerClient, lanOK bool) {
 	if now <= d.stamp {
 		*d = deviceLedger{}
@@ -80,7 +84,7 @@ func (d *deviceLedger) sample(now int64, realm string, snap M, lan []routerClien
 			d.limited = true
 			return
 		}
-		id := policyRevision(M{"realm": realm, "source": source, "identity": identity})
+		id := deviceSampleID(realm, source, identity)
 		if current[id] {
 			return
 		}

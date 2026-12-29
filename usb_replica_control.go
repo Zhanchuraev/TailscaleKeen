@@ -130,14 +130,16 @@ func (s *Service) manageReplica(ctx context.Context, file string, rows []usbCopy
 		return nil, invalid
 	}
 	action, secret := gs(p, "action"), gs(p, "password")
-	idx := slices.IndexFunc(rows, func(r usbCopyReceipt) bool { return r.ID == p["id"] && r.Verified })
+	idx := slices.IndexFunc(rows, func(r usbCopyReceipt) bool {
+		return r.ID == p["id"] && !r.CloudPending && r.TrashUntil == 0 && r.Verified
+	})
 	if action == "sync-now" {
 		if len(p) != 3 || idx < 0 || rows[idx].Pending || rows[idx].Next == 0 || !rows[idx].Folder || rows[idx].Sync == "" {
 			return nil, invalid
 		}
 		r := &rows[idx]
 		r.State = s.syncOneFolder(ctx, r)
-		r.Next = time.Now().Unix() + 3600
+		r.Next = time.Now().Unix() + r.interval()
 		if r.State == "ok" {
 			r.Last = time.Now().Unix()
 		}
@@ -176,14 +178,14 @@ func (s *Service) manageReplica(ctx context.Context, file string, rows []usbCopy
 			return nil, invalid
 		}
 		var health struct {
-			Version                  string
-			Files, Folders, Catalogs int
-			Bytes, MaxBytes          int64
+			Version                      string
+			Files, Folders, Catalogs     int
+			Bytes, MaxBytes, Used, Quota int64
 		}
 		if !replicaCommand(ctx, c, rec, secret, action, "", "", nil, &health) || health.MaxBytes <= 0 {
 			return nil, failed
 		}
-		return M{"version": health.Version, "files": health.Files, "folders": health.Folders, "catalogs": health.Catalogs, "bytes": health.Bytes, "maxBytes": health.MaxBytes}, nil
+		return M{"version": health.Version, "files": health.Files, "folders": health.Folders, "catalogs": health.Catalogs, "bytes": health.Bytes, "maxBytes": health.MaxBytes, "used": health.Used, "quota": health.Quota}, nil
 	}
 	days, ok := nativeInteger(p["days"], 0, 30)
 	if !ok {
@@ -213,7 +215,7 @@ func (s *Service) manageReplica(ctx context.Context, file string, rows []usbCopy
 		}
 		for i, id := range ids {
 			if slices.Contains(ids[:i], id) || !slices.ContainsFunc(rows, func(x usbCopyReceipt) bool {
-				return x.Base == rec.Base && !x.Pending && x.Folder && x.ID == id && x.Verified
+				return x.Base == rec.Base && !x.CloudPending && x.TrashUntil == 0 && !x.Pending && x.Folder && x.ID == id && x.Verified
 			}) {
 				return nil, invalid
 			}

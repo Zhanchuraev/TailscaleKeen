@@ -8,7 +8,8 @@ import (
 	"time"
 )
 
-// This bounded, in-memory journal shares the visibility sampler and realm.
+// The bounded journal shares the visibility sampler and realm. Checkpointing
+// the journal is independent of device, visibility and incident archives.
 // Only adjacent, active paths can change. An offline event has already passed
 // the two-observation check in presenceLog.
 const pathJournalLimit = 256
@@ -19,7 +20,12 @@ type pathTransition struct {
 }
 type pathJournal struct {
 	rows      []pathTransition
+	own       []int64
 	droppedAt int64
+}
+
+func validTransition(before, after string) bool {
+	return before == "online" && after == "offline" || before != after && peerPathCode(before) != 0 && peerPathCode(after) != 0
 }
 
 func observedPath(at int64, p M) uint8 {
@@ -36,6 +42,15 @@ func (j *pathJournal) add(change pathTransition) {
 		j.rows = j.rows[:pathJournalLimit-1]
 	}
 	j.rows = append(j.rows, change)
+}
+
+func (j *pathJournal) selfOffline(at int64) {
+	if len(j.own) == archivedIncidentLimit {
+		j.droppedAt = max(j.droppedAt, j.own[0])
+		copy(j.own, j.own[1:])
+		j.own = j.own[:archivedIncidentLimit-1]
+	}
+	j.own = append(j.own, at)
 }
 
 // Match the existing topology permission. Never send raw IDs, node names,
@@ -61,10 +76,38 @@ func (s *Service) localPathHistory() (M, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The map can be opened before the first minute sample after restart.
+	m := &s.monitor
+	realm := monitorRealm(snap)
+	m.historyMu.Lock()
+	if m.history.realm == "" && realm != "" {
+		s.bindMonitor(realm)
+	}
+	m.historyMu.Unlock()
 	now := time.Now().Unix()
 	self := idOf(gm(snap, "self"))
 	report := s.pathHistory(snap, self, now)
-	return decodePathHistory(jsonBytes(report), snap, self, now)
+	data, err := decodePathHistory(jsonBytes(report), snap, self, now)
+	if err != nil {
+		return nil, err
+	}
+	// Local metrics and incident evidence are never serialized to a
+	// topology reader. Read only the counters from this panel's sampler.
+	m.historyMu.Lock()
+	defer m.historyMu.Unlock()
+	h := &m.history
+	if realm != "" && realm == h.realm {
+		data["sites"] = h.siteComparison(peersOf(snap), now)
+		data["saved"] = h.archive.PathID != ""
+		data["restored"] = h.archive.pathCount
+		data["fault"] = h.archive.fault
+		for _, r := range nativeMaps(data["rows"]) {
+			if at, ok := r["at"].(int64); ok && gs(r, "id") == self {
+				r["hint"] = h.siteHint(at)
+			}
+		}
+	}
+	return data, nil
 }
 
 func (s *Service) pathHistory(snap M, reader string, now int64) pathHistoryReport {
@@ -100,14 +143,22 @@ func (s *Service) pathHistory(snap M, reader string, now int64) pathHistoryRepor
 	j := &h.presence
 	result.Partial = snap["peer_list_complete"] == false || j.base == 0 || j.base > start || j.last > now || now-j.last > 100 || j.paths.droppedAt >= start
 	rows := slices.Clone(j.paths.rows)
-	for _, event := range h.disconnects.view(start, now) {
-		if !slices.Contains(event.Signs, "stopped") {
-			rows = append(rows, pathTransition{event.At, self, "online", "offline"})
-		}
+	for _, at := range h.localOutages(start, now) {
+		rows = append(rows, pathTransition{at, self, "online", "offline"})
 	}
 	m.historyMu.Unlock()
 	slices.SortFunc(rows, func(a, b pathTransition) int { return cmp.Compare(a.at, b.at) })
+	var restored map[string]string
 	for _, v := range rows {
+		if len(v.id) > 0 && v.id[0] == '~' {
+			if restored == nil {
+				restored = make(map[string]string, len(visible))
+				for id := range visible {
+					restored[savedPathID(realm, id)] = id
+				}
+			}
+			v.id = restored[v.id]
+		}
 		if v.at < start || v.at > now || v.id != self && (!visible[v.id] || v.id == reader) {
 			continue
 		}
@@ -151,7 +202,7 @@ func decodePathHistory(raw []byte, snap M, source string, now int64) (M, error) 
 			return nil, fail
 		}
 		offline := r.Before == "online" && r.After == "offline"
-		if !offline && (peerPathCode(r.Before) == 0 || peerPathCode(r.After) == 0) {
+		if !validTransition(r.Before, r.After) {
 			return nil, fail
 		}
 		id := visible[r.Key]

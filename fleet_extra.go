@@ -48,7 +48,7 @@ func fleetExtraLogName(name string) bool {
 		return true
 	}
 	switch name {
-	case "fleet_wake", "fleet_install", "fleet_usb_mkdir", "fleet_usb_move", "fleet_usb_prepare", "fleet_usb_send", "fleet_usb_copy",
+	case "fleet_wake", "fleet_install", "fleet_usb_mkdir", "fleet_usb_move", "fleet_usb_prepare", "fleet_usb_send", "fleet_usb_copy", "fleet_usb_stop", "fleet_usb_skip", "fleet_usb_first",
 		"fleet_request_change", "fleet_link_options", "fleet_replica_change", "fleet_funnel_change", "fleet_link_create", "fleet_link_access", "fleet_link_revoke", "fleet_service_apply", "fleet_change_failed":
 		return true
 	}
@@ -305,7 +305,8 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 		event := map[string]string{
 			"files/mkdir": "fleet_usb_mkdir", "files/move": "fleet_usb_move", "files/prepare": "fleet_usb_prepare",
 			"files/send": "fleet_usb_send", "files/create": "fleet_link_create", "files/revoke": "fleet_link_revoke",
-			"files/usb-copy": "fleet_usb_copy",
+			"files/usb-copy": "fleet_usb_copy", "files/usb-copy-batch": "fleet_usb_copy",
+			"files/usb-copy-stop": "fleet_usb_stop", "files/usb-copy-skip": "fleet_usb_skip", "files/usb-copy-first": "fleet_usb_first",
 			"files/access":   "fleet_link_access",
 			"services/apply": "fleet_service_apply",
 		}[c.Kind+"/"+gs(c.Params, "action")]

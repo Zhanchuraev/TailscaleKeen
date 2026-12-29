@@ -147,6 +147,8 @@ const panelPerformance=(()=>{
    ${available&&saved&&typeof a.lists==='boolean'?`<label class="perf-save"><input type="checkbox" role="switch" id="mon-list-archive" ${a.lists?'checked':''}>${t('Сохранять почасовой трафик списков за 30 дней','Keep hourly list traffic for 30 days')}</label>`:''}
    ${available&&saved&&typeof a.events==='boolean'?`<label class="perf-save"><input type="checkbox" role="switch" id="mon-event-archive" ${a.events?'checked':''}>${t('Сохранять обрывы и историю видимости за 30 дней','Keep disconnects and device visibility for 30 days')}</label>`:''}
    ${saved&&a.events?`<p class="mon-note">${t('Изменения видимости смотрите в «Событиях», причины обрывов в «Диагностике». Восстановлено событий','See Events for device visibility and Diagnostics for disconnects. Restored events')} · ${Number(a.restored_events||0)}</p>`:''}
+   ${available&&saved&&typeof a.paths==='boolean'?`<label class="perf-save"><input type="checkbox" role="switch" id="mon-path-archive" ${a.paths?'checked':''}>${t('Сохранять журнал карты за сутки после перезагрузки','Keep 24 hours of map history across restarts')}</label>`:''}
+   ${saved&&a.paths?`<p class="mon-note">${t('Восстановлено записей на карте','Restored map events')} · ${Number(a.restored_paths||0)}</p>`:''}
    <p class="mon-note">${t('Панель собирает замеры каждую минуту, даже если браузер закрыт. История за семь дней хранится в памяти до перезапуска панели, если сохранение выключено.','The panel samples every minute, even with your browser closed. Unsaved history lasts up to seven days or until the panel restarts.')}
    ${saved?t('Последняя запись','Last saved')+' · '+date(a.saved)+' · '+t('Восстановлено','Restored')+' '+Number(a.restored||0):''}</p>
    ${a?.error?`<p role="alert" class="mon-attention">${t('Ошибка архива. Проверьте накопитель Entware.','Archive error. Check the Entware drive.')}</p>`:''}
@@ -159,35 +161,41 @@ const panelPerformance=(()=>{
   const devices=root.querySelector('#mon-device-archive');
   const lists=root.querySelector('#mon-list-archive');
   const events=root.querySelector('#mon-event-archive');
+  const paths=root.querySelector('#mon-path-archive');
   const changed=async event=>{
    const detail=event.target===devices;
    const listDetail=event.target===lists,saveLists=!!lists?.checked;
    const eventDetail=event.target===events,saveEvents=!!events?.checked;
+   const pathDetail=event.target===paths,savePaths=!!paths?.checked;
    const enabled=toggle.checked,saveDevices=!!devices?.checked;
    toggle.checked=!!saved;
    if(devices)devices.checked=!!a.devices;
    if(lists)lists.checked=!!a.lists;
    if(events)events.checked=!!a.events;
+   if(paths)paths.checked=!!a.paths;
+   const pathQuestion=savePaths?t('Хранить на накопителе Entware до 256 смен пути и потерь связи с узлами и до 128 отключений роутера за сутки? Сохраняются время, коды устройств и типы связи без имён и IP-адресов.','Keep up to 256 peer path changes and disconnects plus 128 local disconnects for 24 hours on Entware? Times, device codes and connection types are saved without names or IP addresses.'):t('Удалить журнал карты с накопителя? Текущие записи останутся в памяти.','Delete saved map history? Current events will remain in memory.');
    const question=eventDetail?(saveEvents?t('Сохранять на накопителе Entware до 2048 изменений видимости и 128 обрывов за 30 дней? В архиве будут время, коды устройств и признаки сбоя без имён и IP-адресов.','Keep up to 2,048 visibility changes and 128 disconnects over 30 days on Entware storage? The archive includes times, device codes and failure signals without names or IP addresses.'):t('Удалить архив обрывов и видимости с накопителя? В памяти останутся до 512 событий за неделю и 32 обрыва.','Delete saved disconnects and visibility changes from storage? Up to 512 events over the last week and 32 disconnects will remain in memory.')):
     listDetail?(saveLists?t('Сохранять почасовые итоги списков за 30 дней на накопителе Entware? В архив попадают только идентификаторы списков и статистика.','Save 30 days of hourly list totals to Entware storage? Only list identifiers and statistics are stored.'):t('Удалить историю списков с накопителя? Итоги в памяти останутся.','Delete archived list statistics? In-memory totals remain.')):
     detail?(saveDevices?t('Сохранять суточные итоги за 30 дней на накопителе Entware? Имена и адреса заменяются идентификаторами.','Save 30 days of daily totals on Entware storage? Identifiers replace names and addresses.'):t('Удалить суточные итоги устройств с накопителя? Общая история сети останется.','Delete daily device totals from storage? General network history is preserved.')):
     enabled?t('Записывать замеры этой сети на накопитель Entware каждые 15 минут и при штатной остановке панели? Имена и адреса устройств в архив не входят.','Save samples for this network to Entware storage every 15 minutes and on clean shutdown? The archive excludes device names and addresses.'):
     t('Удалить сохранённые замеры этой сети с накопителя? Текущие графики останутся в памяти.','Delete saved samples for this network from storage? Current graphs remain in memory.');
-   if(!current()||!window.confirm(question))return;
+   if(!current()||!window.confirm(pathDetail?pathQuestion:question))return;
    toggle.disabled=true;
    if(devices)devices.disabled=true;
    if(lists)lists.disabled=true;
    if(events)events.disabled=true;
+   if(paths)paths.disabled=true;
    try{
-    const reply=await api('/api/monitor/archive',{enabled,confirm:true,revision:a.revision,epoch:data.epoch,...(detail?{devices:saveDevices}:{}),...(listDetail?{lists:saveLists}:{}),...(eventDetail?{events:saveEvents}:{})});
+    const reply=await api('/api/monitor/archive',{enabled,confirm:true,revision:a.revision,epoch:data.epoch,...(detail?{devices:saveDevices}:{}),...(listDetail?{lists:saveLists}:{}),...(eventDetail?{events:saveEvents}:{}),...(pathDetail?{paths:savePaths}:{})});
     if(current()&&reply?.enabled===enabled)toggle.checked=enabled;
    }catch(e){if(current())toast(e.message,true)}
-   finally{if(current()){toggle.disabled=false;if(devices)devices.disabled=false;if(lists)lists.disabled=false;if(events)events.disabled=false;reload()}}
+   finally{if(current()){toggle.disabled=false;if(devices)devices.disabled=false;if(lists)lists.disabled=false;if(events)events.disabled=false;if(paths)paths.disabled=false;reload()}}
   };
   toggle.onchange=changed;
   if(devices)devices.onchange=changed;
   if(lists)lists.onchange=changed;
   if(events)events.onchange=changed;
+  if(paths)paths.onchange=changed;
  }
  function fleet(root,routers,actions=()=>''){
   const f=fields(),health=t('В сети','Online'),rtt=t('Задержка','Latency'),lossText=t('Без ответа','Unanswered');

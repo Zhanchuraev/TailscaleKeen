@@ -1237,3 +1237,45 @@ test('Guest editor owns the only confirmation synchronously before the queued cl
  assert.deepEqual(result,[1,1,true]);
  assert.equal(writes.length,0);
 });
+
+test('Cloud controls scope schedules, users and trash to a verified receipt', async t=>{
+ const info=vpsFolder(1,{next:1900000000}),calls=[];
+ const {page,d,open,confirm}=await vpsOwner(t,[info]);
+ await page.setViewportSize({width:320,height:680});await open();
+ await page.route('**/api/usb-replica',route=>{
+  const q=route.request().postDataJSON();calls.push(q);
+  return route.fulfill({json:{ok:true,next:1900000300,users:[{name:'reader',limit:1048576}],trashUntil:q.op==='trash'?1900000000:0}});
+ });
+ const cloud=d.locator('[data-cloud]');
+ await cloud.click();await d.locator('[name=minutes]').selectOption('360');confirm();await d.locator('[data-interval]').click();
+ await d.locator('[data-interval]').waitFor({state:'detached',timeout:3000});
+ assert.deepEqual(calls.shift(),{action:'schedule',id:info.id,minutes:360,confirm:true});
+ await cloud.click();
+ for(const op of ['status','limit','trash']){
+  if(op==='limit'){
+   await d.locator('[name=account]').selectOption('reader');await d.locator('[name=mib]').fill('8');
+  }
+  assert.ok(await d.evaluate(x=>x.scrollWidth<=x.clientWidth+1));
+  await d.locator('[name=password]').fill('p'.repeat(32));confirm();await d.locator('[data-op='+op+']').click();
+  await page.waitForFunction(()=>!document.querySelector('.replica-dialog [data-content]').inert,null,{timeout:3000});
+  assert.equal(calls.at(-1).op,op);
+ }
+ assert.equal(calls[1].mib,8);assert.equal(calls[1].name,'reader');
+ assert.ok(await d.locator('[data-info]').innerText().then(s=>s.includes('trash')));
+ assert.ok(await d.locator('[data-sync-now]').isHidden());
+});
+
+test('Cloud library filters copies and identifies trash without exposing a link',async t=>{
+ const {page,d,open}=await vpsOwner(t,[vpsFolder(1),vpsFolder(2,{trashUntil:1900000000})]);
+ await page.setViewportSize({width:320,height:640});await open();await d.locator('[data-tab=library]').click();
+ const entries=d.locator('[data-copy-index]');
+ assert.equal(await entries.count(),2);
+ await d.locator('[name=findCopy]').fill('docs1');
+ assert.equal(await entries.count(),1);
+ await d.locator('[name=findCopy]').fill('');
+ await d.locator('[name=copyOrder]').selectOption('trash');
+ assert.equal(await entries.count(),1);
+ assert.ok(await d.evaluate(x=>x.scrollWidth<=x.clientWidth+1));
+ await entries.click();assert.ok((await d.locator('[data-info]').innerText()).includes('trash'));
+ assert.ok(await d.locator('[data-renew]').isHidden());
+});

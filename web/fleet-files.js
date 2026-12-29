@@ -52,7 +52,7 @@ const fleetFiles=(()=>{
   const saveText=t('Изменения сохранены.','Changes saved.');
   const receivers=peerCall?peers.filter(p=>p.id!==node.id):[];
   const usbTitle=t('Копировать на USB','Copy to USB');
-  const canCopy=r=>receivers.length>0&&(r.dir||Number.isSafeInteger(r.size)&&r.size>=0&&r.size<=64*1024**3);
+  const canCopy=r=>receivers.length>0&&(r.dir||Number.isSafeInteger(r.size)&&r.size>=0&&r.size<=2**40);
   root.innerHTML=`<section id="usb-manager">
    <div class="section-heading"><h2>${fleetOnly?'<bdi>'+E(node.name||node.ip)+'</bdi>':t('Файлы USB','USB files')}</h2><div class="actions">
     ${replicas?button('replicas',copies):''}
@@ -108,7 +108,7 @@ const fleetFiles=(()=>{
    const active=()=>current()&&copyTrack===track;
    const denied=t('Проверьте доступ «USB и Taildrop» на обоих роутерах. Получателю нужен доступ к источнику.','Check USB and Taildrop permissions on both routers. The recipient needs access to the source.');
    const status={
-    copied:t('Копирование завершено.','Copy complete.'),stopped:t('Копирование остановлено.','Copy stopped.'),
+    partial:t('Копирование завершено с пропусками.','Copy finished with skipped items.'),copied:t('Копирование завершено.','Copy complete.'),stopped:t('Копирование остановлено.','Copy stopped.'),
     denied,exists:t('Такое имя уже занято.','This name is already in use.'),full:t('Недостаточно места на накопителе.','Not enough space on the drive.'),
     failed:t('Копирование прервано. Проверьте соединение, права и файлы на диске.','Copy failed. Check connectivity, permissions and files on the drive.')
    };
@@ -122,7 +122,7 @@ const fleetFiles=(()=>{
     progress.textContent=Object.hasOwn(status,result)?status[result]:unknown;
     box.classList.toggle('warn',result!=='copied');
     actions.replaceChildren();
-    if(destination&&result==='copied'){
+    if(destination&&(result==='copied'||result==='partial')){
      actions.innerHTML=button('show-copy',t('Открыть папку','Open folder'),'text-link');
      b(actions,'show-copy').onclick=()=>showFolder(receiver,destination);
     }
@@ -152,11 +152,14 @@ const fleetFiles=(()=>{
    draw(job);
   }
 
-  function copyUSB(row,disk,preset){
+  function copyUSB(row,disk,preset,group=null){
    if(!canCopy(row)||preset&&!receivers.includes(preset)||!current()||busy||dialog.open||volume!==disk.id)return;
    if(copyTrack){say(t('Дождитесь завершения текущего копирования.','Wait for the current copy to finish.'),true);return}
-   const item={volume:disk.id,path:join(dir,row.name),stamp:row.stamp,directory:!!row.dir,size:row.dir?0:row.size};
-   const area=extraBox(usbTitle,'/'+item.path);
+   const rows=group||[row];
+   if(group&&(group.length<2||group.length>8||group.some(x=>x.dir||!canCopy(x))))return;
+   const items=rows.map(x=>({volume:disk.id,path:join(dir,x.name),stamp:x.stamp,directory:!!x.dir,size:x.dir?0:x.size}));
+   const total=items.reduce((sum,x)=>sum+x.size,0);
+   const area=extraBox(usbTitle,group?t('Файлов','Files')+' · '+items.length:'/'+items[0].path);
    if(!area)return;
    const active=()=>selectors()&&area.isConnected;
    const cancel=b(dialog,'cancel');
@@ -171,7 +174,8 @@ const fleetFiles=(()=>{
     </select></label>
     <label>${t('Накопитель USB','USB drive')}<select data-ff="destination" disabled><option value="">—</option></select></label></div>
     <div data-ff="folders"></div><div data-ff="copy-summary" class="ff-copy-summary" hidden></div>
-    <p class="muted small">${row.dir?t('До 512 видимых элементов, всего до 64 ГиБ. Скрытые и служебные файлы пропускаются.','Up to 512 visible items and 64 GiB total. Hidden and system files are skipped.'):bytes(row.size)}
+    <p class="muted small">${row.dir?t('До 512 видимых элементов, всего до 1 ТиБ. Скрытые и служебные файлы пропускаются.','Up to 512 visible items and 1 TiB total. Hidden and system files are skipped.'):bytes(total)}
+     ${group?t('До двух одновременных передач. Порядок можно изменить в разделе «Очереди».','Up to two concurrent transfers. Change the order under Queues.'):''}
      ${t('Оригинал сохранится. Совпадающие имена не заменяются. Получателю нужен доступ «USB и Taildrop» на исходном роутере.','The original stays in place. Existing names are never replaced. The source must grant USB and Taildrop access to the recipient.')}</p>`;
    const receiver=b(area,'receiver'),drive=b(area,'destination'),folders=b(area,'folders'),review=b(area,'copy-summary');
    let serial=0,selection=null;
@@ -194,10 +198,10 @@ const fleetFiles=(()=>{
      dirs.forEach((x,i)=>b(folders,'dir'+i).onclick=()=>browse(join(s.path,x.name)));
      bindNav(folders,s,browse);
      review.innerHTML=`<strong>${t('Куда сохранить','Save as')}</strong><bdi>${E(format(target))} · ${E(dest.name)}</bdi>
-      <bdi dir="ltr">${E('/'+join(s.path,row.name))}</bdi>${Number.isFinite(s.free)?`<small>${t('Свободно','Free')} · ${bytes(s.free)}</small>`:''}`;
+      ${rows.map((entry,i)=>`<bdi dir="ltr">${group?(i+1)+'. ':''}${E('/'+join(s.path,entry.name))}</bdi>`).join('')}${Number.isFinite(s.free)?`<small>${t('Свободно','Free')} · ${bytes(s.free)}</small>`:''}`;
      review.hidden=false;
-     if(s.entries.some(x=>x.name===row.name))return alert(t('Такое имя уже занято. Выберите другую папку.','This name is already in use. Choose another folder.'));
-     if(!row.dir&&Number.isFinite(s.free)&&s.free<row.size)return alert(t('Недостаточно места.','Not enough free space.'));
+     if(s.entries.some(x=>rows.some(r=>r.name===x.name)))return alert(t('Такое имя уже занято. Выберите другую папку.','This name is already in use. Choose another folder.'));
+     if(!row.dir&&Number.isFinite(s.free)&&s.free<total)return alert(t('Недостаточно места.','Not enough free space.'));
      selection={target,volume:id,path:s.path,stamp:s.directory_stamp};
      submit.disabled=false;
     }catch{if(active()&&seq===serial)folders.textContent=failed}
@@ -226,7 +230,7 @@ const fleetFiles=(()=>{
     if(target!==receivers[receiver.value]||id!==drive.value)return;
     busy=true;submit.disabled=cancel.disabled=receiver.disabled=drive.disabled=true;
     let result;
-    try{result=await peerCall(target,{action:'usb-copy',source:node.id,item,volume:id,path,stamp,confirm:true})}
+    try{result=await peerCall(target,{...(group?{action:'usb-copy-batch',items}:{action:'usb-copy',item:items[0]}),source:node.id,volume:id,path,stamp,confirm:true})}
     catch{}finally{busy=false}
     if(!active())return;
     close();
@@ -291,8 +295,10 @@ const fleetFiles=(()=>{
    }
    const enter=(p,page=0)=>{dir=p;offset=page;void load()};
    const entries=s.entries||[];
-   content.insertAdjacentHTML('beforeend',nav(s,disk.base)+`<div class="fm-list">
-    ${entries.map((r,i)=>`<div class="fm-row" data-ff-row="${i}"><div class="fm-item"><div>
+   const multiple=entries.filter(x=>!x.dir&&canCopy(x)).length>1;
+   content.insertAdjacentHTML('beforeend',nav(s,disk.base)+(multiple?`<div class="actions"><label class="fm-resume"><input type="checkbox" data-ff="select-batch">${t('Выбрать файлы','Select files')}</label>
+     <button type="button" class="primary" data-ff="batch-copy" hidden disabled>${usbTitle}</button></div>`:'')+`<div class="fm-list">
+    ${entries.map((r,i)=>`<div class="fm-row" data-ff-row="${i}"><div class="fm-item">${multiple&&!r.dir&&canCopy(r)?`<label class="fm-resume" hidden><input type="checkbox" data-ff="batch-file" data-index="${i}" aria-label="${E(r.name)}"></label>`:''}<div>
      ${r.dir?button('open',`<bdi>${E(r.name)}</bdi>`,'text-link'):`<bdi>${E(r.name)}</bdi>`}
      <small class="muted">${r.dir?t('Папка','Folder'):bytes(r.size)}</small></div></div>
      <div class="actions">${r.dir||fleetOnly&&(peers.length<2||r.size>2147483648)?'':button('send',fleetOnly?'Taildrop':t('Отправить','Send'),'text-link')}
@@ -303,6 +309,20 @@ const fleetFiles=(()=>{
     (fleetOnly?'':`<p class="muted small">${t('Файл отправляется с выбранного роутера прямо во входящие Taildrop получателя. До 2 ГиБ.','Files go directly from this router to the recipient’s Taildrop inbox. Up to 2 GiB.')}</p>`));
    guard('mkdir',()=>prompt('mkdir',{}));
    bindNav(content,s,enter);
+   if(multiple){
+    const select=b(content,'select-batch'),send=b(content,'batch-copy'),inputs=[...content.querySelectorAll('[data-ff=batch-file]')];
+    const chosen=()=>inputs.filter(x=>x.checked).map(x=>entries[Number(x.dataset.index)]);
+    const update=()=>{
+     if(!select.checked)for(const x of inputs)x.checked=false;
+     const count=chosen().length;
+     for(const x of inputs){x.closest('label').hidden=!select.checked;x.disabled=count>=8&&!x.checked}
+     send.hidden=!select.checked;send.disabled=count<2||count>8;
+     send.textContent=usbTitle+' · '+count+' / 8';
+    };
+    select.onchange=update;
+    for(const x of inputs)x.onchange=update;
+    send.onclick=()=>{const group=chosen();if(!send.disabled&&select.checked)copyUSB(group[0],disk,undefined,group)};
+   }
    for(const el of content.querySelectorAll('[data-ff-row]')){
     const r=entries[Number(el.dataset.ffRow)];
     if(r.dir)b(el,'open').onclick=()=>enter(join(dir,r.name));
@@ -423,7 +443,7 @@ const fleetFiles=(()=>{
    if(!area)return;
    const active=()=>selectors()&&area.isConnected;
    const rpc=p=>call(p,'replicas');
-   const until=stamp=>new Date(stamp*1000).toLocaleString(panelLocale);
+   const until=stamp=>stamp===0?t('Бессрочно','No expiry'):new Date(stamp*1000).toLocaleString(panelLocale);
    let entries=[];
    if(!row){
     try{entries=(await rpc({action:'view'})).copies||[]}catch{if(active()){area.textContent='';alert(failed)}return}
@@ -434,7 +454,7 @@ const fleetFiles=(()=>{
     <p class="note warn">${t('Пароль загрузки будет передан выбранному роутеру. Используйте только доверенный роутер и свой сервер tsk-replica.','The selected router receives your publisher password. Use only a trusted router and your own tsk-replica server.')}</p>
     ${row?`<label>${t('Адрес службы HTTPS','Service HTTPS origin')}<input type="url" required name="base" placeholder="https://files.example.org"></label>
      <label>${t('Срок в днях','Days')}<input type="number" min="1" max="30" name="days" required value="7"></label>
-     <p class="small">${t('До 8 ГиБ. Файл отправляется по HTTPS и хранится на сервере без дополнительного шифрования. У копии отдельный пароль. Отзыв основной ссылки не удалит копию. При наличии дополнительных логинов или ограничений публикация недоступна.','Up to 8 GiB. HTTPS transfer, no additional encryption at rest. The copy has a separate password and survives revocation of the main link. Extra logins or limits prevent copying.')}</p>`:
+     <p class="small">${t('До 64 ГиБ с tsk-replica 11.5 или новее, до 8 ГиБ с ранними версиями. Файл отправляется по HTTPS и хранится на сервере без дополнительного шифрования. У копии отдельный пароль. Отзыв основной ссылки не удалит копию. При наличии дополнительных логинов или ограничений публикация недоступна.','Up to 64 GiB with tsk-replica 11.5 or later, 8 GiB on older servers. HTTPS transfer, no additional encryption at rest. The copy has a separate password and survives revocation of the main link. Extra logins or limits prevent copying.')}</p>`:
      `<label>${t('Копия на VPS','VPS copy')}<select name="item">${entries.map((r,i)=>`<option value="${i}">${E(r.file)} · ${E(r.base)} · ${E(until(r.until))}</option>`).join('')}</select></label>
       <p data-ff="replica-url"></p>`}
     <label>${t('Пароль загрузки VPS','VPS publisher password')}<input type="password" name="password" autocomplete="new-password" minlength="32" maxlength="128" required></label>
@@ -443,11 +463,15 @@ const fleetFiles=(()=>{
    const form=area.querySelector('form'),fields=form.elements;
    if(!row){
     const show=()=>{
-     const r=entries[+fields.item.value];
-     b(area,'replica-url').textContent=r.verified?r.base+'/tsk-download/'+r.id:t('Получение не подтверждено. Можно повторить удаление.','Upload unconfirmed. You may retry deletion.');
+     const r=entries[+fields.namedItem('item').value];
+     const live=r.verified===true&&!r.pending&&!r.cloudPending&&!r.trashUntil&&Number.isSafeInteger(r.until)&&(r.until===0||r.until>Date.now()/1000);
+     b(area,'replica-url').textContent=live?r.base+'/tsk-download/'+r.id+(r.folder||r.catalog?'?browse=1':''):
+      r.cloudPending?t('Проверьте доступ в разделе «Облако» на этом роутере.','Verify access in Cloud on this router.'):
+      r.trashUntil?t('В корзине до ','In trash until ')+until(r.trashUntil):
+      t('Передача не подтверждена или срок истёк.','Unconfirmed or expired.');
      fields.confirmed.checked=false;fields.password.value='';
     };
-    fields.item.onchange=show;show();
+    fields.namedItem('item').onchange=show;show();
    }
    form.oninput=e=>{if(e.target!==fields.confirmed)fields.confirmed.checked=false};
    decorateFields(form);
@@ -456,7 +480,7 @@ const fleetFiles=(()=>{
     if(!active()||busy||!form.reportValidity())return;
     const password=fields.password.value;
     const req=row?{action:'create',id:row.id,revision,base:fields.base.value,days:+fields.days.value,password,confirm:true}:
-     {action:'delete',id:entries[+fields.item.value].id,password,confirm:true};
+     {action:'delete',id:entries[+fields.namedItem('item').value].id,password,confirm:true};
     fields.password.value='';
     busy=true;b(dialog,'cancel').disabled=true;area.textContent=waiting;
     let clear;
@@ -689,7 +713,7 @@ const fleetFiles=(()=>{
  function all(root,{peers,ready,owner,alive,call}){
   const sections={
    manager:t('Файловый менеджер','File manager'),search:t('Поиск файлов','Find files'),
-   links:t('Публичные ссылки','Public links'),storage:t('Накопители','Drives')
+   queues:t('Очереди','Queues'),links:t('Публичные ссылки','Public links'),storage:t('Накопители','Drives')
   };
   const eligible=peer=>ready&&peer.online&&peer.status==='ready'&&peer.extras?.files&&['view','wake','update','manage','admin'].includes(peer.role);
   const local=peers[0],routers=peers.filter(eligible);
@@ -730,6 +754,7 @@ const fleetFiles=(()=>{
    if(view==='search'){search(request,valid,controller.signal);return}
    if(view==='links'){void catalog(request,valid);return}
    if(view==='storage'){void storage(request,valid);return}
+   if(view==='queues'){void queues(request,valid,controller.signal);return}
    selected=node;
    workspace.innerHTML=`<div class="ff-routers" role="group" aria-label="${t('Роутер','Router')}">
     ${peers.map((p,i)=>`<button type="button" class="ff-router" data-ff-router="${i}" aria-pressed="${p===node}" ${eligible(p)?'':'disabled'}>
@@ -774,6 +799,55 @@ const fleetFiles=(()=>{
    manager=mount(area,{node:source,peers:routers,advanced:advanced(node),alive:valid,initial,
     publications:!!initial.link,fleetOnly:true,drag:routers.length>1?drag:undefined,call:(p,k)=>request(node,p,k),
     peerCall:request,showFolder:(receiver,initial)=>show('manager',receiver,initial)});
+  }
+  // Only jobs started by this router are visible, even with USB permission.
+  async function queues(request,valid,signal){
+   const states={idle:t('Нет заданий','Idle'),copying:t('Копирование','Copying'),waiting:t('В очереди','Queued'),skipped:t('Пропущено','Skipped'),
+    partial:t('Завершено с пропусками','Finished with skipped items'),copied:t('Скопировано','Copied'),failed:t('Ошибка','Failed'),stopped:t('Остановлено','Stopped'),denied:t('Доступ закрыт','Access denied'),
+    exists:t('Имя занято','Name in use'),full:t('Недостаточно места','Not enough space'),unknown:t('Проверьте результат','Check result')};
+   const label=key=>Object.hasOwn(states,key)?states[key]:missing;
+   workspace.innerHTML=`<div class="section-heading"><h3>${t('Копирование между роутерами','Router-to-router copies')}</h3>${button('reload',t('Обновить','Refresh'))}</div>
+    <p class="muted small">${t('Здесь показано последнее задание с этой панели для каждого получателя. Номера файлов соответствуют порядку при подтверждении. Уже сохранённые файлы останутся на диске.','Last job from this panel per destination. File numbers match the confirmation order. Completed files stay on disk.')}</p>
+    <div data-ff="disks"></div>`;
+   b(workspace,'reload').onclick=()=>show('queues');
+   const boxes=b(workspace,'disks');
+   for(const node of peers){
+    if(!valid())return;
+    const block=document.createElement('section');
+    boxes.append(block);
+    block.innerHTML=`<h3><bdi>${E(format(node))}</bdi></h3><div role="status">${eligible(node)?waiting:unavailable(node)}</div>`;
+    if(!eligible(node))continue;
+    const area=block.lastElementChild;
+    let timer,seq=0;
+    signal.addEventListener('abort',()=>clearTimeout(timer),{once:true});
+    const render=async(command={action:'usb-copy-queue'})=>{
+     const tag=++seq;
+     clearTimeout(timer);
+     if(!valid())return;
+     if(command.confirm)area.textContent=waiting;
+     let job;
+     try{job=await request(node,command)}catch{}
+     if(!valid()||seq!==tag)return;
+     if(!job||command.confirm&&job.id!==command.id){area.textContent=command.confirm?unknown:missing;return}
+     const busy=job.status==='copying'&&typeof job.id==='string'&&job.id;
+     const formatted=x=>Number.isSafeInteger(x)&&x>=0?bytes(x):'—';
+     const items=Array.isArray(job.items)?job.items.slice(0,8):[];
+     area.innerHTML=`<div class="section-heading"><span>${label(job.status)}${job.id?' · '+formatted(job.received)+(job.total>0?' / '+formatted(job.total):''):''}</span>
+      ${busy?button('stop-copy',t('Остановить','Stop'),'text-link'):''}</div>`+
+      items.map((item,i)=>`<div class="section-heading"><span>№ ${Number(item.position)} · ${label(item.status)}</span>
+       ${busy&&item.status==='waiting'?`<div class="actions">${button('first'+i,t('Следующим','Move up'),'text-link')}${button('skip'+i,t('Пропустить','Skip'),'text-link')}</div>`:''}</div>`).join('');
+     if(!busy)return;
+     const change=(action,position)=>void render({action:'usb-copy-'+action,id:job.id,confirm:true,...(position?{position}:{})});
+     b(area,'stop-copy').onclick=()=>change('stop');
+     items.forEach((item,i)=>{
+      if(item.status!=='waiting')return;
+      b(area,'first'+i).onclick=()=>change('first',item.position);
+      b(area,'skip'+i).onclick=()=>change('skip',item.position);
+     });
+     timer=setTimeout(()=>void render(),5000);
+    };
+    await render();
+   }
   }
   // Aggregate only confirmed volumes. Available space can be smaller than
   // capacity minus used space because of filesystem reservations.

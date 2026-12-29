@@ -30,12 +30,12 @@ async function fixture(t,width,lang){
    case '/api/update-notices':return send({client:{status:'ok'},panel:{status:'ok'}});
    case '/api/monitor/history':{
     assert.equal(url.searchParams.get('period'),'paths');
-    return send({epoch:'one',from:'self',at:1700000000,partial:true,rows:state.localHistory||[]});
+    return send({epoch:'one',from:'self',at:1700000000,partial:true,rows:state.localHistory||[],sites:state.sites,saved:state.saved,restored:state.saved?3:0});
    }
    case '/api/fleet':{
     state.remote.push('find');
     const row={online:true,status:'ready',role:'admin',extras:{topology:true,activePath:true}};
-    return send({self:{id:'self'},ready:true,realm:'network',peers:[{...row,id:'p0'},{...row,id:'p1',role:'view'},{...row,id:'p2',extras:undefined},{...row,id:'p3'},{...row,id:'p4'},{...row,id:'p5',status:'locked'},{...row,id:'p6',extras:{probe:true}}]});
+    return send({self:{id:'self'},ready:true,realm:'network',peers:[{...row,id:'p0'},{...row,id:'p1',role:'view'},{...row,id:'p2',extras:undefined},{...row,id:'p3'},{...row,id:'p4'},{...row,id:'p5',status:'locked'},{...row,id:'p6',extras:{probe:true}},...(state.extra||[]).map(id=>({...row,id}))]});
    }
    case '/api/fleet-extra':{
     assert.equal(q.method(),'POST');assert.equal(q.headers()['x-csrf-token'],'test');
@@ -93,6 +93,37 @@ test('Topology history groups duplicate losses, compares routers and signs out s
  await p.getByText(/Reports · 1/).waitFor();
  assert.equal(await p.locator('.topo-match').count(),0);
  assert.match(await p.innerText('#topo-history-status'),/Some panels unavailable/);
+});
+for(const [width,lang] of [[320,'ru'],[1440,'en']])test('Combined timeline includes sites beyond eight, narrows events and shows measured local traffic '+lang,async t=>{
+ const {p,state}=await fixture(t,width,lang);
+ state.extra=Array.from({length:9},(_,i)=>'p'+(i+8));
+ state.saved=true;
+ state.sites=[{id:'p0',rx:1250000,tx:625000,seconds:960,attempts:5,loss:20,latency:17},
+  {id:'p1',rx:0,tx:0,seconds:180},{id:'p5',rx:7777777,tx:111111,seconds:300}];
+ state.localHistory=[{id:'self',at:1699999900,before:'online',after:'offline',hint:'uplink'}];
+ state.remoteHistory=[{id:'p1',at:1699999890,before:'online',after:'offline'},{id:'p2',at:1699999870,before:'derp',after:'direct'}];
+ await p.click('#topo-history');
+ await p.waitForSelector('#topo-history-body table');
+ assert.equal(state.remote.length,11);
+ assert.ok(state.remote.slice(1).every(req=>req.params.action==='history'));
+ assert.match(await p.innerText('#topo-history-status'),/Восстановлено на этом роутере · 3|Restored locally · 3/);
+ const table=p.locator('#topo-history-body table');
+ assert.equal(await table.locator('tbody tr').count(),13);
+ assert.match(await table.innerText(),/10 (Мбит\/с|Mbps)/);
+ assert.match(await table.innerText(),/20% \/ 5/);
+ assert.doesNotMatch(await table.innerText(),/Device <img> 5/);
+ assert.match(await p.innerText('[data-log]'),/Внешнее подключение|internet uplink/);
+ assert.match(await p.innerText('[data-log]'),/Сам узел|The device/);
+ await p.selectOption('[data-observer]','p16');
+ await p.selectOption('[data-kind]','switch');
+ assert.equal(await p.locator('.topo-event').count(),1);
+ assert.match(await p.innerText('[data-log]'),/DERP → Direct/);
+ await p.selectOption('[data-observer]','self');
+ assert.equal(await p.locator('.topo-event').count(),0);
+ assert.equal(await p.locator('#topo-history-body img').count(),0);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await p.evaluate(()=>{data.tailscale.monitor_epoch='other';topologyPanel.tick()});
+ assert.equal(await p.locator('#topo-history-body table').count(),0);
 });
 for(const [width,lang] of [[320,'ru'],[390,'en']])test('Map only loads shared paths from an authorized observer '+lang,async t=>{
  const {p,state}=await fixture(t,width,lang);

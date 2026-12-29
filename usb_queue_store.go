@@ -214,7 +214,7 @@ func (a *App) saveUSBQueue(session *Session, v usbVolume, p M, realm, file strin
 			peer := obj.(M)
 			item := M{"action": "fetch", "volume": v.ID, "path": gs(p, "path"), "name": path.Base(gs(peer, "path")), "peer": peer}
 			_, ok := nativeInteger(peer["size"], 1, int(usbPeerMax))
-			admission.entries = append(admission.entries, usbQueueRecord(item, tasks[i].kind, restart && ok))
+			admission.entries = append(admission.entries, usbQueueRecord(item, tasks[i].kind, restart && (ok || tasks[i].kind == "folder")))
 		}
 	} else {
 		task, err := a.queueTask(session, v, p, realm)

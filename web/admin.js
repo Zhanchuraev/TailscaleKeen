@@ -65,13 +65,16 @@ const networkAdmin=(()=>{
   try{return new URL(data?.tailscale?.prefs?.ControlURL).origin}catch{return ''}
  }
  const sameProfile=(a,b)=>a?.server===b?.server&&a?.provider===b?.provider&&a?.control===b?.control;
- function checkedProfile({provider,server,savedToken,control,auto}={}){
+ function checkedProfile({provider,server,savedToken,control,auto,rotation}={}){
   try{
    if(!sealed(savedToken)||typeof server!=='string'||server.length>280||typeof control!=='string'||control.length>280)return null;
    const url=new URL(server);
    if(provider==='tailscale'?server!==cloud:provider!=='headscale'||url.protocol!=='https:'||
       url.origin!==server||!allowedHost(url.hostname)||(url.port&&url.port!=='8443'))return null;
-   return {provider,server,savedToken,control,auto:auto===true};
+   const entry={provider,server,savedToken,control,auto:auto===true};
+   if(provider==='headscale'&&sealed(rotation?.sealed)&&rotation.sealed!==savedToken&&Number.isSafeInteger(rotation.at)&&rotation.at>0&&rotation.at<8640000000000000)
+    entry.rotation={sealed:rotation.sealed,at:rotation.at};
+   return entry;
   }catch{return null}
  }
  function profiles(){
@@ -100,7 +103,9 @@ const networkAdmin=(()=>{
  }
  function writeSaved({provider,server,savedToken},auto,control=activeControl()){
   const entry=checkedProfile({provider,server,savedToken,auto,control});
-  return !!entry&&storeProfiles([entry,...profiles().filter(v=>!sameProfile(v,entry))]);
+  const all=profiles(),old=all.find(v=>sameProfile(v,entry));
+  if(old&&old.savedToken===savedToken&&old.rotation)entry.rotation=old.rotation;
+  return !!entry&&storeProfiles([entry,...all.filter(v=>!sameProfile(v,entry))]);
  }
  function pauseSaved(){
   const entry=readSaved();
@@ -436,19 +441,93 @@ const networkAdmin=(()=>{
    const el=$('#admin-status',root);
    if(el){el.textContent=text;el.classList.toggle('error',bad)}
   }
+  // Pending replacements are sealed for this panel origin, login and API
+  // origin. Never send them with a normal command or mix two credentials.
+  function rotationProfile(){
+   const v=readSaved();
+   return owner.role==='owner'&&login?.provider==='headscale'&&login.savedToken&&v?.savedToken===login.savedToken&&v.control===activeControl()&&v.server===login.server?v:null;
+  }
+  async function rotationProbe(entry,candidate){
+   if(flight||!connected()||!allowedPanel()||deadline<=Date.now()||entry.savedToken!==rotationProfile()?.savedToken)throw Error();
+   renew();
+   const c=flight=new AbortController(),timeout=setTimeout(()=>c.abort(),45000);
+   try{
+    const reply=await api('/api/admin',{provider:'headscale',server:entry.server,action:'list',...candidate},c.signal);
+    if(!connected()||!Array.isArray(reply?.users)||!Array.isArray(reply.devices)||reply.warning||reply.saveFailed)throw Error();
+    return reply;
+   }finally{clearTimeout(timeout);if(flight===c)flight=null}
+  }
+  function storeRotation(entry,next){
+   const active=rotationProfile();
+   if(!active||active.savedToken!==entry.savedToken||entry.rotation?.sealed!==active.rotation?.sealed||entry.rotation?.at!==active.rotation?.at)return false;
+   const changed={...active,rotation:next};
+   if(!storeProfiles([changed,...profiles().slice(1)]))return false;
+   const written=rotationProfile();
+   return !!written&&written.rotation?.sealed===next?.sealed&&written.rotation?.at===next?.at;
+  }
+  const rotationTitle=t('Замена API-токена','API token rotation');
+  function rotationForm(){
+   const entry=rotationProfile();
+   if(!entry||flight)return;
+   const pending=entry.rotation;
+   openEditor(rotationTitle,`<form id="rotation-form" autocomplete="off">
+    <p>${E(entry.server)}</p>
+    <p>${t('Проверим новый токен сейчас и при первом входе или обновлении списка после указанного времени в этом браузере. При ошибке останется прежний токен.','We check the new token now and on the first sign-in or list refresh after the chosen time in this browser. On failure the current token stays in use.')}</p>
+    <p class="note warn">${t('Ключи на сервере и задания роутера сохраняются. Перед отзывом старого ключа проверьте доступ и перенесите задания.','Server keys and router tasks stay unchanged. Verify access and migrate tasks before revoking the old key.')}</p>
+    ${pending?`<p>${t('Запланировано','Scheduled')} · ${E(new Date(pending.at).toLocaleString())}</p>`:
+     password('replacement',t('Новый API-токен','New API token'))+`<label>${t('Дата и время на этом устройстве','Date and time on this device')}<input type="datetime-local" required id="rotation-at"></label>`}
+    <div class="dialog-actions"><button type="submit" class="primary">${pending?t('Отменить замену','Cancel rotation'):t('Проверить и запланировать','Verify and schedule')}</button>
+    ${actionButton('admin-cancel',uiText('Отмена'))}</div></form>`);
+   const form=$('#rotation-form'),err=$('#admin-editor-error');
+   $('#admin-cancel').onclick=()=>dialog.close();
+   form.onsubmit=async e=>{
+    e.preventDefault();
+    if(flight||!form.isConnected)return;
+    form.inert=true;
+    try{
+     let next;
+     if(!pending){
+      const at=new Date($('#rotation-at').value).getTime();
+      if(!Number.isFinite(at)||at<=Date.now()){err.textContent=t('Укажите будущее время.','Choose a future time.');return}
+      const token=$('#admin-replacement').value.trim();clear(form);
+      const result=await rotationProbe(entry,{token,replaces:entry.savedToken,remember:true});
+      if(!form.isConnected||!sealed(result.savedToken)||result.savedToken===entry.savedToken||result.savedToken===token)throw Error();
+      next={at,sealed:result.savedToken};
+     }
+     if(!storeRotation(entry,next))throw Error();
+     dialog.close();status(next?t('Токен проверен. Замена запланирована.','Token verified. Rotation scheduled.'):t('Замена отменена.','Rotation cancelled.'));
+    }catch{err.textContent=t('Не удалось сохранить изменение. Проверьте другой токен и текущий профиль.','Could not save this change. Check the replacement token and current profile.')}
+    finally{form.inert=false}
+   };
+  }
   async function refreshList(saved=false){
    if(flight)return;
    const owner=login,reload=$('#admin-refresh',root);
    if(reload)reload.disabled=true;
    status(uiText('Загрузка…'));
    try{
-    const result=await send('list');
+    let result,notice='';
+    const currentRotation=rotationProfile();
+    if(!saved&&currentRotation?.rotation&&currentRotation.rotation.at<=Date.now()){
+     try{
+      const savedToken=currentRotation.rotation.sealed;
+      const tested=await rotationProbe(currentRotation,{savedToken});
+      const current=rotationProfile();
+      if(!current||current.rotation?.sealed!==savedToken||current.rotation.at!==currentRotation.rotation.at||
+       !storeProfiles([{...current,savedToken,rotation:undefined},...profiles().slice(1)]))throw Error();
+      owner.savedToken=savedToken;result=tested;
+      notice=t('Подключение с новым токеном проверено. Токен профиля заменён.','New connection verified. Profile token replaced.');
+     }catch{
+      if(!connected()||owner!==login)return;
+      notice=t('Замена отложена. Проверьте новый токен. Используется прежний.','Rotation deferred. Verify the new token. The previous token is still in use.');
+     }
+    }
+    if(!result)result=await send('list');
     if(!connected()||owner!==login)return;
     if(!Array.isArray(result?.devices)||!Array.isArray(result?.users))throw Error(t('Сервер не вернул список устройств.','Server did not return a device list.'));
     for(const node of result.devices){
      for(const key of ['ips','advertised','approved','tags'])if(!Array.isArray(node[key]))node[key]=[];
     }
-    let notice='';
     if(!state&&owner.remember){
      delete owner.remember;
      if(!result.saveFailed&&sealed(result.savedToken)&&result.savedToken!==owner.token){
@@ -467,7 +546,7 @@ const networkAdmin=(()=>{
     delete result.savedToken;
     state=result;stale=false;snapshot=new Date().toISOString();
     dashboard();
-    if(notice)toast(notice,true);
+    if(notice){if(result&&currentRotation?.rotation&&!rotationProfile()?.rotation)status(notice);else toast(notice,true)}
     if(saved)status(t('Изменения применены. Список обновлён.','Changes applied. List refreshed.'));
    }catch(error){
     if(!connected()||owner!==login)return;
@@ -1599,7 +1678,7 @@ const networkAdmin=(()=>{
       const values=rules?[
        summary(v.src)==='*'?t('Все источники','All sources'):summary(v.src),
        summary(v.dst)==='*:*'?t('Все адреса и порты','All addresses and ports'):summary(v.dst),
-       summary(v.ip||v.proto||t('По умолчанию','Default'))
+       summary(v.ip||v.proto||t('По умолчанию','Default'))+(v.via?' · via '+summary(v.via):'')
       ]:[exit?'Exit Node':k,summary(v)];
       const controls=`<div class="actions"><button type="button" class="text-link" data-policy-edit="${index}">${t('Изменить','Edit')}</button>
        ${rules&&policyRule(v,kind==='acls')?`<button type="button" class="text-link" data-policy-copy="${index}">${t('Дублировать','Duplicate')}</button>`:''}
@@ -1645,6 +1724,7 @@ const networkAdmin=(()=>{
    const owners=users.concat(named(Object.keys(all.groups||{})));
    if(type==='owners')return owners;
    const tags=new Set([...Object.keys(all.tagOwners||{}),...state.devices.flatMap(n=>n.tags)]);
+   if(type==='via')return named([...tags]);
    const selectors=owners.concat(named([...tags]));
    return type==='approvers'?selectors:selectors.concat(named(Object.keys(all.hosts||{})),devices);
   }
@@ -1652,7 +1732,7 @@ const networkAdmin=(()=>{
    autocapitalize="off" maxlength="255" placeholder="${E(placeholder)}" value="${E(value)}" ${fixed?'readonly':''}></label>`;
   function policySelectors(name,label,type,placeholder,values,all){
    const options=policyOptions(all,type);
-   const field=type==='host'?policyInput(name,label,placeholder,values[0]):`<label>${label}<textarea id="policy-${name}" required spellcheck="false" dir="ltr"
+   const field=type==='host'?policyInput(name,label,placeholder,values[0]):`<label>${label}<textarea id="policy-${name}" ${type==='via'?'':'required'} spellcheck="false" dir="ltr"
     autocomplete="off" autocapitalize="off" placeholder="${E(placeholder)}">${E(values.join('\n'))}</textarea></label>`;
    return `<div class="policy-selectors">${field}${options.length?`<label>${t('Выбрать из сети','Choose from network')}
     <select data-policy-picker="${name}"><option value="">${t('Выберите запись','Select an entry')}</option>
@@ -1660,7 +1740,7 @@ const networkAdmin=(()=>{
   }
   function policyRule(v,acl){
    if(!v)return {src:[],dst:[],proto:'tcp',ports:''};
-   const fields=acl?['action','proto','src','dst']:['src','dst','ip'];
+   const fields=acl?['action','proto','src','dst']:['src','dst','ip','via'];
    const list=a=>Array.isArray(a)&&a.length&&a.every(x=>typeof x==='string'&&!/[\s,]/.test(x));
    if(!Object.keys(v).every(k=>fields.includes(k))||!list(v.src)||!Array.isArray(v.dst)||!v.dst.length)return;
    if(acl){
@@ -1671,19 +1751,20 @@ const networkAdmin=(()=>{
     return {src:v.src,dst,proto:v.proto||'',ports};
    }
    if(!list(v.dst)||!Array.isArray(v.ip)||!v.ip.length||v.ip.length>16)return;
+   if('via' in v&&(!list(v.via)||v.via.some(x=>!/^tag:[a-zA-Z][a-zA-Z0-9-]*$/.test(x))))return;
    const ports=[];
    for(const selector of v.ip){
-    const match=typeof selector==='string'&&/^(?:(tcp|udp):)?([*\d,-]+)$/.exec(selector);
+    const match=typeof selector==='string'&&/^(?:(tcp|udp|sctp):)?([*\d,-]+)$/.exec(selector);
     if(!match)return;
     ports.push({proto:match[1]||'',ports:match[2]});
    }
-   return {src:v.src,dst:v.dst,...ports[0],extra:ports.slice(1)};
+   return {src:v.src,dst:v.dst,via:v.via,...ports[0],extra:ports.slice(1)};
   }
   function protocolRow(proto,ports,id){
    const suffix=id?'-'+id:'';
    return `<section data-policy-service="${id}">
     <div class="policy-pair"><label>${t('Протокол','Protocol')}<select id="policy-proto${suffix}">
-     ${['tcp','udp',''].map(v=>`<option value="${v}" ${v===proto?'selected':''}>${v.toUpperCase()||t('По умолчанию','Default')}</option>`).join('')}</select></label>
+     ${(policy.kind==='grants'?['tcp','udp','sctp','']:['tcp','udp','']).map(v=>`<option value="${v}" ${v===proto?'selected':''}>${v.toUpperCase()||t('По умолчанию','Default')}</option>`).join('')}</select></label>
      ${policyInput('ports'+suffix,t('Порты или *','Ports or *'),'80,443,8000-8010',ports)}</div>
      <div class="policy-presets">${[['SSH','tcp','22'],['HTTPS','tcp','443'],['DNS','udp','53'],['RDP','tcp','3389']].map(([label,p,n])=>`<button type="button" class="text-link" data-preset-proto="${p}" data-preset-port="${n}">${label} · ${p.toUpperCase()} ${n}</button>`).join('')}
      ${id?`<button type="button" data-remove-service class="text-link">${uiText('Удалить')}</button>`:''}</div></section>`;
@@ -1727,6 +1808,9 @@ const networkAdmin=(()=>{
      policySelectors('dst',t('Куда','Destination'),'devices','tag:server',r.dst,all)+
      `<div id="policy-services">${[r,...(r.extra||[])].map((x,i)=>protocolRow(x.proto,x.ports,i)).join('')}</div>
      ${acl?'':actionButton('policy-service-add',t('Добавить протокол и порты','Add protocol and ports'))}`;
+    if(!acl)fields+=`<details id="policy-via-block" ${r.via?'open':''}><summary>${t('Условия выбора маршрутизатора','Router conditions')}</summary>
+      ${policySelectors('via',t('Через узлы с тегами (via)','Via tagged routers'),'via','tag:router',r.via||[],all)}
+      <small>${t('Любой из указанных тегов. Пустое поле снимает ограничение этого правила. Другие разрешения продолжают действовать. Проверьте поддержку via на сервере.','Any listed tag matches. Leaving this blank removes the restriction on this rule. Other grants remain effective. Check via support on the server.')}</small></details>`;
    }else{
     if(existing&&(host?typeof value!=='string':!Array.isArray(value)||!value.every(s=>typeof s==='string'&&!/[\s,]/.test(s)))){
      $('#policy-code').open=true;policyFeedback(t('Используйте редактор HuJSON.','Use the HuJSON editor.'),true);return;
@@ -1783,6 +1867,14 @@ const networkAdmin=(()=>{
       if(!existing)path.push(all[kind]?.length||0);
       const {ports,proto}=services[0];
       next=acl?{action:'accept',src,dst:dst.map(v=>v+':'+ports),...(proto?{proto}:{})}:{src,dst,ip};
+      if(!acl){
+       const via=list('via');
+       if(via.length>64||via.some(tag=>!/^tag:[a-zA-Z][a-zA-Z0-9-]*$/.test(tag))){
+        $('#policy-via-block').open=true;error.textContent=t('Укажите до 64 тегов вида tag:router.','Enter up to 64 tags such as tag:router.');return;
+       }
+       if(via.length)next.via=via;
+       else if(value?.via&&!window.confirm(t('Снять условие via? Правило может разрешить дополнительные пути.','Remove the via condition? Additional paths may become available.')))return;
+      }
      }else{
       if(!existing&&!exit){
        let name=get('key');
@@ -1901,6 +1993,7 @@ const networkAdmin=(()=>{
    const phases={waiting:t('По расписанию','Scheduled'),open:t('Доступ открыт','Access open'),closed:t('Закрыто','Closed'),closing:t('Закрытие','Closing'),review:t('Проверьте','Review'),retry:t('Повтор','Retry'),paused:t('Приостановлено','Paused'),cancelled:t('Отменено','Cancelled'),done:t('Завершено','Done')};
    openEditor(careTitle,`<div class="admin-care"><div class="actions">
     ${actionButton('care-keys',t('Сроки ключей','Key expiry'))}
+    ${rotationProfile()?actionButton('care-rotation',rotationTitle):''}
     ${actionButton('care-history',t('История изменений','Change history'))}</div>
     ${payload.damaged?`<p class="note warn">${t('Не все задания читаются. Проверьте права на сервере. Новые задания заблокированы.','Some tasks could not be read. Verify server access. New tasks are blocked.')}</p>`:''}
     <h3>${t('Задания сервера','Server tasks')} · ${jobs.length}</h3>
@@ -1917,6 +2010,7 @@ const networkAdmin=(()=>{
    $('#care-new').onclick=()=>careStatus({});
    $('#care-history').onclick=batchHistory;
    $('#care-keys').onclick=()=>void careRequest('keyExpiry',{},keysView);
+   if($('#care-rotation'))$('#care-rotation').onclick=rotationForm;
    if($('#care-archive'))$('#care-archive').onclick=archiveOffer;
    if($('#care-audit'))$('#care-audit').onclick=()=>keyAuditDialog();
   }
@@ -2739,13 +2833,13 @@ const deploymentPanel=(()=>{
    <summary>${t('Подготовка сервера Headscale и записи SSH','Prepare a Headscale server or SSH recorder')}</summary>
    <p class="muted">${t('Мастер формирует файлы в браузере. Для запуска Headscale на VPS требуется отдельное подтверждение.','The wizard generates files locally. Starting Headscale on a VPS requires a separate confirmation.')}</p>
    <form id="deploy-form" autocomplete="off">
-    <div class="deploy-fields"><label>${t('Сценарий','Deployment')}<select id="deploy-kind"><option value="headscale">${t('Отдельная сеть Headscale','Independent Headscale network')}</option><option value="ssh">Tailscale SSH · tsrecorder</option></select></label>
+    <div class="deploy-fields"><label>${t('Сценарий','Deployment')}<select id="deploy-kind"><option value="headscale">${t('Отдельная сеть Headscale','Independent Headscale network')}</option><option value="manage">${t('Управление сервером Headscale','Manage Headscale server')}</option><option value="ssh">Tailscale SSH · tsrecorder</option></select></label>
     <label>${t('Имя проекта','Project name')}<input id="deploy-name" placeholder="office" maxlength="24" required autocapitalize="off" spellcheck="false"></label></div>
     <p class="muted small">${t('Начните с латинской буквы. Допускаются строчные буквы, цифры и дефисы. Выберите новое имя, чтобы не использовать чужие тома Docker.','Start with a letter. Use lowercase letters, digits and hyphens. Choose a new name to avoid reusing other Docker volumes.')}</p>
     <div id="deploy-headscale">
      <div class="deploy-fields">
       <label>${t('Версия Headscale','Headscale version')}<select id="deploy-version"><option value="beta">0.30.0-beta.1 · API v0</option><option value="stable">0.29.9 · API v1</option></select></label>
-      <label>${t('Новый домен без https://','New domain without https://')}<input id="deploy-domain" placeholder="hs.example.org" maxlength="245" required autocapitalize="off" spellcheck="false"></label>
+      <label>${t('Домен без https://','Domain without https://')}<input id="deploy-domain" placeholder="hs.example.org" maxlength="245" required autocapitalize="off" spellcheck="false"></label>
       <label>${t('Порт на 127.0.0.1','Port on 127.0.0.1')}<input id="deploy-port" type="number" min="1024" max="65535" step="1" value="18080" required></label>
       <label>${t('Номер подсети','Subnet number')}<input id="deploy-slot" type="number" min="1" max="8191" step="1" value="257" required></label>
       <output id="deploy-ranges" dir="ltr"></output>
@@ -2779,9 +2873,10 @@ const deploymentPanel=(()=>{
   return {slot,v4:`100.${64+Math.floor(slot/256)}.${slot%256}.0/24`,v6:`fd7a:115c:a1e0:${slot.toString(16)}::/64`};
  }
  function deployOnVPS(out,plan,save){
+  const manage=$('#deploy-kind').value==='manage';
   const block=document.createElement('details');
   block.innerHTML=`<summary>${t('Запуск на VPS','Start on VPS')}</summary>
-   <p>${t('На VPS нужна служба tsk-deployer и разрешение именно для этого проекта. Добавьте запись в plans.json на сервере. Используйте отдельный пароль службы.','Install tsk-deployer on your VPS and allow this exact project in plans.json. Use the separate service password.')}</p>
+   <p>${t('Для нового проекта добавьте запись в plans.json службы tsk-deployer. Для управления укажите исходные параметры и нажмите «Проверить VPS». Нужен режим TSK_DEPLOY_MANAGE при первом запуске.','Allow new projects in the tsk-deployer plans.json. For management, enter the original project details and check the VPS. TSK_DEPLOY_MANAGE must be enabled at initial launch.')}</p>
    <div class="actions"><button type="button" id="deploy-plan">${t('Скачать запись для plans.json','Download plans.json entry')}</button></div>
    <form autocomplete="off">
     <div class="deploy-fields"><label>${t('Адрес службы HTTPS','Service HTTPS origin')}<input type="url" required name="base" maxlength="280" placeholder="https://deploy.example.org"></label>
@@ -2789,39 +2884,68 @@ const deploymentPanel=(()=>{
     <p class="note warn">${t('Запуск создаст новый контейнер и том. Домен, HTTPS и права настраиваются отдельно.','Starting creates a new container and volume. Configure DNS, HTTPS and permissions separately.')}</p>
     <div class="actions"><button type="submit" id="deploy-check">${t('Проверить VPS','Check VPS')}</button>
     <button class="primary" type="button" id="deploy-launch" disabled>${t('Запустить сеть','Start network')}</button></div>
-    <p role="status"></p>
+    <p role="status"></p><div id="deploy-controls" class="actions"></div>
    </form>`;
   out.prepend(block);
   const form=$('form',block),start=$('#deploy-launch',block),check=$('#deploy-check',block),status=$('[role=status]',block);
-  let digest='',busy=false;
-  const invalidate=()=>{digest='';start.disabled=true;status.textContent=''};
+  const controls=$('#deploy-controls',block);
+  if(manage){
+   block.open=true;start.hidden=true;$('#deploy-plan',block).hidden=true;
+   $('summary',block).textContent=t('Управление на VPS','VPS management');
+   $('.note',form).textContent=t('Создание нового сервера отключено. Проверьте проект и сохраните независимый вход на VPS.','New server creation is disabled. Verify the project and keep independent VPS access.');
+  }
+  const captions={start:t('Включить сервер','Start server'),stop:t('Остановить сервер','Stop server'),restart:t('Перезапустить сервер','Restart server'),
+   https:t('Подключить HTTPS','Enable HTTPS'),unpublish:t('Отключить сайт Caddy','Disable Caddy site')};
+  let digest='',revision='',busy=false;
+  const invalidate=()=>{digest=revision='';start.disabled=true;status.textContent='';controls.replaceChildren()};
   form.oninput=invalidate;
   $('#deploy-plan',block).onclick=()=>save(JSON.stringify([plan.spec],null,2)+'\n',plan.filename.replace('.yaml','.json'),'application/json');
-  async function send(launch){
-   if(busy||!authorized()||!block.isConnected||!form.reportValidity())return;
+  async function send(action){
+   const launch=action==='launch',write=action!=='check';
+   if(busy||!authorized()||!block.isConnected||!form.reportValidity()||launch&&manage)return;
    const base=form.elements.base.value.trim(),password=form.elements.secret.value;
    if(!/^https:\/\/[^/?#@\s]+\/?$/.test(base)){status.textContent=t('Укажите HTTPS-адрес службы без пути.','Enter an HTTPS origin without a path.');return}
    if(launch&&(!digest||!window.confirm(t('Создать отдельную сеть на VPS?','Create a separate network on this VPS?')+'\n'+base+'\n'+plan.summary)))return;
-   const q={base,password,plan:plan.spec,action:launch?'launch':'check',...(launch?{digest,confirm:true}:{})};
+   if(write&&!launch){
+    const warning=action==='https'?t('Домен станет доступен из интернета и попадёт в журнал прозрачности сертификатов. Проверьте DNS и порты 80/443.','The domain will be public and logged in certificate transparency. Verify DNS and ports 80/443.'):
+     action==='start'?t('Будет использован существующий том.','Uses the existing volume.'):t('Возможно прерывание связи с сервером.','This may interrupt controller access.');
+    if(!digest||!revision||!window.confirm(captions[action]+'?\n'+base+'\n'+plan.summary+'\n'+warning))return;
+   }
+   const q={base,password,plan:plan.spec,action,...(write?{digest,confirm:true}:{}),...(write&&!launch?{revision}:{})};
    invalidate();busy=true;check.disabled=true;form.inert=true;
    status.textContent=launch?t('Идёт запуск. Дождитесь проверки контейнера.','Starting and checking container health…'):t('Проверка…','Checking…');
-   if(launch)form.elements.secret.value='';
+   if(write)form.elements.secret.value='';
    try{
     const reply=await api('/api/headscale-deploy',q,AbortSignal.timeout(310000));
     if(!authorized()||!block.isConnected)return;
-    if(!launch&&reply.state==='ready'&&/^[a-f0-9]{64}$/.test(reply.digest)&&form.elements.base.value.trim()===base){
+    if(!write&&reply.state==='ready'&&/^[a-f0-9]{64}$/.test(reply.digest)&&form.elements.base.value.trim()===base){
+     if(manage){status.textContent=t('Управляемого проекта нет. Сверьте параметры.','No managed project found. Check the original plan.');return}
      digest=reply.digest;start.disabled=false;
      status.textContent=t('Проект разрешён. Имя и порт свободны.','Project approved. Name and port are available.');
     }else if(launch&&reply.state==='healthy'){
      status.textContent=t('Контейнер запущен. Подключите HTTPS и настройте права до регистрации устройств.','Container healthy. Set up HTTPS and permissions before enrolling devices.');
+    }else if(['online','offline','pending'].includes(reply.state)&&/^[a-f0-9]{64}$/.test(reply.revision)&&/^[a-f0-9]{64}$/.test(reply.digest)){
+     const online=reply.state==='online',off=reply.state==='offline',published=reply.proxy==='on';
+     const message=online?t('Сервер работает','Server healthy'):off?t('Сервер остановлен','Server stopped'):t('Контейнер работает, готовность не подтверждена','Container running, health not confirmed');
+     status.textContent=message+' · '+(published?(reply.verified?t('HTTPS проверен','HTTPS verified'):t('Сайт подключён. Проверьте HTTPS повторно после выпуска сертификата.','Site configured. Recheck HTTPS after certificate issuance.')):t('HTTPS через службу выключен','Managed HTTPS off'));
+     if(write){status.textContent+=' '+t('Для следующего действия проверьте VPS ещё раз.','Check VPS again for the next action.');return}
+     digest=reply.digest;revision=reply.revision;
+     const actions=off?['start']:published?['restart']:['restart','stop'];
+     if(published)actions.push('unpublish');else if(online&&reply.proxy==='off')actions.push('https');
+     for(const name of actions){
+      const b=document.createElement('button');b.type='button';b.id='deploy-'+name;b.textContent=captions[name];
+      b.onclick=()=>send(name);controls.append(b);
+     }
+    }else if(reply.state==='changed'||reply.state==='proxy-error'){
+     status.textContent=reply.state==='changed'?t('Состояние изменилось. Проверьте VPS ещё раз.','State changed. Check VPS again.'):t('Изменение сайта не подтверждено. Проверьте Caddy и каталог tsk-sites.','Site change not confirmed. Inspect Caddy and tsk-sites.');
     }else{
      status.textContent=reply.state==='occupied'?t('Проект, порт или том уже занят. Проверьте VPS.','Project, port or volume already in use. Inspect the VPS.'):t('Запуск не подтверждён. Проверьте Docker и каталог проекта на VPS.','Start was not confirmed. Inspect Docker and the project directory on the VPS.');
     }
    }catch{status.textContent=t('Проверьте службу, разрешение проекта и пароль. После обрыва проверьте состояние на VPS.','Check the service, approved plan and password. After interruption verify VPS state.')}
    finally{q.password='';busy=false;check.disabled=false;form.inert=false;if(!digest)form.elements.secret.value=''}
   }
-  form.onsubmit=e=>{e.preventDefault();send(false)};
-  start.onclick=()=>send(true);
+  form.onsubmit=e=>{e.preventDefault();send('check')};
+  start.onclick=()=>send('launch');
  }
  function headscale(name){
   const host=$('#deploy-domain').value.trim().toLowerCase(),port=Number($('#deploy-port').value),subnet=ranges();
@@ -2829,7 +2953,7 @@ const deploymentPanel=(()=>{
   if(!subnet||!Number.isInteger(port)||port<1024||port>65535||host.length>245||labels.length<2||
     !labels.every(s=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s))||!/[a-z]/.test(labels.at(-1))||
     /(?:^|\.)(?:localhost|local|internal|onion|invalid|ts\.net|tailscale\.com)$/.test(host)||/^(?:0x[a-f0-9]+|\d+)$/.test(labels.at(-1))||
-    networkAdmin.knownServer(host))throw Error(t('Укажите отдельный домен, свободный порт и номер подсети от 1 до 8191.','Use a separate domain, a free port, and a subnet number from 1 to 8191.'));
+    $('#deploy-kind').value!=='manage'&&networkAdmin.knownServer(host))throw Error(t('Укажите отдельный домен, свободный порт и номер подсети от 1 до 8191.','Use a separate domain, a free port, and a subnet number from 1 to 8191.'));
   const beta=$('#deploy-version').value==='beta',version=beta?'0.30.0-beta.1':'0.29.9';
   const project='tsk-hs-'+name+'-'+subnet.slot+(beta?'-v0':'-v1');
   const yaml=`name: ${project}
@@ -2953,6 +3077,7 @@ volumes:
  }
  function mode(){
   const ssh=$('#deploy-kind').value==='ssh',patch=ssh&&$('#deploy-patch').checked;
+  $('#deploy-build').textContent=$('#deploy-kind').value==='manage'?t('Открыть управление','Open controls'):t('Подготовить файлы','Prepare files');
   for(const [selector,visible] of [['#deploy-headscale',!ssh],['#deploy-ssh',ssh],['#deploy-patch-fields',patch]]){
    const el=$(selector);
    el.hidden=!visible;
@@ -3012,6 +3137,10 @@ volumes:
      link.href=URL.createObjectURL(new Blob([content],{type}));link.download=file;link.click();
      setTimeout(()=>URL.revokeObjectURL(link.href),2000);
     };
+    if($('#deploy-kind').value==='manage'){
+     out.innerHTML=`<h3>${E(plan.summary)}</h3>`;
+     deployOnVPS(out,plan,save);return;
+    }
     if(plan.spec)deployOnVPS(out,plan,save);
     $('#deploy-download').onclick=()=>save(plan.yaml,plan.filename,'application/yaml');
     if(plan.patch)$('#deploy-download-patch').onclick=()=>save(plan.patch,plan.filename.replace('.yaml','.patch.json'),'application/json-patch+json');

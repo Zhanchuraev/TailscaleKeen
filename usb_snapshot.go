@@ -103,6 +103,10 @@ func (r usbSnapshotReader) page(ctx context.Context, dir string, offset int) (us
 // touching its parent directory's mtime. Reject inconsistent page boundaries,
 // repeated paths and an unexpected file type before touching the destination.
 func (r usbSnapshotReader) index(ctx context.Context) (usbSnapshotIndex, error) {
+	return r.indexLimit(ctx, dropMax)
+}
+
+func (r usbSnapshotReader) indexLimit(ctx context.Context, limit int64) (usbSnapshotIndex, error) {
 	var out usbSnapshotIndex
 	if !r.Directory {
 		if r.Peer != "" {
@@ -151,7 +155,7 @@ func (r usbSnapshotReader) index(ctx context.Context) (usbSnapshotIndex, error) 
 				seen[name] = true
 				if row.Dir {
 					row.Size = 0
-				} else if row.Size < 0 || row.Size > dropMax-out.Bytes || !dropName(row.Name) {
+				} else if row.Size < 0 || row.Size > limit-out.Bytes || !dropName(row.Name) {
 					return E("usb_archive", 409)
 				}
 				out.Entries = append(out.Entries, usbSnapshotEntry{name, row.Stamp, row.Size, row.Dir})
@@ -211,6 +215,25 @@ type usbSnapshotStream struct {
 }
 
 func (a *App) copySnapshot(ctx context.Context, r usbSnapshotReader, index usbSnapshotIndex, v usbVolume, dest string, match string, job *usbFetchJob, resume ...usbPlan) (string, error) {
+	return a.writeUSBSnapshot(ctx, r, index, v, dest, match, job, nil, resume...)
+}
+
+type usbFolderCheckpoint struct {
+	user, key, hint, expected string
+}
+
+func (a *App) resumeUSBTree(ctx context.Context, v usbVolume, dest string, index usbSnapshotIndex, r usbSnapshotReader, user string, p M, job *usbFetchJob) error {
+	name := path.Base(dest)
+	key := usbCheckpointPath(a.svc.state, user, r.Realm, v.ID, usbManagerParent(dest), name, p)
+	hint, e := sealAdminToken(a.svc.state, usbHintScope(key, r.Realm), string(jsonBytes(M{"name": name, "total": index.Bytes, "peer": p["peer"]})))
+	if user == "" || e != nil || hint == "" {
+		return E("usb_checkpoint", 409)
+	}
+	_, e = a.writeUSBSnapshot(ctx, r, index, v, dest, "", job, &usbFolderCheckpoint{user, key, hint, gs(p, "resume_stamp")})
+	return e
+}
+
+func (a *App) writeUSBSnapshot(ctx context.Context, r usbSnapshotReader, index usbSnapshotIndex, v usbVolume, dest string, match string, job *usbFetchJob, folder *usbFolderCheckpoint, resume ...usbPlan) (string, error) {
 	// Record the digest while streaming. During recovery the same ordering and
 	// length-framed names make truncated, edited or swapped versions fail closed.
 	hash := sha256.New()
@@ -223,8 +246,38 @@ func (a *App) copySnapshot(ctx context.Context, r usbSnapshotReader, index usbSn
 	var cache usbSnapshotCache
 	defer cache.close()
 	cacheSum := sha256.New()
+	// Empty folders do not allocate a stream cache. Check the directory
+	// grant separately for all automatic pulls, including empty trees.
+	validGrant := func() bool {
+		if folder == nil || job.auto == nil {
+			return true
+		}
+		dir, e := v.open(usbManagerParent(dest))
+		if e != nil {
+			return false
+		}
+		defer dir.Close()
+		return usbQueueDirectory(v, dir) == job.auto.Directory && a.usbQueueOwnerOK(job.auto, folder.user)
+	}
+	limit := dropMax
+	if folder != nil {
+		limit = usbPeerMax
+	}
 	err := a.usbNewTree(ctx, v, dest, func(w *usbTreeWriter) error {
-		if len(resume) == 1 && resume[0].Resume && match == "" && index.Bytes > 0 {
+		if folder != nil {
+			if !validGrant() {
+				return E("usb_changed", 409)
+			}
+			w.peerPull = true
+			cache.key = folder.key
+			if index.Bytes == 0 {
+				if folder.expected != "" {
+					return E("usb_checkpoint", 409)
+				}
+			} else if err := a.fillSnapshotBytes(ctx, &cache, r, index, v, job, usbManagerParent(dest), folder.hint, folder.expected); err != nil {
+				return err
+			}
+		} else if len(resume) == 1 && resume[0].Resume && match == "" && index.Bytes > 0 {
 			if e := a.fillSnapshotCache(ctx, &cache, resume[0], r, index, v, job); e != nil {
 				return e
 			}
@@ -261,12 +314,22 @@ func (a *App) copySnapshot(ctx context.Context, r usbSnapshotReader, index usbSn
 		if match != "" && match != digest {
 			return E("usb_changed", 409)
 		}
-		after, e := r.index(ctx)
+		after, e := r.indexLimit(ctx, limit)
+		if !validGrant() {
+			return E("usb_changed", 409)
+		}
 		if e != nil || after.revision() != index.revision() || r.Peer != "" && a.svc.usbRealm() != r.Realm {
 			return E("usb_changed", 409)
 		}
 		return nil
 	})
+	if folder != nil {
+		job.mu.Lock()
+		if job.phase == "stopping" {
+			cache.keep = false
+		}
+		job.mu.Unlock()
+	}
 	if err == nil {
 		cache.keep = false
 	}

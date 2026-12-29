@@ -18,8 +18,8 @@ const usbPeerType = "application/octet-stream"
 
 // Only authenticated peer-to-peer pulls have a larger budget. Taildrop,
 // browser uploads, URL downloads and local ZIP processing retain their caps.
-const usbPeerMax = int64(64 << 30)
-const usbPeerTimeout = 12 * time.Hour
+const usbPeerMax = int64(1 << 40)
+const usbPeerTimeout = 24 * time.Hour
 
 func usbPeerRequest(r *http.Request) (fleetRequest, bool) {
 	var q fleetRequest
@@ -50,8 +50,20 @@ func (s *Service) usbPeerGrant(ctx context.Context, q fleetRequest, remote, loca
 		return ""
 	}
 	snap, err := s.ts.snapshot(true)
-	if err != nil || !s.fleetVerified(snap, q, remote, local) || ctx.Err() != nil || !s.fleet.mu.TryLock() {
+	if err != nil || !s.fleetVerified(snap, q, remote, local) || ctx.Err() != nil {
 		return ""
+	}
+	// Two streams may arrive or renew at the same time. Wait briefly for
+	// the other access check, never trust an old grant on contention.
+	for attempt := 0; !s.fleet.mu.TryLock(); attempt++ {
+		if attempt >= 25 {
+			return ""
+		}
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	defer s.fleet.mu.Unlock()
 	acl, e := s.fleetAccess(snap)

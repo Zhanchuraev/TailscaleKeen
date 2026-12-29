@@ -293,6 +293,7 @@ func (a *App) usbPlanPreview(ctx context.Context, s usbPlanStore, p M, disks usb
 		proof["storage"] = endpoint.Host
 	}
 	var size int64
+	var comparison M
 	count := 0
 	if spec.Kind == "cleanup" {
 		rows, e := v.trashList(ctx, parent, spec.Path)
@@ -322,6 +323,9 @@ func (a *App) usbPlanPreview(ctx context.Context, s usbPlanStore, p M, disks usb
 			dest := path.Join(spec.Path, spec.Label+"-20060101-000000-00000000")
 			if spec.Kind == "exchange" {
 				dest = spec.Path
+				if a.svc.dropUSBConflict(v.ID, dest) || !a.files.drivePrivate(v, dest) {
+					return spec, nil, E("usb_conflict", 403)
+				}
 				local := usbSnapshotReader{disk: v, usbSnapshotSource: usbSnapshotSource{Volume: v.ID, Path: dest, Directory: true}}
 				localIndex, e := local.index(ctx)
 				if e != nil {
@@ -329,6 +333,12 @@ func (a *App) usbPlanPreview(ctx context.Context, s usbPlanStore, p M, disks usb
 				}
 				proof["local"] = localIndex.revision()
 				proof["outgoing"] = len(localIndex.Entries)
+				if gs(p, "action") == "plan-preview" {
+					comparison, e = usbCompareTrees(ctx, reader, local, index, localIndex)
+					if e != nil {
+						return spec, nil, e
+					}
+				}
 			}
 			if size > spec.byteLimit() {
 				return spec, nil, E("usb_quota", 409)
@@ -350,7 +360,7 @@ func (a *App) usbPlanPreview(ctx context.Context, s usbPlanStore, p M, disks usb
 			}
 		}
 	}
-	return spec, M{"proof": policyRevision(proof), "bytes": size, "count": count, "outgoing": proof["outgoing"], "storage": proof["storage"], "binding": proof["binding"]}, nil
+	return spec, M{"comparison": comparison, "proof": policyRevision(proof), "bytes": size, "count": count, "outgoing": proof["outgoing"], "storage": proof["storage"], "binding": proof["binding"]}, nil
 }
 
 func (a *App) usbPlanAction(ctx context.Context, session *Session, q M, disks usbDiskReader) (M, error) {

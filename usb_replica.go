@@ -17,19 +17,22 @@ import (
 )
 
 type usbCopyReceipt struct {
-	Pending  bool   `json:"pending,omitempty"`
-	Catalog  bool   `json:"catalog,omitempty"`
-	Delta    bool   `json:"delta,omitempty"`
-	Folder   bool   `json:"folder,omitempty"`
-	Sync     string `json:"sealed,omitempty"`
-	Next     int64  `json:"next,omitempty"`
-	Last     int64  `json:"last,omitempty"`
-	State    string `json:"state,omitempty"`
-	ID       string `json:"id"`
-	Base     string `json:"base"`
-	File     string `json:"file"`
-	Until    int64  `json:"until"`
-	Verified bool   `json:"verified"`
+	CloudPending bool   `json:"cloudPending,omitempty"`
+	Minutes      int    `json:"minutes,omitempty"`
+	TrashUntil   int64  `json:"trashUntil,omitempty"`
+	Pending      bool   `json:"pending,omitempty"`
+	Catalog      bool   `json:"catalog,omitempty"`
+	Delta        bool   `json:"delta,omitempty"`
+	Folder       bool   `json:"folder,omitempty"`
+	Sync         string `json:"sealed,omitempty"`
+	Next         int64  `json:"next,omitempty"`
+	Last         int64  `json:"last,omitempty"`
+	State        string `json:"state,omitempty"`
+	ID           string `json:"id"`
+	Base         string `json:"base"`
+	File         string `json:"file"`
+	Until        int64  `json:"until"`
+	Verified     bool   `json:"verified"`
 }
 
 func (r *usbCopyReceipt) UnmarshalJSON(b []byte) error {
@@ -85,6 +88,9 @@ func (s *Service) replicaOperation(parent context.Context, p M, schedule bool) (
 		// upload may have completed later (the server starts expiry after
 		// receiving all bytes). Keep its deletion handle for a grace period.
 		// An explicit delete may still target any saved receipt.
+		if !r.CloudPending && r.TrashUntil != 0 && r.TrashUntil <= now && action != "delete" {
+			continue
+		}
 		if action == "delete" || r.Pending || r.Until == 0 || r.Until > now || !r.Verified && r.Until > now-int64(replicaTimeout/time.Second)-7200 {
 			valid = append(valid, r)
 		}
@@ -117,6 +123,8 @@ func (s *Service) replicaOperation(parent context.Context, p M, schedule bool) (
 		return M{"copies": rows}, nil
 	}
 	switch action {
+	case "schedule", "cloud":
+		return s.cloudSettings(parent, file, rows, p)
 	case "health", "catalog", "renew", "sync-now":
 		return s.manageReplica(parent, file, rows, p)
 	}

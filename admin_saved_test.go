@@ -16,6 +16,28 @@ import (
 
 const savedTestOrigin = "http://192.168.10.1:8092"
 
+func TestRotationOnlyDistinctOwnerCredentialSameScope(t *testing.T) {
+	dir := t.TempDir()
+	q := adminLoginRequest{adminRequest: adminRequest{Server: "https://control.example", Provider: "headscale", Action: "list", Token: providerTestToken, ownerName: "owner"}, Remember: true}
+	scope := jsonBytes([5]string{"admin-v1", savedTestOrigin, "rev", q.Provider, q.Server})
+	try := func(expect bool) {
+		t.Helper()
+		out, e := q.execute(t.Context(), dir, savedTestOrigin, "rev", savedTestClient(t, 200))
+		if (e == nil) != expect || expect && !bytes.Contains(jsonBytes(out), []byte("savedToken")) {
+			t.Fatal("unexpected credential check")
+		}
+	}
+	q.Replaces, _ = sealAdminToken(dir, scope, q.Token)
+	try(false)
+	q.Replaces, _ = sealAdminToken(dir, scope, q.Token+"-old")
+	try(true)
+	q.ownerName = ""
+	try(false)
+	q.ownerName = "owner"
+	q.Server = "https://other.example"
+	try(false)
+}
+
 func savedTestClient(t *testing.T, status int) func(context.Context, string, adminLookup) (*http.Client, error) {
 	t.Helper()
 	return func(_ context.Context, server string, _ adminLookup) (*http.Client, error) {

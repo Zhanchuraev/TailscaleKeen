@@ -211,7 +211,7 @@ func (s *Service) syncOneFolder(parent context.Context, r *usbCopyReceipt) strin
 func (s *Service) runFolderSync(ctx context.Context, file string, rows []usbCopyReceipt, now int64) error {
 	index := -1
 	for i, r := range rows {
-		if !r.Pending && r.Folder && r.Verified && r.Next > 0 && r.Next <= now && (r.Until == 0 || r.Until > now) &&
+		if !r.Pending && !r.CloudPending && r.TrashUntil == 0 && r.Folder && r.Verified && r.Next > 0 && r.Next <= now && (r.Until == 0 || r.Until > now) &&
 			(index < 0 || r.Next < rows[index].Next) {
 			index = i
 		}
@@ -222,7 +222,7 @@ func (s *Service) runFolderSync(ctx context.Context, file string, rows []usbCopy
 	rec := &rows[index]
 	rec.State = s.syncOneFolder(ctx, rec)
 	stamp := time.Now().Unix()
-	rec.Next = stamp + 3600
+	rec.Next = stamp + rec.interval()
 	if rec.State == "ok" {
 		rec.Last = stamp
 	}
