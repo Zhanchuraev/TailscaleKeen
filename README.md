@@ -6,6 +6,12 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 12.5.0
+
+[Setup and upgrade](docs/release-125.md) · [Access](docs/access-125.md) · [Routing](docs/routing-125.md) · [Migration](docs/recovery-125.md)
+
+Open **Files → File manager → VPS drive** to connect tsk-replica 12.5, store private files and manage folders. Use **Panel mode → Simple** for guided setup. Access simulation, service checks, opt-in path selection and compatibility checks for Entware are included. Separate LAN exit nodes require a Linux gateway. No network rules are enabled by upgrading.
+
 ## TailscaleKeen 12.0.1
 
 Resume a folder transfer, compare contents before sync and copy up to two files at a time between routers. Peer transfers support up to 1 TiB. VPS copies offer trash, schedules, a previous folder version and separate logins with download budgets. Compare events across 32 remote panels and manage eligible Headscale containers and HTTPS. New permissions and schedules stay off until enabled.
