@@ -1226,3 +1226,7 @@ dialog .dialog-actions>button{max-width:100%;white-space:normal;height:auto;min-
 .route-sync label,.route-sync .field,.route-sync select,.route-sync input,.route-sync textarea,.route-sync button {min-width:0;max-width:100%}
 .route-sync textarea {width:100%;resize:vertical}
 .route-sync .pub-options input[type=checkbox] {flex:0 0 17px}
+@media(max-width:600px){
+ #main.page-cloud>.serve-tabs{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) minmax(0,1.55fr);align-items:stretch}
+ #main.page-cloud>.serve-tabs button{font-size:13px;min-width:0;white-space:normal;height:auto;padding:8px 4px;overflow-wrap:anywhere}
+}

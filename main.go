@@ -132,6 +132,8 @@ func main() {
 	go svc.watchRouteSync(exitCtx)
 	go svc.watchBackupSchedule(exitCtx)
 	go svc.watchFleetHub(exitCtx)
+	cloudDone := make(chan struct{})
+	go func() { defer close(cloudDone); svc.cloudSyncLoop(exitCtx) }()
 	go app.watchAdminMaintenance(exitCtx)
 	usbPlansDone := make(chan struct{})
 	go func() { defer close(usbPlansDone); app.watchUSBPlans(exitCtx) }()
@@ -168,4 +170,5 @@ func main() {
 	<-catalogDone
 	<-sharesDone
 	<-usbPlansDone
+	<-cloudDone
 }

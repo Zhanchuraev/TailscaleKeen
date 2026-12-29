@@ -21,6 +21,8 @@ type Plan struct {
 }
 
 type Service struct {
+	cloudJobs    cloudSyncRuntime
+	cloudMu      sync.Mutex
 	topologyGate routeSampleGate
 	rescueJobs   rescueRuntime
 	hub          fleetHubRuntime

@@ -9,7 +9,7 @@ const panelFavorites = (() => {
 
     let hidden = new Set(), menuButton, menuDialog, filter, compact = false;
     let quick, mode, basic = false;
-    const common = ['overview','monitor','exit','peers','files','routes','publish','fleet','system','diagnostics'];
+    const common = ['overview','monitor','exit','peers','files','cloud','routes','publish','fleet','system','diagnostics'];
     let guide, journey, stage=0, pending='';
     function installGuide(){
         if(session.role==='viewer')return;
@@ -148,7 +148,7 @@ const panelFavorites = (() => {
     }
     const navLinks = () => $$('#nav a[data-page]');
     const menuKey = () => key + ':menu';
-    const available = id => Object.hasOwn(pages, id) && id !== 'overview';
+    const available = id => Object.hasOwn(pages, id) && id !== 'overview' && (id!=='cloud'||session.role==='owner');
     function readMenu() {
         let ids;
         compact = false;
@@ -245,7 +245,7 @@ const panelFavorites = (() => {
         let saved;
         try { saved = JSON.parse(localStorage.getItem(key)); } catch {}
         const ids = Array.isArray(saved?.items) ? saved.items : [];
-        items = new Set(ids.filter(id => typeof id === 'string' && Object.hasOwn(pages, id)));
+        items = new Set(ids.filter(id => typeof id === 'string' && Object.hasOwn(pages, id) && (id!=='cloud'||session.role==='owner')));
         folded = saved?.folded === true;
     }
 

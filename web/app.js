@@ -3,12 +3,12 @@ const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelect
 const E=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let session={}, data=null, page='overview', query='', activeJob=null, pendingPlan=null, refreshBusy=null, credentialsBusy=false, activeDevice=null;
 let lanDraft=null, preparingPlan=false;
-const pages={'automation':uiText("Автоматизация"),'path-choice':uiText("Приоритет сетей"),'topology':uiText("Карта сети"),fleet:uiText("Мои роутеры"),admin:uiText("Управление сетью"),profiles:uiText("Профили подключения"),monitor:uiText("Состояние сети"),serve:uiText("Порты и сервисы"),awg:'AmneziaWG',overview:uiText("Системный монитор"),exit:uiText("Выход в интернет"),peers:uiText("Клиенты"),files:uiText("Файлы"),routes:uiText("Подсети и DNS"),publish:uiText("Публикация маршрутов"),routing:uiText("Карта маршрутов"),'lan-access':uiText("Доступ устройств"),native:uiText("Подключение Keenetic"),diagnostics:uiText("Диагностика"),logs:uiText("Журналы"),backups:uiText("Резервные копии"),system:uiText("Клиент и панель")};
+const pages={'automation':uiText("Автоматизация"),'path-choice':uiText("Приоритет сетей"),'topology':uiText("Карта сети"),fleet:uiText("Мои роутеры"),admin:uiText("Управление сетью"),profiles:uiText("Профили подключения"),monitor:uiText("Состояние сети"),serve:uiText("Порты и сервисы"),awg:'AmneziaWG',overview:uiText("Системный монитор"),exit:uiText("Выход в интернет"),peers:uiText("Клиенты"),files:uiText("Файлы"),cloud:uiText("Облако"),routes:uiText("Подсети и DNS"),publish:uiText("Публикация маршрутов"),routing:uiText("Карта маршрутов"),'lan-access':uiText("Доступ устройств"),native:uiText("Подключение Keenetic"),diagnostics:uiText("Диагностика"),logs:uiText("Журналы"),backups:uiText("Резервные копии"),system:uiText("Клиент и панель")};
 const labels={accept_dns:uiText("Принимать DNS с сервера"),accept_routes:uiText("Принимать маршруты подсетей"),allow_lan:uiText("Доступ к своей LAN при использовании внешнего Exit node"),shields_up:uiText("Блокировать входящие подключения"),ssh:'Tailscale SSH',webclient:uiText("Встроенный веб-клиент"),snat:uiText("SNAT подсетей"),stateful:uiText("Фильтрация соединений")};
 async function api(url,body,signal){
  const opt={headers:{},credentials:'same-origin',signal:signal||AbortSignal.timeout(45000)};
  if(url==='/api/dashboard'&&body===undefined)opt.headers['X-Panel-Jobs']='summary';
- if(url==='/api/headscale-deploy'||url==='/api/usb-replica'||url==='/api/fleet-extra'||url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'||url==='/api/usb-manager'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
+ if(url==='/api/home-cloud'||url==='/api/headscale-deploy'||url==='/api/usb-replica'||url==='/api/fleet-extra'||url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'||url==='/api/usb-manager'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
  if(body!==undefined){opt.method='POST';opt.headers={'Content-Type':'application/json','X-CSRF-Token':session.csrf||''};opt.body=JSON.stringify(body)}
  let r;try{r=await fetch(url,opt)}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw Error(uiText("Роутер не ответил вовремя. Проверьте состояние операции перед повтором."));throw Error(uiText("Нет связи с панелью. Проверьте подключение к роутеру."))}
  let d;try{d=await r.json()}catch{throw Error(uiText("Роутер вернул неполный ответ. Проверьте соединение."))}
@@ -88,7 +88,7 @@ function showUnavailable(message){
 function sectionGuide(){
  const routes=['routes','publish','lan-access','routing','exit'];
  const system=['fleet','admin','profiles','system'];
- const services=['files','serve'];
+ const services=session.role==='owner'?['files','cloud','serve']:['files','serve'];
  const group=[routes,system,services].find(keys=>keys.includes(page));
  if(!group)return;
  const t=(ru,en)=>panelLanguage==='en'?en:ru;
@@ -102,6 +102,7 @@ function sectionGuide(){
   admin:t('Управлять пользователями и устройствами на сервере сети.','Manage users and devices on the network server.'),
   profiles:t('Переключить учётную запись Tailscale или Headscale на этом роутере.','Switch the Tailscale or Headscale account on this router.'),
   system:t('Обновить клиент или панель, изменить пароль или порт.','Update the client or panel, change the password or port.'),
+  cloud:t('Открыть личное облако, управлять пользователями и копированием на VPS.','Open the home cloud, manage users and copy files to a VPS.'),
   files:t('Отправить файл через Taildrop или создать ссылку на файл с USB.','Send a file with Taildrop or share a link to a USB file.'),
   serve:t('Опубликовать приложение или веб-сайт через Tailscale.','Publish an application or website through Tailscale.')
  };
@@ -2671,14 +2672,14 @@ function systemFooter(){
   </div>
  </footer>`;
 }
-const renderers={'automation':()=>intro(pages.automation,'')+automationPanel.view(),'path-choice':()=>intro(pages['path-choice'],'')+pathChoicePanel.view(),'topology':()=>intro(pages.topology,'')+topologyPanel.view(),fleet:fleetPanel.render,admin:()=>networkAdmin.view()+deploymentPanel.view(),profiles:networkProfiles.view,monitor:panelMonitor.view,serve:serveView,awg:awgView,overview,exit:exitView,peers:peersView,files:filesView,routes:routesView,publish:publicRoutes.publishView,routing:routeMap.view,'lan-access':lanAccessView,native:nativeView,diagnostics:()=>diagnosticsView()+clientToolsView(),logs:logsView,backups:backupsView,system:()=> (session.role==='viewer'?intro(pages.system,''):systemView())+panelAccounts.view()+(!session.role||session.role==='owner'?panelAccessView():'')+systemFooter()};
-async function render(){if(!data)return;systemDashboard.cancel();if(page==='serve')cancelServeRead();if(page==='diagnostics')troublePanel.reset();if(page==='admin')networkAdmin.reset();if(page==='topology')topologyPanel.reset();if(page==='path-choice')pathChoicePanel.reset();if(page==='automation')automationPanel.reset();if(page==='fleet')fleetPanel.reset();if(page==='files'&&typeof publicLinks!=='undefined')publicLinks.reset();if(page==='files'&&typeof usbManager!=='undefined')usbManager.reset();page=location.hash.slice(1)||'overview';if(!pages[page])page='overview';panelAccounts.navigation();if(page!=='peers')wakePanel.reset();$('#page-title').textContent=pages[page];$$('#nav a').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);if(a.dataset.page===page){a.setAttribute('aria-current','page');revealNavLink(a)}else a.removeAttribute('aria-current')});panelFavorites.sync();$('#main').className='page-'+page;if(session.role==='viewer'){
+const renderers={'automation':()=>intro(pages.automation,'')+automationPanel.view(),'path-choice':()=>intro(pages['path-choice'],'')+pathChoicePanel.view(),'topology':()=>intro(pages.topology,'')+topologyPanel.view(),fleet:fleetPanel.render,admin:()=>networkAdmin.view()+deploymentPanel.view(),profiles:networkProfiles.view,monitor:panelMonitor.view,serve:serveView,awg:awgView,overview,exit:exitView,peers:peersView,files:filesView,cloud:()=>cloudPanel.render(),routes:routesView,publish:publicRoutes.publishView,routing:routeMap.view,'lan-access':lanAccessView,native:nativeView,diagnostics:()=>diagnosticsView()+clientToolsView(),logs:logsView,backups:backupsView,system:()=> (session.role==='viewer'?intro(pages.system,''):systemView())+panelAccounts.view()+(!session.role||session.role==='owner'?panelAccessView():'')+systemFooter()};
+async function render(){if(!data)return;systemDashboard.cancel();if(page==='serve')cancelServeRead();if(page==='diagnostics')troublePanel.reset();if(page==='admin')networkAdmin.reset();if(page==='topology')topologyPanel.reset();if(page==='path-choice')pathChoicePanel.reset();if(page==='automation')automationPanel.reset();if(page==='fleet')fleetPanel.reset();if(page==='files'&&typeof publicLinks!=='undefined')publicLinks.reset();if(page==='cloud')cloudPanel.reset();if(page==='files'&&typeof usbManager!=='undefined')usbManager.reset();page=location.hash.slice(1)||'overview';if(!pages[page])page='overview';panelAccounts.navigation();if(page!=='peers')wakePanel.reset();$('#page-title').textContent=pages[page];$$('#nav a').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);if(a.dataset.page===page){a.setAttribute('aria-current','page');revealNavLink(a)}else a.removeAttribute('aria-current')});panelFavorites.sync();$('#main').className='page-'+page;if(session.role==='viewer'){
  $('#main').innerHTML=page==='system'?renderers.system():panelAccounts.viewer();
  panelAccounts.bind();
  if($('#refresh'))$('#refresh').onclick=refreshOverview;
  return;
 }
- $('#main').innerHTML=renderers[page]();sectionGuide();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='topology')void topologyPanel.bind();if(page==='path-choice')void pathChoicePanel.bind();if(page==='automation')void automationPanel.bind();if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system'){panelAccounts.bind();if($('#account-form'))loadPanelSettings()}pageDirectory();panelFavorites.focusPending()}
+ $('#main').innerHTML=renderers[page]();sectionGuide();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='topology')void topologyPanel.bind();if(page==='path-choice')void pathChoicePanel.bind();if(page==='automation')void automationPanel.bind();if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='cloud')cloudPanel.bind();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system'){panelAccounts.bind();if($('#account-form'))loadPanelSettings()}pageDirectory();panelFavorites.focusPending()}
 async function refresh(manual=false,completedJob=null){
  if(profileJob||credentialsBusy||!session.authenticated)return;
  if(refreshBusy){
@@ -3184,6 +3185,7 @@ async function checkUpdate(){
  finally{button.disabled=false;}
 }
 function showLogin(guest=null){
+ if(typeof cloudPanel!=='undefined')cloudPanel.reset();
  if(page==='serve')cancelServeRead();
  networkAdmin.reset();
  // Login and first setup both need the fresh guest session. On logout
@@ -3580,7 +3582,7 @@ window.addEventListener('beforeunload',event=>{
 });
 // Only slow down background reads in editors. Monitoring, network changes,
 // job completion and explicit refreshes keep their own update paths.
-const editorPages=new Set(['system','routes','publish','logs','backups','files','serve','admin','native']);
+const editorPages=new Set(['system','routes','publish','logs','backups','files','cloud','serve','admin','native']);
 let lastDashboard=0,editorTicks=0;
 function catchUpDashboard(){
  editorTicks=0;

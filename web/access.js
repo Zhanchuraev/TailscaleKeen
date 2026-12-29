@@ -21,8 +21,9 @@ const panelAccounts = (() => {
 
  function navigation(){
   const view=session.role==='viewer';
+  if(page==='cloud'&&session.role!=='owner')page='overview';
   if(view&&!['overview','system'].includes(page))page='overview';
-  for(const a of $$('#nav a[data-page]'))a.hidden=view&&!['overview','system'].includes(a.dataset.page);
+  for(const a of $$('#nav a[data-page]'))a.hidden=(a.dataset.page==='cloud'&&session.role!=='owner')||(view&&!['overview','system'].includes(a.dataset.page));
   for(const group of $$('#nav .nav-group:not(#nav-favorites)'))group.hidden=view&&!$('a[data-page]:not([hidden])',group);
   for(const b of $$('#router-reboot,#settings-search-open,#appearance-search'))b.hidden=view;
  }

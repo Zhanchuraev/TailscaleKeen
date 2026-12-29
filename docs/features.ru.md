@@ -1,6 +1,6 @@
 # Реестр функций TailscaleKeen и ZHeadscale
 
-Срез на 29 декабря 2026 года · [Панель 12.5.1](https://github.com/Zhanchuraev/TailscaleKeen/blob/v12.5.1/README.ru.md) · [Приложение 0.29.0, сборка 43](https://github.com/Zhanchuraev/ZHeadscale/blob/e8c34aaedfaf860d3c18f86b4838762b0e2c8a94/README.md) · [Инструкция](../README.ru.md)
+Срез на 29 декабря 2026 года · [Панель 12.6.0](https://github.com/Zhanchuraev/TailscaleKeen/blob/v12.6.0/README.ru.md) · [Приложение 0.29.0, сборка 43](https://github.com/Zhanchuraev/ZHeadscale/blob/e8c34aaedfaf860d3c18f86b4838762b0e2c8a94/README.md) · [Инструкция](../README.ru.md)
 
 [Разделы](#contents) · [Что уже сделано](#reuse) · [Итоги выпуска](#changes) · [Сравнение с Tailscale](#official) · [Как обновлять реестр](#maintain)
 
@@ -8,9 +8,9 @@
 
 | Проект | Пунктов | Есть | Частично | Нет |
 | --- | --- | --- | --- | --- |
-| TailscaleKeen 12.5.1 | 193 | 181 | 12 | 0 |
+| TailscaleKeen 12.6.0 | 196 | 184 | 12 | 0 |
 | ZHeadscale 0.29.0 · 43 | 38 | 34 | 4 | 0 |
-| Всего | 231 | 215 | 16 | 0 |
+| Всего | 234 | 218 | 16 | 0 |
 
 **Есть** — указанный сценарий реализован в коде. **Частично** — часть сценария доступна, граница указана в строке. **Нет** — в этих версиях не найден пользовательский способ выполнить действие. Это не оценка возможностей самого протокола или облака.
 
@@ -32,7 +32,7 @@
 | [AmneziaWG](#section-awg) | 3 | 3 | 0 | 0 |
 | [Подключение Keenetic](#section-native) | 2 | 2 | 0 | 0 |
 | [Клиенты](#section-peers) | 3 | 3 | 0 | 0 |
-| [Файлы](#section-files) | 28 | 28 | 0 | 0 |
+| [Файлы](#section-files) | 31 | 31 | 0 | 0 |
 | [Подсети и DNS](#section-routes) | 4 | 4 | 0 | 0 |
 | [Публикация маршрутов](#section-publish) | 22 | 22 | 0 | 0 |
 | [Карта маршрутов](#section-routing) | 3 | 3 | 0 | 0 |
@@ -68,9 +68,9 @@
 
 В [12.5.1](release-125.ru.md) добавлены личное хранилище VPS, [сравнение доступа](access-125.ru.md), [проверка путей](routing-125.ru.md), [мастер переноса Entware](recovery-125.ru.md) и пошаговый помощник в простом режиме. Реестр сохраняет прежнюю детализацию функций.
 
-Изменения до TailscaleKeen 12.5.1 включительно и ZHeadscale 0.29.0, сборка 43. В таблице отмечены границы каждого сценария.
+Изменения до TailscaleKeen 12.6.0 включительно и ZHeadscale 0.29.0, сборка 43. В таблице отмечены границы каждого сценария.
 
-[Новое в 12.5.1](release-125.ru.md) · [Изменения 12.0.1](release-12.ru.md) · [Файлы](transfers-12.ru.md) · [Сети и диагностика](diagnostics-12.ru.md) · [Headscale](headscale-12.ru.md)
+[Облако 12.6.0](home-cloud.ru.md) · [Новое в 12.5.1](release-125.ru.md) · [Изменения 12.0.1](release-12.ru.md) · [Файлы](transfers-12.ru.md) · [Сети и диагностика](diagnostics-12.ru.md) · [Headscale](headscale-12.ru.md)
 
 | Изменение | Реестр | Статус | Результат и ограничения |
 | --- | --- | --- | --- |
@@ -275,6 +275,9 @@
 | <a id="usb-26"></a>USB-26 | Активные скачивания и история | Есть | Видны объём и средняя скорость. Можно остановить одну передачу без возврата попытки. Архив последних скачиваний на накопителе включается отдельно. | [код](https://github.com/Zhanchuraev/TailscaleKeen/blob/a7b9d1ca2aa1c1a9d8392ec4ef3886af7b6097fe/public_link_transfers.go) · [тест](https://github.com/Zhanchuraev/TailscaleKeen/blob/a7b9d1ca2aa1c1a9d8392ec4ef3886af7b6097fe/public_link_transfers_test.go) |
 | <a id="usb-27"></a>USB-27 | Автономная выдача с VPS | Есть | Отдельная служба tsk-replica 12. До 64 ГиБ и 4096 объектов, каталог из 2–16 папок. Для изменяемой папки можно включить расписание и хранение предыдущей версии. Корзина до 7 дней. До 16 дополнительных логинов с персональной квотой скачивания на ссылку. | [код](https://github.com/Zhanchuraev/TailscaleKeen/blob/a7b9d1ca2aa1c1a9d8392ec4ef3886af7b6097fe/usb_replica.go) · [тест](https://github.com/Zhanchuraev/TailscaleKeen/blob/a7b9d1ca2aa1c1a9d8392ec4ef3886af7b6097fe/fleet_hub_test.go) · [обновление](https://github.com/Zhanchuraev/TailscaleKeen/blob/a7b9d1ca2aa1c1a9d8392ec4ef3886af7b6097fe/usb_replica_folder.go) · [проверки](https://github.com/Zhanchuraev/TailscaleKeen/blob/a7b9d1ca2aa1c1a9d8392ec4ef3886af7b6097fe/cmd/tsk-replica/folder_test.go) · [12.0](https://github.com/Zhanchuraev/TailscaleKeen/blob/a7b9d1ca2aa1c1a9d8392ec4ef3886af7b6097fe/cmd/tsk-replica/cloud_test.go) |
 | <a id="usb-28"></a>USB-28 | Скачивание опубликованной папки в ZIP | Есть | Поиск по дереву, сортировка, размер папок и ZIP выбранного без повторов. До 4096 объектов. Докачка по разрешению до часа при том же содержимом, получателе, ETag и наборе файлов. | [код](https://github.com/Zhanchuraev/TailscaleKeen/blob/a7b9d1ca2aa1c1a9d8392ec4ef3886af7b6097fe/public_link_archive.go) · [тест](https://github.com/Zhanchuraev/TailscaleKeen/blob/a7b9d1ca2aa1c1a9d8392ec4ef3886af7b6097fe/public_link_archive_test.go) · [реализация](https://github.com/Zhanchuraev/TailscaleKeen/blob/a7b9d1ca2aa1c1a9d8392ec4ef3886af7b6097fe/public_link_picker.go) |
+| <a id="usb-29"></a>USB-29 | Домашнее облако | Есть | Состояние службы, домена и USB, запуск и остановка. Нужна отдельная установка SFTPGo. | [код](../home_cloud.go) · [тест](../home_cloud_test.go) |
+| <a id="usb-30"></a>USB-30 | Пользователи облака | Есть | Владелец задаёт логин, пароль и квоту при создании. Смена пароля и отключение доступа сохраняют файлы. | [код](../home_cloud_users.go) · [тест](../home_cloud_users_test.go) |
+| <a id="usb-31"></a>USB-31 | Копии домашнего облака на VPS | Есть | До 32 выбранных файлов владельца, вручную или по расписанию. Передача в одну сторону с сохранением версий. | [код](../cloud_sync.go) · [тест](../cloud_sync_test.go) |
 
 <a id="section-routes"></a>
 

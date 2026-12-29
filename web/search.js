@@ -56,6 +56,7 @@ function initSettingsSearch(){
   ['fleet','[data-fleet-tab="journal"]','Журнал роутеров','события доступность предупреждения управление router journal events'],
   ['fleet','[data-fleet-tab="batch"]','Групповая настройка','роутеры dns snat маршруты фильтрация group settings batch'],
   ['fleet','[data-fleet-tab="updates"]','Обновление роутеров','расписание очередь автоматическое обновление откат история обновлений fleet updates schedule history'],
+  ['cloud','h1','Облако','личное домашнее облако пользователи логин пароль квота синхронизация файлы usb vps sftpgo cloud sync users password'],
   ['files','[data-file-tab="usb"]','Файловый менеджер','usb накопитель создать папку загрузить скачать переместить переименовать file manager upload download move rename folder'],
   ['files','[data-file-tab="taildrive"]','Сетевой диск','taildrive webdav общие папки usb network drive'],
   ['files','[data-file-tab="public"]','Публичные ссылки','keendns crazedns vps usb скачивание файла по ссылке download link'],
@@ -111,7 +112,7 @@ function initSettingsSearch(){
    if((' '+item.terms+' ').includes(' '+query+' '))return 3;
    return 4;
   }
-  return entries.filter(item=>(session?.role==='owner'||!['#route-sync > summary','[data-scheduled] summary'].includes(item.selector))&&words.every(w=>item.terms.includes(w))).sort((a,b)=>score(a)-score(b));
+  return entries.filter(item=>(item.page!=='cloud'||session?.role==='owner')&&(session?.role==='owner'||!['#route-sync > summary','[data-scheduled] summary'].includes(item.selector))&&words.every(w=>item.terms.includes(w))).sort((a,b)=>score(a)-score(b));
  }
  let matches=[],active=-1,pending=null;
  function select(i){

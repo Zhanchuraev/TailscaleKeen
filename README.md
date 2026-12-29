@@ -6,6 +6,12 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 12.6.0
+
+Open **Cloud → Home cloud** as the panel owner to check the service and available USB storage. Under **Users**, create an account with a separate folder and quota, change a password or suspend access while retaining the files.
+
+**VPS drive** opens the private server storage. **Sync** copies selected files from the owner's home cloud to the VPS on demand or on a schedule and retains older versions. SFTPGo requires separate setup. Copying is off by default. [Cloud guide](docs/home-cloud.md)
+
 ## TailscaleKeen 12.5.1
 
 [Setup and upgrade](docs/release-125.md) · [Access](docs/access-125.md) · [Routing](docs/routing-125.md) · [Migration](docs/recovery-125.md)

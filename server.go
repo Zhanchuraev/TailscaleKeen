@@ -58,6 +58,7 @@ var staticFiles = map[string]string{
 	"service-shares.js":   "text/javascript; charset=utf-8",
 	"public-links.js":     "text/javascript; charset=utf-8",
 	"usb-manager.js":      "text/javascript; charset=utf-8",
+	"cloud.js":            "text/javascript; charset=utf-8",
 	"service-backups.js":  "text/javascript; charset=utf-8",
 	"client_extra.js":     "text/javascript; charset=utf-8",
 	"i18n.js":             "text/javascript; charset=utf-8",
@@ -953,6 +954,11 @@ func (a *App) doPost(r *http.Request) (response reply) {
 		result, err = svc.routeSync(r.Context(), data)
 	case path == "/api/backup-schedule":
 		result, err = svc.backupSchedule(r.Context(), data)
+	case path == "/api/home-cloud":
+		if session.role != "owner" || r.URL.RawQuery != "" || r.ContentLength > 65536 {
+			return errReply(E(fleetDenied, 403), generic)
+		}
+		result, err = svc.homeCloud(r.Context(), data)
 	case path == "/api/fleet-hub" || path == "/api/usb-replica":
 		if session.role != "owner" || r.URL.RawQuery != "" {
 			return errReply(E(fleetDenied, 403), generic)

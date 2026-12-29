@@ -71,6 +71,9 @@ func (a *Accounts) userRevision(user string) (string, string) {
 
 func (s *Session) allowed(r *http.Request) bool {
 	path := r.URL.Path
+	if path == "/api/home-cloud" {
+		return s.role == "owner" && r.Method == http.MethodPost
+	}
 	if path == "/api/logout" || path == "/api/access" {
 		return true
 	}
@@ -421,6 +424,14 @@ func (a *App) accessAudit(s *Session, ip, path string, fields M, status int) {
 		return
 	}
 	entry := M{"user": s.user, "ip": ip, "operation": op, "status": status}
+	if path == "/api/home-cloud" {
+		switch action := gs(fields, "action"); action {
+		case "view", "sync-view":
+			return
+		case "start", "stop", "create", "password", "disable", "enable", "sync-save", "sync-run":
+			entry["operation"] = "home-cloud/" + action
+		}
+	}
 	if path == "/api/admin" {
 		label, target := adminAuditLabel(fields)
 		entry["operation"] = label

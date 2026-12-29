@@ -54,17 +54,17 @@ const usbManager=(()=>{
  function valid(name){
   return !!name&&name.trim()===name&&!/^[.]|[.]$|[\\/:]|\p{Cc}|\p{Cf}/u.test(name)&&new TextEncoder().encode(name).length<=255;
  }
- const render=()=>`<section class="surface" id="usb-manager" aria-labelledby="fm-title">
-   <div class="section-heading"><h2 id="fm-title">${t('Файловый менеджер','File manager')}</h2>
+ const render=(vpsOnly=false)=>`<section class="surface" id="usb-manager" aria-labelledby="fm-title">
+   <div class="section-heading"><h2 id="fm-title">${vpsOnly?t('Облако VPS','VPS drive'):t('Файловый менеджер','File manager')}</h2>
    ${button('reload',icon('refresh')+t('Обновить','Refresh'))}</div>
-   ${session.role==='owner'?`<div class="serve-tabs" role="group" aria-label="${t('Хранилище','Storage')}"><button type="button" aria-pressed="true" data-storage="usb">USB</button><button type="button" aria-pressed="false" data-storage="vps">${t('Облако VPS','VPS drive')}</button></div>`:''}
+   ${!vpsOnly&&session.role==='owner'?`<div class="serve-tabs" role="group" aria-label="${t('Хранилище','Storage')}"><button type="button" aria-pressed="true" data-storage="usb">USB</button><button type="button" aria-pressed="false" data-storage="vps">${t('Облако VPS','VPS drive')}</button></div>`:''}
    <div role="status" data-fm="status" hidden></div>
    <div data-fm="fetch" role="status" hidden></div><div data-fm="content"></div>
    <dialog aria-labelledby="fm-action"></dialog>
   </section>`;
  let dispose;
  function reset(){dispose?.();dispose=null}
- function bind(parent,publish){
+ function bind(parent,publish,vpsOnly=false){
   reset();
   const root=$('#usb-manager',parent),box=get(root,'content'),status=get(root,'status'),dialog=$('dialog',root);
   let current,modal,transfer,location={volume:'',path:''},closed=false,drives=[];
@@ -110,7 +110,7 @@ const usbManager=(()=>{
     report([notice,message(e)].filter(Boolean).join(' '),true);
    }finally{clearTimeout(timer)}
   }
-  let cloud=false,origin='',tree=null,folderID='';
+  let cloud=vpsOnly&&session.role==='owner',origin='',tree=null,folderID='';
   const pickers=$$('[data-storage]',root);
   for(const picker of pickers)picker.onclick=()=>{
    if(!alive()||transfer||dialog.open)return;
@@ -1342,7 +1342,8 @@ const usbManager=(()=>{
     }finally{if(transfer===controller)transfer=null}
    };
   }
-  void load();
+  if(cloud)void openDrive();
+  else void load();
  }
  // File integrity on local HTTP origins where SubtleCrypto is unavailable.
  // Feed standard SHA-256 one bounded, block-aligned slice at a time.

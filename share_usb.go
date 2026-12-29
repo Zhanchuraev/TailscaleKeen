@@ -154,6 +154,14 @@ func (v usbVolume) allows(p string) bool {
 	// Avoid accidentally publishing an offline Entware installation.
 	first, _, _ := strings.Cut(p, "/")
 	switch strings.ToLower(first) {
+	case "cloud", "cloudusers":
+		// The separate cloud accounts are not public-link sources or fleet
+		// shares. Do not reserve either name on unrelated USB drives.
+		if c, err := homeConfig(); err == nil {
+			return path.Dir(c.Root) != v.root
+		}
+		_, err := os.Lstat(cloudAppDir + "/panel.json")
+		return os.IsNotExist(err)
 	case "bin", "boot", "dev", "etc", "home", "lib", "lib64", "media", "mnt", "proc", "root", "run", "sbin", "share", "srv", "sys", "tmp", "usr", "var", "www":
 		return false
 	}
