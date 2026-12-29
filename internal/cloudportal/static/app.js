@@ -44,7 +44,6 @@ const icons = {
   restore:'M3 10a9 9 0 1 1 3.3 9M3 5v5h5m4-3v6l3 2',
   move:'M3 11V6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-7M3 16h12m-4-4 4 4-4 4',
   rename:'M4 15 16 3l5 5L9 20l-6 1ZM13 6l5 5',
-  open:'M13 4h7v7m0-7L10 14m9 0v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5',
   logout:'M10 4H5v16h5m5-13 5 5-5 5m5-5H9',
   moon:'M20.5 14.5A9 9 0 0 1 9.5 3.4a9 9 0 1 0 11 11.1Z',
   sun:'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1m0-14-1 1M6 18l-1 1',
@@ -136,7 +135,6 @@ function loginPage(error='') {
   session.authenticated=false;
   document.title=title();
   app.className='welcome';
-  const legacy=safeURL(session.legacy);
   app.innerHTML=`<div class="auth-prefs">${prefs()}</div>
     <section class="auth-card">
       ${brand()}<h1>${t('Вход в облако','Sign in to your cloud')}</h1>
@@ -147,7 +145,6 @@ function loginPage(error='') {
         <p class="issue" role="alert">${escape(error)}</p>
         <button type="submit" class="primary">${t('Войти','Sign in')}</button>
       </form>
-      ${legacy?`<a class="secondary" href="${escape(legacy)}" rel="noreferrer">${t('Классический вход','Classic sign-in')}${icon('open')}</a>`:''}
     </section>`;
   $('#login').onsubmit=async e=>{
     e.preventDefault();
@@ -408,10 +405,8 @@ function popup(target,body) {
   menu.querySelector('button,a')?.focus({preventScroll:true});
 }
 function profile(el) {
-  const legacy=safeURL(session.legacy);
   popup(el,`<div class="user">${nameHTML(session.user)}${storage()}</div>
     <div class="phone">${prefs()}</div>
-    ${legacy?`<a href="${escape(legacy)}" rel="noreferrer" target="_blank">${icon('open')}${t('Классический вход','Classic sign-in')}</a>`:''}
     ${button('logout','logout',t('Выйти','Sign out'))}`);
 }
 function options(el) {

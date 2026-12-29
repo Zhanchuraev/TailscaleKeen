@@ -3,6 +3,7 @@ package cloudportal
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,9 @@ func TestPortalGuards(t *testing.T) {
 	}{
 		{"GET", "/", "", 200}, {"GET", "/static/app.js", "", 200}, {"GET", "/static/app.css", "", 200},
 		{"GET", "/web/admin", "", 404}, {"GET", "/api/v2/token", "", 404},
+		{"GET", "/web/client", "", 404}, {"GET", "/web/client/login", "", 404},
+		{"POST", "/web/client/login", p.Origin, 404}, {"POST", "/web/client/logout", "", 404},
+		{"GET", "/static/vendor/app.js", "", 404}, {"POST", "/static/client.js", p.Origin, 404},
 		{"POST", "/drive-api/login", p.Origin, 403}, {"POST", "/drive-api/login", "https://other.example.org", 403},
 		{"GET", "/drive-api/session", "https://other.example.org", 403},
 		{"GET", "/drive-api/list", "", 401},
@@ -32,6 +36,9 @@ func TestPortalGuards(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/drive-api/session", nil))
 	cs := w.Result().Cookies()
+	if strings.Contains(w.Body.String(), `"legacy"`) || strings.Contains(w.Body.String(), "/web/client") {
+		t.Fatal("session advertises another login")
+	}
 	if len(cs) != 1 || !cs[0].HttpOnly || !cs[0].Secure || cs[0].Name != sessionKey || cs[0].Path != "/" || cs[0].Domain != "" || !strings.Contains(w.Body.String(), `"authenticated":false`) {
 		t.Fatal("invalid anonymous session")
 	}
@@ -76,6 +83,33 @@ func TestPortalGuards(t *testing.T) {
 		t.Fatal("backoff did not expire")
 	}
 }
+
+func TestDAVProxyOnly(t *testing.T) {
+	const origin = "https://dav.example.org:8443"
+	req := httptest.NewRequest("MOVE", origin+"/photo.part", nil)
+	req.SetBasicAuth("test", "example")
+	req.Header.Set("Destination", origin+"/photo.jpg")
+	req.Header.Set("Overwrite", "F")
+	req.Header.Set("Cookie", sessionKey+"=test; other=private")
+	req.Header.Set("X-Real-IP", "192.0.2.1")
+	req.Header.Set("X-Original-URL", "/web/client/login")
+	out := req.Clone(req.Context())
+	davProxy(nil, origin).Rewrite(&httputil.ProxyRequest{In: req, Out: out})
+	if out.URL.String() != "https://127.0.0.1:18443/photo.part" || out.Host != "dav.example.org:8443" {
+		t.Fatal("unexpected DAV target")
+	}
+	for _, k := range []string{"Authorization", "Destination", "Overwrite"} {
+		if out.Header.Get(k) != req.Header.Get(k) || out.Header.Get(k) == "" {
+			t.Errorf("missing DAV header %s", k)
+		}
+	}
+	for _, k := range []string{"Cookie", "X-Real-IP", "X-Original-URL"} {
+		if out.Header.Get(k) != "" {
+			t.Errorf("forwarded %s", k)
+		}
+	}
+}
+
 func TestPortalPaths(t *testing.T) {
 	for _, s := range []string{"", "..", "a/..", "/a", "a//b", "a/.", "a\\b", "a/\n", ".tsk-HISTORY/a", "b/.tsk-upload-test"} {
 		if valid(s) {

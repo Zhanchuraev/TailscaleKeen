@@ -6,7 +6,9 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
-## TailscaleKeen 13.0.2
+## TailscaleKeen 13.1.0
+
+Check for the latest stable Tailscale-AWG build in **Internet → AmneziaWG**. Select the star next to a page title to add it to favourites. Use the magnifier in the top bar to search.
 
 Open **Cloud → Home cloud** to manage WebDAV access, quotas and shared folders. The separate cloud site supports media previews, sharing, trash and version recovery. [Portal and network drive setup](docs/portal.md) · [Account permissions](docs/home-cloud-users.md)
 
@@ -160,7 +162,7 @@ Open **Status → System monitor** and select **Customize**. Choose the tiles yo
 
 - Drag the six dots at the top right of a tile onto another tile. Dropping saves the order immediately. Press Escape before dropping to cancel. A tap opens the layout dialog with that tile selected.
 - Use Tab to focus a handle, then press Alt + ↑ or Alt + ↓ to move the tile. On a phone, swipe outside the handle to scroll.
-- Select the star next to search to pin the current section at the top of the menu. Select it again to remove the shortcut from **Favourites**.
+- Select the star next to the page title to pin the current section at the top of the menu. Select it again to remove the shortcut from **Favourites**.
 
 Layout and favourites are local to the current browser, panel origin and login. Clearing site data resets them. Tailscale settings and routes remain unchanged.
 
@@ -583,17 +585,17 @@ Use the panel on a trusted network. HTTP leaves the browser-to-router connection
 
 ## Optional AmneziaWG 3.1
 
-New installations use [official Tailscale Stable](https://pkgs.tailscale.com/stable/). Panel-only upgrades preserve the installed client and its settings. **Internet → AmneziaWG** offers an optional [third-party ARM64 build by LiuTangLei](https://github.com/LiuTangLei/tailscale/releases/tag/v1.106.4-r4). It replaces the Entware `tailscale` and `tailscaled` executables. The KeeneticOS kernel, control server address and panel port stay the same. Headscale requires no extra service.
+New installations use [official Tailscale Stable](https://pkgs.tailscale.com/stable/). Panel-only upgrades preserve the installed client and its settings. **Internet → AmneziaWG** offers an optional [third-party ARM64 build by LiuTangLei](https://github.com/LiuTangLei/tailscale/releases/latest). It replaces the Entware `tailscale` and `tailscaled` executables. The KeeneticOS kernel, control server address and panel port stay the same. Headscale requires no extra service.
 
 **Before you start**, use the LAN or an independent management connection. Replacing the client and switching transports briefly interrupt the VPN. AWG applies to the whole node. Peers need a compatible client with a matching profile. Stock clients, including the official iPhone app, may lose access to this router and its subnets.
 
 1. Check both versions in **AmneziaWG**. Select **Download and install Tailscale-AWG** and review the change. The panel verifies both SHA-256 digests and backs up the old files and state. Standard WireGuard remains active after installation.
-2. Moving to an older base requires an additional checkbox. For example, `v1.106.4-r4` is based on 1.106.4 and may lack [fixes from 1.106.5](https://tailscale.com/changelog#2026-12-11). A downgrade is blocked when Tailnet Lock is enabled or its status is unknown. The panel rechecks this before switching. You can wait for a newer build instead.
+2. Moving to an older base requires an additional checkbox. A downgrade is blocked when Tailnet Lock is enabled or its status is unknown. The panel rechecks this before switching. You can wait for a newer build instead.
 3. You can generate and download a JSON profile before installing the fork. For a connection, select **AmneziaWG 3.1**. Generate one profile or load an existing JSON and share the same profile with compatible devices. The format is specific to Tailscale-AWG. WireGuard `.conf` files are unsupported.
 4. Apply the profile, test a peer and the required subnets and confirm within 120 seconds. Without confirmation the panel attempts to restore the previous transport. The JSON contains a shared secret. Use a trusted channel and keep it out of screenshots and logs.
 5. To return to stock, download the active profile first if you need it later. Select **WireGuard**, test and confirm. Choose **Restore official client**. The panel downloads the current stable release and checks the device identity, addresses and settings.
 
-**Updates.** Stock clients use Stable. With Tailscale-AWG installed, the AmneziaWG page checks its own channel even in WireGuard mode and displays the official version for comparison. When an upstream release is not yet verified, update TailscaleKeen to a release that includes its pinned digests. Checking for updates never changes the installed client.
+**Updates.** Stock clients use Stable. With Tailscale-AWG installed, the AmneziaWG page checks its own channel even in WireGuard mode and displays the official version for comparison. Opening the page checks the latest stable GitHub release. The ARM64 metadata must agree across the GitHub API, `BUILD-MANIFEST.json` and `SHA256SUMS`. These integrity checks rely on the same third-party publisher. Installing requires separate confirmation. Retry failed checks later. The panel never falls back to an older download.
 
 Use `tailscalekeen awg-status` over SSH for status. For manual recovery over a connection independent of Tailscale, `tailscalekeen restore-official-client` reinstalls the official client and restarts the daemon. Verify `tailscale status` and connectivity to the devices you need.
 

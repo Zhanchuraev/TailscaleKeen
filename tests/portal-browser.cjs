@@ -17,7 +17,7 @@ async function fixture(t,{width=1280,lang='ru',dark=false,owner=true,signed=true
   ];
   const rows=names.map((name,i)=>({name,path:name,folder:i<5,size:i<5?0:100+i*140000,modified:1775811500-i*41000,favorite:i===2||i===6}));
   const state={authenticated:signed,canShare:owner,username:'owner',files:rows,trash:[],lang,csrf:'test_token',
-    used:3*2**30,quota:16*2**30,legacy:'/web/client/login',shares:[],truncated:false};
+    used:3*2**30,quota:16*2**30,shares:[],truncated:false};
   const link=origin+'/s/xK8Xz7585HLm';
   const contentPolicy="default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
   page.on('pageerror',e=>errors.push(e.message));
@@ -36,7 +36,7 @@ async function fixture(t,{width=1280,lang='ru',dark=false,owner=true,signed=true
     if(req.method()==='POST'&&req.headers()['x-csrf-token']!==state.csrf){errors.push('csrf');return fail('forbidden',403)}
     if(req.method()==='POST'&&req.headers().origin!==origin)errors.push('wrong origin '+req.headers().origin);
     const data=req.method()==='POST'&&op!=='upload'?req.postDataJSON():{};
-    if(op==='session')return json({authenticated:state.authenticated,user:state.username,csrf:state.csrf,canShare:state.canShare,quota:state.quota,used:state.used,legacy:state.legacy,lang});
+    if(op==='session')return json({authenticated:state.authenticated,user:state.username,csrf:state.csrf,canShare:state.canShare,quota:state.quota,used:state.used,lang});
     if(op==='login'){
       if(data.username!==state.username||data.password!=='fake-session-value')return fail('auth',401);
       state.authenticated=true;state.csrf='next_token';
@@ -107,7 +107,13 @@ for(const variant of [
   {lang:'ru',width:1440,signed:false},{lang:'en',width:390,dark:true,owner:false},{lang:'ru',width:320,dark:true}
 ]) test('Cloud portal · '+variant.lang+' '+variant.width,async t=>{
   const {page,a,row,act,fit,submit,snapshot,state,calls}=await fixture(t,variant);
+  const singleEntry=async()=>{
+    assert.equal(await page.locator('a[href*="/web/client"]').count(),0);
+    assert.equal(await page.getByText(/Классический вход|Classic sign-in/).count(),0);
+    if(!state.authenticated)assert.equal(await page.locator('#login [type=password]').count(),1);
+  };
   if(!state.authenticated){
+    await singleEntry();
     await snapshot('login');
     await page.fill('[name=username]','owner');
     await page.fill('[name=password]','invalid');
@@ -152,8 +158,12 @@ for(const variant of [
   await page.fill('input[name=filename]','Projects');
   await submit();await row('Projects').waitFor();
   assert(state.files.some(f=>f.path==='Архив/Projects'));
-  await a('profile').click();await a('logout').click();
+  await a('profile').click();
+  await a('logout').waitFor();
+  await singleEntry();
+  await a('logout').click();
   await page.waitForSelector('#login');
+  await singleEntry();
   await fit();
   assert.equal(await page.locator('#listing').count(),0);
 });

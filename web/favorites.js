@@ -7,7 +7,7 @@ const panelFavorites = (() => {
     const star = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 15 9l7 .8-5.2 4.9 1.4 7L12 18.1l-6.2 3.6 1.4-7L2 9.8 9 9Z"/></svg>';
     let key = '', items = new Set(), folded = false, toggle, group;
 
-    let hidden = new Set(), menuButton, menuDialog, filter, compact = false;
+    let hidden = new Set(), menuButton, menuDialog, compact = false;
     let quick, mode, basic = false;
     const common = ['overview','monitor','exit','peers','files','cloud','routes','publish','fleet','system','diagnostics'];
     let guide, journey, stage=0, pending='';
@@ -106,46 +106,6 @@ const panelFavorites = (() => {
             '<a href="#'+id+'">'+(symbol==='folder'?'<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M2 5h8l2 3h10v12H2z"/></svg>':icon(symbol))+'<span>'+name+'</span></a>').join('');
         $('#app').append(quick);
     }
-    function filterMenu() {
-        const query = filter?.value.trim().toLocaleLowerCase() || '';
-        let count = 0;
-        for (const section of $$('#nav .nav-group')) {
-            let matched = false;
-            const title = $('.nav-group-title', section)?.textContent || '';
-            for (const a of $$('a', section)) {
-                const show = !query || (title+' '+a.textContent).toLocaleLowerCase().includes(query);
-                a.classList.toggle('nav-expert', basic&&!query&&a.dataset.page!==page&&!!a.dataset.page&&!common.includes(a.dataset.page));
-                a.classList.toggle('nav-miss', !show);
-                if (show && !a.matches('.nav-hidden,.nav-expert,[hidden]')) { matched = true; count++; }
-            }
-            section.classList.toggle('nav-miss', !!query && !matched);
-        }
-        if (filter) {
-            filter.parentElement.querySelector('small').hidden = !query || !!count;
-            $('#nav').classList.toggle('nav-filtered', !!query);
-        }
-    }
-    function clearFilter() {
-        if (filter?.value) { filter.value = ''; filterMenu(); }
-    }
-    function addFilter() {
-        const box = document.createElement('div'), label = text('Фильтр разделов','Filter sections');
-        box.className = 'nav-find';
-        box.innerHTML = '<input type="search" autocomplete="off" aria-controls="nav" placeholder="'+label+'" aria-label="'+label+'"><small role="status" hidden>'+text('Нет совпадений','No matches')+'</small>';
-        filter = $('input', box);
-        filter.oninput = filterMenu;
-        filter.onkeydown = e => {
-            if (e.key === 'Escape' && filter.value) {
-                e.preventDefault(); e.stopPropagation(); filter.value = ''; filterMenu();
-            } else if (e.key === 'Enter' && filter.value.trim()) {
-                const first = $('#nav a[data-page]:not(.nav-hidden):not(.nav-miss):not([hidden])');
-                if (first) { e.preventDefault(); first.click(); }
-            }
-        };
-        // A collapsed icon rail must not inherit a hidden search filter.
-        $('#collapse-menu').addEventListener('click', clearFilter);
-        $('#nav').before(box);
-    }
     const navLinks = () => $$('#nav a[data-page]');
     const menuKey = () => key + ':menu';
     const available = id => Object.hasOwn(pages, id) && id !== 'overview' && (id!=='cloud'||session.role==='owner');
@@ -173,12 +133,13 @@ const panelFavorites = (() => {
         }
         $('#nav').classList.toggle('nav-compact', compact);
         for (const link of navLinks()) {
-            link.classList.toggle('nav-hidden', hidden.has(link.dataset.page) && link.dataset.page !== page);
+            const id = link.dataset.page;
+            link.classList.toggle('nav-hidden', hidden.has(id) && id !== page);
+            link.classList.toggle('nav-expert', basic && id !== page && !common.includes(id));
         }
         for (const section of $$('#nav .nav-group:not(#nav-favorites)')) {
             section.classList.toggle('nav-hidden', !section.querySelector('a[data-page]:not(.nav-hidden)'));
         }
-        filterMenu();
     }
     function openMenu() {
         if (!key || !session.authenticated || menuDialog?.open) return;
@@ -228,10 +189,8 @@ const panelFavorites = (() => {
         menuButton?.remove();
         menuDialog = menuButton = null;
         hidden.clear();
-        $('#collapse-menu').removeEventListener('click', clearFilter);
-        filter?.parentElement.remove(); filter = null; compact = false;
-        $('#nav').classList.remove('nav-compact','nav-filtered');
-        $$('#nav .nav-miss').forEach(el => el.classList.remove('nav-miss'));
+        compact = false;
+        $('#nav').classList.remove('nav-compact');
         $$('#nav .nav-hidden').forEach(el => el.classList.remove('nav-hidden'));
         group?.remove();
         toggle?.remove();
@@ -260,8 +219,8 @@ const panelFavorites = (() => {
     }
 
     function markCurrent() {
-        if (filter && filter.dataset.current !== page) { filter.value = ''; filter.dataset.current = page; }
         applyMenu();
+        if (!toggle.isConnected) $('#main .page-intro h1')?.after(toggle);
         const selected = items.has(page);
         toggle.setAttribute('aria-pressed', String(selected));
         toggle.setAttribute('aria-label', text('Избранное', 'Favourites') + ' — ' + pages[page]);
@@ -312,7 +271,6 @@ const panelFavorites = (() => {
         if (key === account) return markCurrent();
         reset();
         key = account;
-        addFilter();
         readMenu();
         installModes();
         menuButton = document.createElement('button');
@@ -337,7 +295,6 @@ const panelFavorites = (() => {
             save();
             redraw();
         };
-        $('#settings-search-open').before(toggle);
         redraw();
     }
 

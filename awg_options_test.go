@@ -35,47 +35,48 @@ func TestAWGExplicitDowngrade(t *testing.T) {
 	off := func() bool { return true }
 	on := func() bool { return false }
 	from := "1.108.0"
-	if _, e := awgTransition(from, from, from, on); e == nil {
+	if _, e := awgTransition(from, from, from, awgBase, on); e == nil {
 		t.Fatal("lock ignored")
 	}
-	if v, e := awgTransition(from, from, from, off); e != nil || v != from {
+	if v, e := awgTransition(from, from, from, awgBase, off); e != nil || v != from {
 		t.Fatal(v, e)
 	}
-	if _, e := awgTransition(from, awgBase, from, off); e == nil {
+	if _, e := awgTransition(from, awgBase, from, awgBase, off); e == nil {
 		t.Fatal("mixed pair")
 	}
-	if _, e := awgTransition("", "", "", off); e == nil {
+	if _, e := awgTransition("", "", "", awgBase, off); e == nil {
 		t.Fatal("unconfirmed version")
 	}
-	if v, e := awgTransition(awgBase, awgBase, awgBase, on); e != nil || v != "" {
+	if v, e := awgTransition(awgBase, awgBase, awgBase, awgBase, on); e != nil || v != "" {
 		t.Fatal("same version", e)
 	}
 	for _, p := range []M{nil, {}, {"downgrade_from": from}, {"downgrade_from": from, "downgrade_to": "other"}, {"downgrade_from": "stale", "downgrade_to": awgTag}, {"downgrade_from": from, "downgrade_to": awgTag, "extra": true}} {
-		if checkAWGAck(from, p) == nil {
+		if checkAWGAck(from, awgTag, p) == nil {
 			t.Fatal("unconfirmed downgrade")
 		}
 	}
 	valid := M{"downgrade_from": from, "downgrade_to": awgTag}
-	if checkAWGAck(from, valid) != nil || checkAWGAck("", valid) == nil || checkAWGAck("", M{}) != nil {
+	if checkAWGAck(from, awgTag, valid) != nil || checkAWGAck("", awgTag, valid) == nil || checkAWGAck("", awgTag, M{}) != nil {
 		t.Fatal("ack not bound to versions")
 	}
 }
 func TestAWGRestoreOnlyFromWireGuard(t *testing.T) {
+	s := NewService(t.TempDir())
 	snap := M{"backend_state": "Running", "online": true, "self": M{"ID": "n"}, "version": awgLong}
 	good := awgState{profile: M{}, node: "n", editable: true}
-	if e := verifyOfficialRestore(awgTag, snap, good); e != nil {
+	if e := s.verifyOfficialRestore(awgTag, snap, good); e != nil {
 		t.Fatal(e)
 	}
 	for _, live := range []awgState{{}, {node: "n", editable: true}, {node: "n", editable: false, profile: M{}}, {node: "n", editable: true, pending: true, profile: M{}}, {node: "other", editable: true, profile: M{}}, {node: "n", editable: true, profile: M{"jc": 1}}} {
-		if verifyOfficialRestore(awgTag, snap, live) == nil {
+		if s.verifyOfficialRestore(awgTag, snap, live) == nil {
 			t.Fatal("unsafe return to stock")
 		}
 	}
-	if verifyOfficialRestore(awgUnknown, snap, good) == nil {
+	if s.verifyOfficialRestore(awgUnknown, snap, good) == nil {
 		t.Fatal("unknown binary")
 	}
 	snap["version"] = "1.0.0"
-	if verifyOfficialRestore(awgTag, snap, good) == nil {
+	if s.verifyOfficialRestore(awgTag, snap, good) == nil {
 		t.Fatal("other daemon")
 	}
 }

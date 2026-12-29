@@ -120,14 +120,7 @@
 }
 
 /* Navigation stays usable with a reduced viewport and large text. */
-.nav-find{padding:12px 16px 4px;flex:none}
-.nav-find input[type=search]{height:36px;font-size:14px;width:100%;margin:0;background:var(--sidebar);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:0 12px}
-.nav-find input[type=search]:focus-visible{outline:2px solid var(--blue);outline-offset:-1px}
-.nav-find small{color:var(--muted);line-height:30px}
-#nav .nav-miss{display:none!important}
-#nav.nav-filtered .nav-group:not(.nav-hidden,.nav-miss) a:not(.nav-miss,.nav-hidden){display:flex}
 @media(min-width:761px){
- .menu-collapsed .nav-find{display:none}
  :root:not(.menu-collapsed) #nav.nav-compact a{min-height:30px;padding-block:4px}
  :root:not(.menu-collapsed) #nav.nav-compact .nav-group-title{height:36px;padding-block:6px}
 }
@@ -141,7 +134,6 @@
 .wan-history :is(span,small){grid-column:1/-1}
 [data-rt-meter],[data-rt-times-0],#route-tools p{overflow-wrap:anywhere}
 @media(max-width:760px){
- .nav-find input[type=search]{height:44px;font-size:16px}
  #menu-layout[open]{max-height:calc(100dvh - 16px);padding:16px}
  #menu-layout .dialog-actions{margin-top:8px}
  #menu-layout .menu-choices{min-height:44px;overscroll-behavior:contain}
@@ -153,18 +145,16 @@
 @media(max-height:460px){
  #menu-layout[open]{display:block;overflow:auto}
  #menu-layout .menu-choices{overflow:visible}
- .nav-find{padding-block:4px}
 }
 
 /* Navigation is per account. Search and favourites stay reachable in both layouts. */
 #nav a.nav-expert,#phone-pages{display:none!important}
 #navigation-mode {display:block;margin:16px 0}
 #navigation-mode select{max-width:100%;width:100%}
-#nav .nav-group:not(#nav-favorites):not(:has(a[data-page]:not([hidden],.nav-hidden,.nav-expert,.nav-miss))){display:none}
+#nav .nav-group:not(#nav-favorites):not(:has(a[data-page]:not([hidden],.nav-hidden,.nav-expert))){display:none}
 #nav .nav-group a[aria-current=page]{box-shadow:inset 3px 0 var(--blue);background:color-mix(in srgb,var(--blue) 10%,var(--sidebar));color:var(--link);font-weight:500}
 #nav .nav-group a:not([aria-current]):hover{background-color:color-mix(in srgb,var(--blue) 6%,var(--sidebar))}
 #nav .nav-group-title{letter-spacing:.012em}
-#nav.nav-filtered .nav-group a.nav-miss{display:none!important}
 .hub-menu{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:18px 0}
 .hub-menu button[aria-pressed=true]{background:var(--action);color:var(--blue-text);border-color:var(--action)}
 .hub-menu select{max-width:100%;width:auto;min-width:0}

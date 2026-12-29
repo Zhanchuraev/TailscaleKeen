@@ -10,9 +10,9 @@ import (
 func TestAWGInstallerPinnedPair(t *testing.T) {
 	dir := t.TempDir()
 	calls := 0
-	err := stageAWGClient(dir, func(url, target, want string, limit int64) error {
+	err := stageAWGClient(awgBuild{Tag: awgTag, Base: awgBase, Long: awgLong, Files: awgFiles}, dir, func(url, target, want string, limit int64) error {
 		b := awgFiles[calls]
-		if url != "https://github.com/LiuTangLei/tailscale/releases/download/v1.106.4-r4/"+b.name+"-linux-arm64" || want != b.sum || limit != b.size || target != filepath.Join(dir, b.name) {
+		if url != "https://github.com/LiuTangLei/tailscale/releases/download/v1.106.7/"+b.name+"-linux-arm64" || want != b.sum || limit != b.size || target != filepath.Join(dir, b.name) {
 			t.Fatal("untrusted asset selection")
 		}
 		calls++
@@ -85,12 +85,73 @@ func TestAWGInstallerFailsBeforeActivation(t *testing.T) {
 	dir := t.TempDir()
 	want := errors.New("checksum failed")
 	calls := 0
-	err := stageAWGClient(dir, func(url, target, sum string, n int64) error { calls++; return want })
+	err := stageAWGClient(awgBuild{Tag: awgTag, Base: awgBase, Long: awgLong, Files: awgFiles}, dir, func(url, target, sum string, n int64) error { calls++; return want })
 	if !errors.Is(err, want) || calls != 1 {
 		t.Fatal("continued after failed download", err)
 	}
-	err = stageAWGClient(dir, func(url, target, sum string, n int64) error { return os.WriteFile(target, []byte("short"), 0600) })
+	err = stageAWGClient(awgBuild{Tag: awgTag, Base: awgBase, Long: awgLong, Files: awgFiles}, dir, func(url, target, sum string, n int64) error { return os.WriteFile(target, []byte("short"), 0600) })
 	if err == nil {
 		t.Fatal("accepted a truncated client")
+	}
+}
+
+func TestAWGFutureReleasePlanAndRestart(t *testing.T) {
+	build := awgBuild{Tag: "v1.108.0-fix.1", Base: "1.108.0", Long: "1.108.0-fix.1-t123456789", Files: awgFiles}
+	s := NewService(t.TempDir())
+	dir := t.TempDir()
+	s.ts.bin = filepath.Join(dir, "tailscale")
+	for i, f := range build.Files {
+		p := filepath.Join(dir, f.name)
+		if err := os.WriteFile(p, []byte(f.name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		build.Files[i].size = 1 << 20
+		if err := os.Truncate(p, build.Files[i].size); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if build.Files[i].sum, err = digestFile(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := M{}
+	build.pin(plan)
+	if !build.matches(plan) {
+		t.Fatal("failed to bind future release to plan")
+	}
+	other := build
+	other.Files[0].size++
+	if other.matches(plan) || build.matches(M{"awg_target": build.Tag}) {
+		t.Fatal("tag alone accepted")
+	}
+	if from, err := awgTransition("1.106.6", "1.106.6", "1.106.6", build.Base, func() bool { t.Fatal("spurious downgrade"); return false }); err != nil || from != "" {
+		t.Fatal(from, err)
+	}
+	if checkAWGAck("1.110.0", build.Tag, M{"downgrade_from": "1.110.0", "downgrade_to": awgTag}) == nil {
+		t.Fatal("old consent reused for a different build")
+	}
+	if tag := currentAWG(s); tag != "" {
+		t.Fatal("unexpected identity without receipt", tag)
+	}
+	receipt := M{"channel": "awg", "version": build.Tag, "verified_build": build, "cli_sha256": build.Files[0].sum, "daemon_sha256": build.Files[1].sum}
+	file := filepath.Join(s.state, "client-update", "receipt.json")
+	writeTestJSON(t, file, receipt)
+	restarted := NewService(s.state)
+	restarted.ts.bin = s.ts.bin
+	if tag := currentAWG(restarted); tag != build.Tag || restarted.awgVersion(tag) != build.Long || !awgClientInstalled(restarted) {
+		t.Fatal("cannot identify verified release", tag)
+	}
+	receipt["verified_build"] = other
+	writeTestJSON(t, file, receipt)
+	if currentAWG(s) != awgUnknown {
+		t.Fatal("accepted inconsistent receipt")
+	}
+	receipt["verified_build"] = build
+	writeTestJSON(t, file, receipt)
+	if err := os.Truncate(s.ts.bin, 5); err != nil {
+		t.Fatal(err)
+	}
+	if currentAWG(s) != awgUnknown {
+		t.Fatal("receipt authorized a truncated binary")
 	}
 }

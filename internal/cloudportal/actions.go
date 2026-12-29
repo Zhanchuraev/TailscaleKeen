@@ -105,7 +105,7 @@ func (p *portal) handle(w http.ResponseWriter, r *http.Request, op string) {
 				return
 			}
 		}
-		jsonOut(w, obj{"authenticated": s.Token != "", "csrf": s.CSRF, "user": s.Name, "quota": user.Quota, "used": user.Used, "canShare": s.Token != "" && user.sharing(), "legacy": "/web/client/login"})
+		jsonOut(w, obj{"authenticated": s.Token != "", "csrf": s.CSRF, "user": s.Name, "quota": user.Quota, "used": user.Used, "canShare": s.Token != "" && user.sharing()})
 		return
 	}
 	if s.Token == "" {

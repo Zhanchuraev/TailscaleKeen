@@ -20,18 +20,58 @@ var awgIdentity struct {
 	sync.Mutex
 	path  string
 	files clientFileState
+	extra awgBuild
 	tag   string
 }
 
-func awgBinaryTag(bin string) string {
+// The receipt is written only after verification and a successful restart.
+// It extends identification across panel restarts, never the download catalog.
+func (s *Service) awgReceipt() (awgBuild, bool) {
+	var r struct {
+		Channel string
+		Version string
+		Build   awgBuild `json:"verified_build"`
+		CLI     string   `json:"cli_sha256"`
+		Daemon  string   `json:"daemon_sha256"`
+	}
+	raw, err := os.ReadFile(filepath.Join(s.state, "client-update", "receipt.json"))
+	if err != nil || json.Unmarshal(raw, &r) != nil || r.Channel != "awg" {
+		return awgBuild{}, false
+	}
+	b := r.Build
+	if b.Tag != r.Version || !b.valid() || b.Files[0].sum != r.CLI || b.Files[1].sum != r.Daemon {
+		return awgBuild{}, true
+	}
+	return b, true
+}
+
+func (s *Service) awgVersion(tag string) string {
+	if v := awgRunningVersions[tag]; v != "" {
+		return v
+	}
+	if b, ok := s.awgReceipt(); ok && b.Tag == tag {
+		return b.Long
+	}
+	return ""
+}
+
+func awgBinaryTag(bin string, extra awgBuild) string {
 	files := installedClientFiles(bin)
 	awgIdentity.Lock()
 	defer awgIdentity.Unlock()
-	if awgIdentity.path == bin && awgIdentity.files == files {
+	if awgIdentity.path == bin && awgIdentity.files == files && awgIdentity.extra == extra {
 		return awgIdentity.tag
 	}
 	tag := ""
-	for candidate, pair := range awgKnownPairs {
+	pairs := awgKnownPairs
+	if extra.Tag != "" && extra.valid() {
+		pairs = make(map[string]awgPair, len(awgKnownPairs)+1)
+		for k, v := range awgKnownPairs {
+			pairs[k] = v
+		}
+		pairs[extra.Tag] = extra.Files
+	}
+	for candidate, pair := range pairs {
 		if files[0].size != pair[0].size && files[1].size != pair[1].size {
 			continue
 		}
@@ -53,7 +93,7 @@ func awgBinaryTag(bin string) string {
 			break
 		}
 	}
-	awgIdentity.path, awgIdentity.files, awgIdentity.tag = bin, files, tag
+	awgIdentity.path, awgIdentity.files, awgIdentity.tag, awgIdentity.extra = bin, files, tag, extra
 	return tag
 }
 
@@ -63,10 +103,11 @@ func currentAWG(s *Service) string {
 	if s == nil || s.ts == nil || s.ts.bin == "" {
 		return ""
 	}
-	if tag := awgBinaryTag(s.ts.bin); tag != "" {
+	receipt, wasAWG := s.awgReceipt()
+	if tag := awgBinaryTag(s.ts.bin, receipt); tag != "" {
 		return tag
 	}
-	if gs(readJSON(filepath.Join(s.state, "client-update", "receipt.json")), "channel") == "awg" {
+	if wasAWG {
 		return awgUnknown
 	}
 	s.ts.mu.Lock()
@@ -90,24 +131,37 @@ func awgCLIHint(bin string) bool {
 }
 
 func awgClientInstalled(s *Service) bool {
-	_, known := awgKnownPairs[currentAWG(s)]
-	return known
+	tag := currentAWG(s)
+	return tag != "" && tag != awgUnknown
 }
 
-func awgReleaseInfo(current string) (M, error) {
-	if _, ok := awgKnownPairs[current]; !ok {
+func (s *Service) awgReleaseInfo(current string) (M, error) {
+	if s.awgVersion(current) == "" {
 		return nil, E(awgChannelError, 409)
 	}
-	raw, err := releaseMetadata(awgAPI, 512<<10)
+	release, err := latestAWGBuild()
 	if err != nil {
-		return nil, E("Не удалось проверить выпуски Tailscale-AWG на GitHub.", 503)
+		return nil, err
 	}
-	release, err := parseAWGRelease(raw, current)
-	if err != nil {
-		return nil, E(err.Error(), 502)
+	if release.Tag == current {
+		if recorded, ok := s.awgReceipt(); ok && recorded.Tag == current && recorded != release {
+			return nil, E(awgUpdateChanged, 409)
+		}
+	} else if !awgNewer(release.Tag, current) {
+		return nil, E(awgUpdateChanged, 409)
 	}
-	return M{"current": current, "latest": release.latest, "available": release.available, "blocked": release.blocked,
+	return M{"current": current, "latest": release.Tag, "available": release.Tag != current, "blocked": false,
 		"channel": "awg", "source": awgAPI, "checked_at": time.Now().Unix()}, nil
+}
+
+// Bind the confirmation to all executable bytes, not just a reusable tag.
+// Never accept a binary, URL or checksum supplied by the browser.
+func (b awgBuild) pin(record M) {
+	record["awg_target"] = b.Tag
+	record["awg_revision_id"] = policyRevision(M{"build": b})
+}
+func (b awgBuild) matches(record M) bool {
+	return b.valid() && b.Tag == gs(record, "awg_target") && gs(record, "awg_revision_id") == policyRevision(M{"build": b})
 }
 
 const (
@@ -128,11 +182,11 @@ func (s *Service) tailnetLockOff() bool {
 	return e == nil && r != nil && r.Code == 0 && lockDisabled(r.Stdout)
 }
 
-func awgTransition(running, cli, daemon string, checkLock func() bool) (string, error) {
-	if !releaseVersionRE.MatchString(running) || running != cli || cli != daemon {
+func awgTransition(running, cli, daemon, base string, checkLock func() bool) (string, error) {
+	if !releaseVersionRE.MatchString(base) || !releaseVersionRE.MatchString(running) || running != cli || cli != daemon {
 		return "", E("Невозможно подтвердить совместимость версии клиента без понижения", 409)
 	}
-	if !newer(running, awgBase) {
+	if !newer(running, base) {
 		return "", nil
 	}
 	if !checkLock() {
@@ -141,27 +195,27 @@ func awgTransition(running, cli, daemon string, checkLock func() bool) (string, 
 	return running, nil
 }
 
-func (s *Service) awgInstallFrom(before M) (string, error) {
+func (s *Service) awgInstallFrom(before M, build awgBuild) (string, error) {
 	if s.ts.bin != "/opt/bin/tailscale" || currentAWG(s) != "" {
 		return "", E(awgChannelError, 409)
 	}
 	if gs(before, "backend_state") != "Running" || !gb(before, "online") || idOf(gm(before, "self")) == "" {
 		return "", E("Подключите роутер к Tailscale перед заменой клиента", 409)
 	}
-	return awgTransition(versionOf(gs(before, "version")), installedBinaryVersion(s.ts.bin, "version"), installedBinaryVersion(filepath.Join(filepath.Dir(s.ts.bin), "tailscaled"), "--version"), s.tailnetLockOff)
+	return awgTransition(versionOf(gs(before, "version")), installedBinaryVersion(s.ts.bin, "version"), installedBinaryVersion(filepath.Join(filepath.Dir(s.ts.bin), "tailscaled"), "--version"), build.Base, s.tailnetLockOff)
 }
 
-func checkAWGAck(from string, params M) error {
+func checkAWGAck(from, target string, params M) error {
 	if from == "" && len(params) == 0 {
 		return nil
 	}
-	if from == "" || len(params) != 2 || gs(params, "downgrade_from") != from || gs(params, "downgrade_to") != awgTag {
+	if from == "" || len(params) != 2 || gs(params, "downgrade_from") != from || gs(params, "downgrade_to") != target {
 		return E(awgAckRequired, 409)
 	}
 	return nil
 }
 
-func (s *Service) recheckAWGInstall(rec M) error {
+func (s *Service) recheckAWGInstall(rec M, build awgBuild) error {
 	snap, e := s.ts.snapshot(true)
 	if e != nil {
 		return E(awgUnavailable, 503)
@@ -169,17 +223,20 @@ func (s *Service) recheckAWGInstall(rec M) error {
 	if idOf(gm(snap, "self")) != gs(rec, "awg_node") || gs(snap, "version") != gs(rec, "awg_base") || policyRevision(gm(snap, "prefs")) != gs(rec, "prefs_revision") {
 		return E(awgChanged, 409)
 	}
-	from, e := s.awgInstallFrom(snap)
+	from, e := s.awgInstallFrom(snap, build)
 	if e != nil {
 		return e
 	}
-	return checkAWGAck(from, gm(rec, "params"))
+	return checkAWGAck(from, build.Tag, gm(rec, "params"))
 }
 
-func stageAWGClient(dir string, fetch func(string, string, string, int64) error) error {
-	for _, b := range awgFiles {
+func stageAWGClient(build awgBuild, dir string, fetch func(string, string, string, int64) error) error {
+	if !build.valid() {
+		return E(awgUpdateChanged, 409)
+	}
+	for _, b := range build.Files {
 		target := filepath.Join(dir, b.name)
-		if err := fetch(awgReleaseURL+b.name+"-linux-arm64", target, b.sum, b.size); err != nil {
+		if err := fetch(build.downloadURL(b.name), target, b.sum, b.size); err != nil {
 			return err
 		}
 		if info, err := os.Lstat(target); err != nil || !info.Mode().IsRegular() || info.Size() != b.size {
@@ -194,14 +251,14 @@ func stageAWGClient(dir string, fetch func(string, string, string, int64) error)
 
 func (s *Service) planAWGUpdate(snap, record, preview M) error {
 	current := currentAWG(s)
-	if target := awgRunningVersions[current]; target == "" || gs(snap, "version") != target {
+	if target := s.awgVersion(current); target == "" || gs(snap, "version") != target {
 		return E(awgChannelError, 409)
 	}
-	info, err := s.clientInfo(true)
+	build, err := latestAWGBuild()
 	if err != nil {
 		return err
 	}
-	if gs(info, "channel") != "awg" || gs(info, "current") != current || !gb(info, "available") || gs(info, "latest") != awgTag {
+	if !awgNewer(build.Tag, current) {
 		return E(awgUpdateChanged, 409)
 	}
 	state, err := s.readAWG()
@@ -214,9 +271,10 @@ func (s *Service) planAWGUpdate(snap, record, preview M) error {
 	if state.node == "" || state.node != idOf(gm(snap, "self")) || !gb(snap, "online") || gs(snap, "backend_state") != "Running" {
 		return E("Сначала подключите роутер к сети Tailscale", 409)
 	}
-	record["awg_current"], record["awg_target"] = current, awgTag
+	record["awg_current"] = current
+	build.pin(record)
 	record["awg_revision"], record["awg_node"] = policyRevision(state.profile), state.node
-	preview["changes"] = []M{{"name": "Tailscale-AWG", "before": current, "after": awgTag}}
+	preview["changes"] = []M{{"name": "Tailscale-AWG", "before": current, "after": build.Tag}}
 	preview["message"] = awgUpdateWarning
 	return nil
 }

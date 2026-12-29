@@ -38,6 +38,7 @@ async function fixture(t, width = 1280, lang = 'ru') {
                 devices:{}, jobs:[],
             });
             case '/api/update-notices': return send({client:{status:'ok'}, panel:{status:'ok'}});
+            case '/api/awg': return send({installed:false,install_version:'v1.106.7'});
             case '/api/egress': return send({choices:[],current:{target:'system',label:'System'}});
             case '/api/public-routes': return send({lists:[],rules:[],active:[]});
             case '/api/panel-update-status': return send({});
@@ -47,11 +48,14 @@ async function fixture(t, width = 1280, lang = 'ru') {
     await page.goto(origin + '/?lang=' + lang + '#overview');
     const toggle = page.locator('#favorite-toggle');
     await toggle.waitFor();
+    assert.equal(await page.locator('.topbar #favorite-toggle,.sidebar input[type="search"]').count(),0);
+    assert.equal(await page.locator('#main .page-intro h1 + #favorite-toggle').count(),1);
+    assert.equal(await page.locator('#settings-search-open').isVisible(),true);
     return {page, state, toggle, shortcuts:page.locator('#favorite-links a')};
 }
 
 for (const [width, lang] of [[320,'ru'], [390,'en']]) {
-    test('mobile favourites fit the toolbar and preserve menu focus at ' + width, async t => {
+    test('mobile favourites sit beside the title and preserve menu focus at ' + width, async t => {
         const {page, toggle, shortcuts} = await fixture(t,width,lang);
         assert.match(await toggle.getAttribute('aria-label'), lang === 'ru' ? /Избранное/ : /Favourites/);
         await page.evaluate(() => document.fonts.ready);
@@ -60,7 +64,12 @@ for (const [width, lang] of [[320,'ru'], [390,'en']]) {
         for (let i=1;i<rects.length;i++) {
             assert.ok(rects[i-1].right <= rects[i].left && rects[i].right <= width);
         }
+        const [title,star,refresh] = await page.locator('.page-intro .title-row > *').evaluateAll(nodes =>
+            nodes.map(el=>el.getBoundingClientRect()));
+        assert.ok(title.right<=star.left && star.right<=refresh.left && refresh.right<=width);
+        assert.ok(star.width>=44 && star.height>=44);
         await toggle.press('Enter');
+        assert.equal(await page.evaluate(()=>document.activeElement.id),'favorite-toggle');
         assert.equal(await toggle.getAttribute('aria-pressed'),'true');
         await page.locator('#menu').click();
         await shortcuts.click();
@@ -69,6 +78,7 @@ for (const [width, lang] of [[320,'ru'], [390,'en']]) {
         await page.locator('#menu').click();
         await page.locator('#nav a[data-page=routes]').click();
         await page.locator('#dns-form').waitFor();
+        assert.equal(await page.locator('.title-row h1 + #favorite-toggle').count(),1);
         assert.equal(await toggle.getAttribute('aria-pressed'),'false');
         await page.locator('#menu').click();
         await shortcuts.click();
@@ -176,13 +186,9 @@ for (const width of [320,1280]) test('custom menu, recovery, shortcuts and profi
  assert.equal(await hidden.count(),1);
  await page.reload();await hidden.waitFor({state:'attached'});
  assert.equal(await page.locator('#nav.nav-compact').count(),1);
- if(width>760){
-  await page.fill('.nav-find input','xyz999___');
-  assert.equal(await page.locator('.nav-find small:visible').count(),1);
-  await page.press('.nav-find input','Escape');
-  assert.equal(await page.locator('.nav-find small:visible').count(),0);
- }
- await page.evaluate(()=>location.hash='routes');
+ await page.click('#settings-search-open');
+ await page.fill('#settings-search-input',width===320?'Подсети и DNS':'Subnets and DNS');
+ await page.locator('#settings-search-results button[data-page=routes]').first().click();
  await page.waitForSelector('#nav a[data-page=routes]:not(.nav-hidden)[aria-current=page]',{state:'attached'});
  await page.evaluate(()=>location.hash='overview');
  await hidden.waitFor({state:'attached'});
@@ -205,9 +211,14 @@ test('Essentials remembers the menu, mobile shortcuts respect visibility and sea
  await p.click('#menu');
  const entry=p.locator('#nav a[data-page="awg"]');
  assert.equal(await entry.isVisible(),false);
- await p.fill('.nav-find input','AmneziaWG');
+ await p.keyboard.press('Escape');
+ await p.click('#settings-search-open');
+ await p.fill('#settings-search-input','AmneziaWG');
+ await p.locator('#settings-search-results button[data-page=awg]').click();
+ await p.waitForSelector('#awg-section');
+ assert.equal(await p.locator('.title-row h1 + #favorite-toggle').count(),1);
+ await p.click('#menu');
  assert.equal(await entry.isVisible(),true);
- await p.fill('.nav-find input','');
  await p.keyboard.press('Escape');
  await p.click('#theme');
  await p.selectOption('#navigation-mode select','expert');

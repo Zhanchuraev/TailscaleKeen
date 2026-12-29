@@ -150,24 +150,14 @@ func limited(h http.Handler) http.Handler {
 		h.ServeHTTP(w, r)
 	})
 }
-func proxied(port string, tr http.RoundTripper, origin string, dav bool) *httputil.ReverseProxy {
-	target, _ := url.Parse("https://127.0.0.1:" + port)
+func davProxy(tr http.RoundTripper, origin string) *httputil.ReverseProxy {
+	target, _ := url.Parse("https://127.0.0.1:18443")
 	return &httputil.ReverseProxy{Transport: tr, ErrorLog: log.New(io.Discard, "", 0), Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.SetURL(target)
 		pr.Out.Host = strings.TrimPrefix(origin, "https://")
 		pr.Out.Header.Del("X-Real-IP")
 		pr.Out.Header.Del("X-Original-URL")
-		if dav {
-			pr.Out.Header.Del("Cookie")
-		} else {
-			pr.Out.Header.Del("Authorization")
-			pr.Out.Header.Del("Cookie")
-			for _, c := range pr.In.Cookies() {
-				if c.Name != sessionKey {
-					pr.Out.AddCookie(c)
-				}
-			}
-		}
+		pr.Out.Header.Del("Cookie")
 	}}
 }
 func (p *portal) davRate(failed bool) bool {
@@ -187,7 +177,7 @@ func (p *portal) davRate(failed bool) bool {
 }
 
 func (p *portal) davServer() http.Handler {
-	proxy := proxied("18443", p.client.Transport, p.dav(), true)
+	proxy := davProxy(p.client.Transport, p.dav())
 	proxy.ModifyResponse = func(res *http.Response) error {
 		if res.StatusCode == 401 && res.Request.Header.Get("Authorization") != "" {
 			p.davRate(true)
@@ -242,16 +232,11 @@ func (p *portal) davServer() http.Handler {
 func (p *portal) web() http.Handler {
 	tree, _ := fs.Sub(assets, "static")
 	ui := http.StripPrefix("/static/", http.FileServer(http.FS(tree)))
-	legacy := proxied("18441", p.client.Transport, p.Origin, false)
 	return limited(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "private, no-store")
-		if strings.HasPrefix(path, "/web/client") || strings.HasPrefix(path, "/static/") && path != "/static/app.js" && path != "/static/app.css" {
-			legacy.ServeHTTP(w, r)
-			return
-		}
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; media-src 'self'; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
 		switch {

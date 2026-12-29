@@ -10,7 +10,8 @@ async function fixture(t,mode='wireguard',lang='en',release={},start='awg'){
  const page=await browser.newPage();
  page.setDefaultTimeout(5000);
  t.after(()=>page.context().close());
- const errors=[],state={mode,trial:null,plans:[],applies:0,checks:0,generated:0,exports:0,awgReads:0};
+ const errors=[],state={mode,trial:null,plans:[],applies:0,checks:0,generated:0,exports:0,awgReads:0,
+  installVersion:release.install_version??'v1.106.7',installBlocked:release.install_blocked||''};
  const client={channel:mode?'awg':'',current:mode?'v1.106.4-r4':'1.106.4',latest:mode?'v1.106.4-r4':'1.106.4',available:false,status:'ok',...release};
  page.on('pageerror',e=>errors.push(e.message));
  t.after(()=>assert.deepEqual(errors,[]));
@@ -27,8 +28,10 @@ async function fixture(t,mode='wireguard',lang='en',release={},start='awg'){
    tailscale:{online:true,backend_state:'Running',version:release.stock||'1.106.4',health:[],self:{},prefs:{},peers:[]}});
   if(p==='/api/awg'){
    state.awgReads++;
+   if(state.waitAWG)await state.waitAWG;
+   if(state.failure)return route.fulfill({status:503,json:{error:'Не удалось проверить выпуски Tailscale-AWG на GitHub.'}});
    return json({mode:state.mode||'wireguard',version:client.current,available:!!state.mode,installed:!!state.mode,editable:!!state.mode&&state.mode!=='external',trial:state.trial,
-    install_version:'v1.106.4-r4',downgrade_from:release.downgrade_from,install_blocked:release.install_blocked||'',restore_allowed:state.mode==='wireguard'});
+    install_version:state.installVersion,downgrade_from:release.downgrade_from,install_blocked:state.installBlocked,restore_allowed:state.mode==='wireguard'});
   }
   if(p==='/api/awg/generate'||p==='/api/awg/export'){
    assert.equal(r.method(),'POST');
@@ -39,7 +42,7 @@ async function fixture(t,mode='wireguard',lang='en',release={},start='awg'){
   }
   if(p==='/api/actions/plan'){
    state.plans.push(r.postDataJSON());
-   if(['install_awg','restore_official'].includes(r.postDataJSON().action))return json({id:'switch-plan',changes:[{name:'Tailscale',before:client.current,after:mode?'1.106.5':'v1.106.4-r4'}],commands:[],message:'Switch'});
+   if(['install_awg','restore_official'].includes(r.postDataJSON().action))return json({id:'switch-plan',changes:[{name:'Tailscale',before:client.current,after:state.mode?'1.106.5':state.installVersion}],commands:[],message:'Switch'});
    if(r.postDataJSON().action==='update_awg')return json({id:'upgrade-plan',changes:[{name:'Tailscale-AWG',before:client.current,after:client.latest}],commands:[],message:'Update'});
    return json({id:'fixture-plan',changes:[{name:'Транспорт Tailscale',before:'WireGuard',after:'AWG v3.1'}],commands:[],message:'Test'});
   }
@@ -47,7 +50,7 @@ async function fixture(t,mode='wireguard',lang='en',release={},start='awg'){
    if(r.postDataJSON().plan_id==='switch-plan'){
     state.applies++;state.mode=state.mode?null:'wireguard';
     client.channel=state.mode?'awg':'';
-    client.current=client.latest=state.mode?'v1.106.4-r4':'1.106.5';
+    client.current=client.latest=state.mode?state.installVersion:'1.106.5';
     return json({id:'upgrade-job'});
    }
    if(r.postDataJSON().plan_id==='upgrade-plan'){state.applies++;client.current=client.latest;client.available=false;return json({id:'upgrade-job'});}
@@ -74,11 +77,59 @@ async function fixture(t,mode='wireguard',lang='en',release={},start='awg'){
 }
 test('standard client offers a separate installation plan without altering transport',async t=>{
  const {page,state}=await fixture(t,null,'ru');
+ assert.equal(await page.locator('.awg-version a').getAttribute('href'),'https://github.com/LiuTangLei/tailscale/releases/tag/v1.106.7');
+ assert.equal(await page.locator('#awg-refresh').innerText(),'Проверить обновления');
  await page.locator('#awg-install').click();
  await page.locator('#confirm[open]').waitFor();
+ assert.match(await page.locator('#confirm').innerText(),/v1\.106\.7/);
  assert.deepEqual(state.plans,[{action:'install_awg',params:{}}]);
  assert.equal(state.applies,0);
  assert.equal(await page.locator('#awg-editor').count(),0);
+});
+test('stock AWG check clears the last release while busy, on errors and on invalid responses',async t=>{
+ const {page,state}=await fixture(t,null,'en',{install_version:'v1.106.6-fix.1'});
+ const refresh=page.locator('#awg-refresh'),install=page.locator('#awg-install'),status=page.locator('#awg-section');
+ assert.match(await page.locator('.awg-version a').getAttribute('href'),/\/v1\.106\.6-fix\.1$/);
+ let done;
+ state.waitAWG=new Promise(resolve=>{done=resolve});
+ state.failure=true;
+ try{
+  await refresh.click();
+  await page.locator('#awg-section[aria-busy=true]').waitFor();
+  assert.match(await status.innerText(),/Checking Tailscale-AWG releases on GitHub/);
+  assert.equal(await status.locator('#awg-install,.awg-version,#awg-refresh').count(),0);
+ }finally{done()}
+ await refresh.waitFor();
+ assert.equal(await refresh.innerText(),'Check again');
+ assert.match(await status.innerText(),/Could not check Tailscale-AWG releases/);
+ assert.equal(await install.count(),0);
+ state.failure=false;
+ for(const bad of ['', 'v1.106.7-rc1','v1.106.7-fix.0','v1.106.7-fix.1/other',['v1.106.7']]){
+  state.installVersion=bad;
+  await refresh.click();
+  await install.waitFor();
+  assert.ok(await install.isDisabled());
+  assert.equal(await status.locator('.awg-version a').count(),0);
+  assert.match(await status.innerText(),/Could not verify the Tailscale-AWG release/);
+ }
+ state.installVersion='v1.106.7';
+ await refresh.click();
+ await page.locator('#awg-install:enabled').waitFor();
+ assert.match(await status.innerText(),/Tailscale-AWG v1\.106\.7/);
+ assert.equal(state.awgReads,8);
+ assert.equal(state.checks,0);
+ assert.equal(state.plans.length,0);
+ assert.equal(state.applies,0);
+});
+test('an installed fix build can preview the latest AWG without a panel release',async t=>{
+ const {page,state}=await fixture(t,'awg31','en',{current:'v1.106.6-fix.1',latest:'v1.106.7',available:true});
+ await page.locator('#check-update').click();
+ await page.locator('#confirm[open]').waitFor();
+ assert.equal(state.checks,1);
+ assert.deepEqual(state.plans,[{action:'update_awg',params:{}}]);
+ assert.match(await page.locator('#confirm').innerText(),/v1\.106\.6-fix\.1[\s\S]+v1\.106\.7/);
+ assert.doesNotMatch(await page.locator('#client-updates').innerText(),/subsequent panel release/);
+ assert.equal(state.applies,0);
 });
 test('explicit v3.1 generator, masked input and explicit confirmation after restart',async t=>{
  const {page,state}=await fixture(t);
@@ -301,7 +352,7 @@ test('invalid file cannot be applied, replacing it works and a trial can be roll
 });
 
 test('manually accepting the exact downgrade opens a preview and consumes one consent',async t=>{
- const {page,state}=await fixture(t,null,'en',{stock:'1.106.5',downgrade_from:'1.106.5'});
+ const {page,state}=await fixture(t,null,'en',{stock:'1.106.5',install_version:'v1.106.4-r4',downgrade_from:'1.106.5'});
  const consent=page.getByRole('checkbox',{name:/I understand the risk/});
  const install=page.locator('#awg-install');
  await consent.waitFor();

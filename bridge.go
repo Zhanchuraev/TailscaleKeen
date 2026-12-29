@@ -283,14 +283,19 @@ func (s *Service) planFor(fields M, owner bool) (M, error) {
 				return nil, err
 			}
 		case "install_awg":
-			from, e := s.awgInstallFrom(snap)
+			build, e := latestAWGBuild()
 			if e != nil {
 				return nil, e
 			}
-			if e = checkAWGAck(from, params); e != nil {
+			build.pin(record)
+			from, e := s.awgInstallFrom(snap, build)
+			if e != nil {
 				return nil, e
 			}
-			preview["changes"] = []M{{"name": "Клиент Tailscale", "before": gs(snap, "version"), "after": "Tailscale + AWG " + awgTag}}
+			if e = checkAWGAck(from, build.Tag, params); e != nil {
+				return nil, e
+			}
+			preview["changes"] = []M{{"name": "Клиент Tailscale", "before": gs(snap, "version"), "after": "Tailscale + AWG " + build.Tag}}
 			record["awg_node"], record["awg_base"] = idOf(gm(snap, "self")), gs(snap, "version")
 			preview["message"] = awgInstallWarning
 			if from != "" {

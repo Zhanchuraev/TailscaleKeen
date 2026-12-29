@@ -8,6 +8,7 @@ const labels={accept_dns:uiText("Принимать DNS с сервера"),acce
 async function api(url,body,signal){
  const opt={headers:{},credentials:'same-origin',signal:signal||AbortSignal.timeout(45000)};
  if(url==='/api/dashboard'&&body===undefined)opt.headers['X-Panel-Jobs']='summary';
+ if(url==='/api/awg'||url==='/api/updates')opt.cache='no-store';
  if(url==='/api/home-cloud'||url==='/api/headscale-deploy'||url==='/api/usb-replica'||url==='/api/fleet-extra'||url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'||url==='/api/usb-manager'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
  if(body!==undefined){opt.method='POST';opt.headers={'Content-Type':'application/json','X-CSRF-Token':session.csrf||''};opt.body=JSON.stringify(body)}
  let r;try{r=await fetch(url,opt)}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw Error(uiText("Роутер не ответил вовремя. Проверьте состояние операции перед повтором."));throw Error(uiText("Нет связи с панелью. Проверьте подключение к роутеру."))}
@@ -142,7 +143,7 @@ function pageDirectory(){
 }
 function intro(title,description,buttons='',titleAction=''){
  const heading=`<h1>${E(title)}</h1>`;
- return `<div class="page-intro"><div>${titleAction?`<div class="title-row">${heading}${titleAction}</div>`:heading}${description?`<p>${E(description)}</p>`:''}</div>${buttons?`<div class="actions">${buttons}</div>`:''}</div>`}
+ return `<div class="page-intro"><div><div class="title-row">${heading}${titleAction}</div>${description?`<p>${E(description)}</p>`:''}</div>${buttons?`<div class="actions">${buttons}</div>`:''}</div>`}
 function check(key,title,description,value){return `<label class="check-row"><span>${E(title)}<small>${E(description)}</small></span><input type="checkbox" name="${E(key)}" ${value?'checked':''}></label>`}
 function pairs(items){return '<dl class="definition">'+items.map(([k,v])=>`<dt>${E(k)}</dt><dd>${v}</dd>`).join('')+'</dl>'}
 function address(n){return (n?.TailscaleIPs||[]).find(x=>!x.includes(':'))||(n?.TailscaleIPs||[])[0]||'—'}
@@ -224,14 +225,14 @@ const policyHook=(()=>{
 })();
 let updateNotices=null, noticeRequest=null, nextNoticeCheck=0;
 
-const awgTagPattern=/^v(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}(?:-r[1-9]\d{0,5})?$/;
+const validAWGTag=tag=>typeof tag==='string'&&/^v(?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2}(?:-(?:r|fix\.)[1-9]\d{0,5})?$/.test(tag);
 function awgNotes(tag){
- if(!awgTagPattern.test(tag))return '';
+ if(!validAWGTag(tag))return '';
  return `<a data-update-notes="client" href="https://github.com/LiuTangLei/tailscale/releases/tag/${tag}" target="_blank" rel="noopener noreferrer" aria-label="${uiText("Список изменений")} · Tailscale-AWG ${tag}">${uiText("Список изменений")}</a>`;
 }
 function awgNotice(info){
- if(info?.status&&info.status!=='ok'||!awgTagPattern.test(info?.current)||!awgTagPattern.test(info?.latest))return uiText("Не удалось проверить версию");
- if(info.blocked)return `${E(info.latest)} · ${uiText("Выпуск ещё не проверен в этой версии панели. Установка недоступна.")}`;
+ if(info?.status&&info.status!=='ok'||!validAWGTag(info?.current)||!validAWGTag(info?.latest))return uiText("Не удалось проверить версию");
+ if(info.blocked)return `${E(info.latest)} · ${uiText("Не удалось подтвердить совместимость сборки. Установка недоступна.")}`;
  if(info.available)return `${E(info.current)} → ${E(info.latest)}`;
  return `${uiText("Актуальная сборка Tailscale-AWG")} ${E(info.current)}.`;
 }
@@ -248,7 +249,7 @@ function updateNoticeRows(){
   const sameChannel=!client||awg===(info?.channel==='awg');
   const name=awg?'Tailscale-AWG':client?uiText("Клиент Tailscale"):uiText("Панель TailscaleKeen");
   let description,button='',notes='';
-  if(sameChannel&&awg&&info?.status==='ok'&&info.current===data.client_release&&awgTagPattern.test(info.current)&&awgTagPattern.test(info.latest)){
+  if(sameChannel&&awg&&info?.status==='ok'&&info.current===data.client_release&&validAWGTag(info.current)&&validAWGTag(info.latest)){
    if(!info.available&&!info.blocked)continue;
    description=awgNotice(info);
    notes=awgNotes(info.latest);
@@ -1328,10 +1329,10 @@ function awgPrivacy(){
  return `<p class="muted small awg-privacy">${uiText("Профиль содержит общий ключ. Создавайте и передавайте JSON только в доверенной сети.")}</p>`;
 }
 function awgSetup(info){
- const tag=info.install_version,known=awgTagPattern.test(tag);
+ const tag=info.install_version,known=validAWGTag(tag);
  const downgrade=info.downgrade_from;
  const validSource=!downgrade||(/^\d{1,4}(?:\.\d{1,4}){2}$/.test(downgrade)&&downgrade===data.tailscale.version.split('-')[0]);
- const blocked=info.install_blocked||((!known||!validSource)&&uiText("Не удалось проверить версию"));
+ const blocked=info.install_blocked||(known?(validSource?'':uiText("Не удалось проверить версию")):uiText("Не удалось подтвердить выпуск Tailscale-AWG на GitHub."));
  return `<div class="awg-grid awg-setup">
   <section class="surface">
    <div class="section-heading"><h2>${uiText("Клиент Tailscale")}</h2><span class="pill">WireGuard</span></div>
@@ -1344,7 +1345,7 @@ function awgSetup(info){
     <label class="awg-consent"><input type="checkbox" autocomplete="off" id="awg-downgrade"><span>${uiText("Понимаю риск и согласен установить более старую версию Tailscale")}</span></label>
    </div>`:`<p class="muted small">${uiText("Соединение с роутером через Tailscale ненадолго прервётся.")}</p>`}
    <div class="actions"><button type="button" class="primary" id="awg-install" ${blocked||downgrade?'disabled':''}>${uiText("Скачать и установить Tailscale-AWG")}</button>
-    ${blocked?`<button type="button" id="awg-refresh">${uiText("Проверить ещё раз")}</button>`:''}</div>
+    <button type="button" id="awg-refresh">${blocked?uiText("Проверить ещё раз"):uiText("Проверить обновления")}</button></div>
   </section>
   <section class="surface">
    <h2>${uiText("Профиль AmneziaWG 3.1")}</h2>
@@ -1495,17 +1496,22 @@ function bindAWGForm(info){
 async function loadAWG(){
  const root=$('#awg-section');
  if(!root)return;
- const loading=document.createElement('p');loading.className='muted';loading.textContent=uiText("Загрузка…");
+ const loading=document.createElement('p');loading.className='muted';loading.setAttribute('role','status');
+ loading.textContent=data.client_channel==='awg'?uiText("Загрузка…"):uiText("Проверяю выпуски Tailscale-AWG на GitHub…");
+ root.setAttribute('aria-busy','true');
  root.replaceChildren(loading);
  let info;
- try{info=await api('/api/awg');}
+ try{
+  info=await api('/api/awg');
+  if(typeof info?.installed!=='boolean')throw Error(uiText("Роутер вернул неполный ответ. Проверьте соединение."));
+ }
  catch(e){
   if(loading.isConnected){
-   loading.textContent=e.message;
-   const retry=document.createElement('button');retry.type='button';retry.textContent=uiText("Проверить ещё раз");retry.onclick=loadAWG;root.append(retry);
+   loading.className='note warn';loading.textContent=e.message;
+   const retry=document.createElement('button');retry.id='awg-refresh';retry.type='button';retry.textContent=uiText("Проверить ещё раз");retry.onclick=loadAWG;root.append(retry);
   }
   return;
- }
+ }finally{if(loading.isConnected)root.removeAttribute('aria-busy');}
  if(!loading.isConnected||!session.authenticated)return;
  data.client_channel=info.installed?'awg':'';
  data.client_release=info.installed?info.version:'';
@@ -1520,7 +1526,7 @@ async function loadAWG(){
   consent.onchange=()=>{install.disabled=!consent.checked;};
  }
  action('#awg-install',()=>{
-  if(install.disabled||info.install_blocked)return;
+  if(!install.isConnected||install.disabled||info.install_blocked||!validAWGTag(info.install_version))return;
   if(!info.downgrade_from)return plan('install_awg');
   if(!consent?.checked)return;
   consent.checked=false;install.disabled=true;
@@ -1580,7 +1586,7 @@ function awgComparison(info){
  return `<p class="${info.official_newer?'note warn':'muted small'}">${title} <a href="https://tailscale.com/changelog" target="_blank" rel="noopener noreferrer">Tailscale ${E(info.official_latest)}</a></p>`;
 }
 function awgUpdateLabel(info){
- return info?.channel==='awg'&&info.current===data.client_release&&info.status==='ok'&&awgTagPattern.test(info.latest)&&info.available&&!info.blocked&&info.current!==info.latest?
+ return info?.channel==='awg'&&info.current===data.client_release&&info.status==='ok'&&validAWGTag(info.current)&&validAWGTag(info.latest)&&info.available&&!info.blocked&&info.current!==info.latest?
   uiText("Обновить Tailscale-AWG"):uiText("Проверить обновления");
 }
 function showAWGRelease(note,info){
@@ -1595,15 +1601,15 @@ function clientUpdateCard(){
  const info=updateNotices?.client;
  let note=uiText("Кнопка проверит версию и предложит установку, если есть обновление.");
  if(awg){
-  if(!awgTagPattern.test(current))note=uiText("Не удалось подтвердить установленную сборку Tailscale-AWG. Замена клиента заблокирована.");
+  if(!validAWGTag(current))note=uiText("Не удалось подтвердить установленную сборку Tailscale-AWG. Замена клиента заблокирована.");
   else if(info?.channel==='awg'&&info.current===current)note=awgNotice(info)+' '+awgNotes(info.status==='ok'?info.latest:current);
   else note+=' '+awgNotes(current);
  }
  return `<section class="surface" id="client-updates">
   <div class="section-heading"><h2>${awg?'Tailscale-AWG':uiText("Клиент Tailscale")}</h2><span class="pill">${E(current||uiText("Не проверен"))}</span></div>
-  <p class="muted small">${description}${awg?' '+uiText("Новые сборки AWG становятся доступны после проверки в очередном выпуске панели."):''}</p>
+  <p class="muted small">${description}</p>
   <div id="update-info" class="note" role="status">${note}</div>
-  <div class="actions"><button class="primary" id="check-update" ${awg&&!awgTagPattern.test(current)?'disabled':''}>${awg?awgUpdateLabel(info):uiText("Обновить клиент Tailscale")}</button>${page==='system'?`<a href="#awg">${awg?uiText("Настроить AmneziaWG"):uiText("Необязательный модуль AmneziaWG")}</a>`:''}</div>
+  <div class="actions"><button class="primary" id="check-update" ${awg&&!validAWGTag(current)?'disabled':''}>${awg?awgUpdateLabel(info):uiText("Обновить клиент Tailscale")}</button>${page==='system'?`<a href="#awg">${awg?uiText("Настроить AmneziaWG"):uiText("Необязательный модуль AmneziaWG")}</a>`:''}</div>
  </section>`;
 }
 function systemView(){
@@ -2673,13 +2679,15 @@ function systemFooter(){
  </footer>`;
 }
 const renderers={'automation':()=>intro(pages.automation,'')+automationPanel.view(),'path-choice':()=>intro(pages['path-choice'],'')+pathChoicePanel.view(),'topology':()=>intro(pages.topology,'')+topologyPanel.view(),fleet:fleetPanel.render,admin:()=>networkAdmin.view()+deploymentPanel.view(),profiles:networkProfiles.view,monitor:panelMonitor.view,serve:serveView,awg:awgView,overview,exit:exitView,peers:peersView,files:filesView,cloud:()=>cloudPanel.render(),routes:routesView,publish:publicRoutes.publishView,routing:routeMap.view,'lan-access':lanAccessView,native:nativeView,diagnostics:()=>diagnosticsView()+clientToolsView(),logs:logsView,backups:backupsView,system:()=> (session.role==='viewer'?intro(pages.system,''):systemView())+panelAccounts.view()+(!session.role||session.role==='owner'?panelAccessView():'')+systemFooter()};
-async function render(){if(!data)return;systemDashboard.cancel();if(page==='serve')cancelServeRead();if(page==='diagnostics')troublePanel.reset();if(page==='admin')networkAdmin.reset();if(page==='topology')topologyPanel.reset();if(page==='path-choice')pathChoicePanel.reset();if(page==='automation')automationPanel.reset();if(page==='fleet')fleetPanel.reset();if(page==='files'&&typeof publicLinks!=='undefined')publicLinks.reset();if(page==='cloud')cloudPanel.reset();if(page==='files'&&typeof usbManager!=='undefined')usbManager.reset();page=location.hash.slice(1)||'overview';if(!pages[page])page='overview';panelAccounts.navigation();if(page!=='peers')wakePanel.reset();$('#page-title').textContent=pages[page];$$('#nav a').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);if(a.dataset.page===page){a.setAttribute('aria-current','page');revealNavLink(a)}else a.removeAttribute('aria-current')});panelFavorites.sync();$('#main').className='page-'+page;if(session.role==='viewer'){
- $('#main').innerHTML=page==='system'?renderers.system():panelAccounts.viewer();
+async function render(){if(!data)return;systemDashboard.cancel();if(page==='serve')cancelServeRead();if(page==='diagnostics')troublePanel.reset();if(page==='admin')networkAdmin.reset();if(page==='topology')topologyPanel.reset();if(page==='path-choice')pathChoicePanel.reset();if(page==='automation')automationPanel.reset();if(page==='fleet')fleetPanel.reset();if(page==='files'&&typeof publicLinks!=='undefined')publicLinks.reset();if(page==='cloud')cloudPanel.reset();if(page==='files'&&typeof usbManager!=='undefined')usbManager.reset();page=location.hash.slice(1)||'overview';if(!pages[page])page='overview';panelAccounts.navigation();if(page!=='peers')wakePanel.reset();$('#page-title').textContent=pages[page];$$('#nav a').forEach(a=>{a.classList.toggle('active',a.dataset.page===page);if(a.dataset.page===page){a.setAttribute('aria-current','page');revealNavLink(a)}else a.removeAttribute('aria-current')});$('#main').className='page-'+page;
+ $('#main').innerHTML=session.role==='viewer'&&page!=='system'?panelAccounts.viewer():renderers[page]();
+ panelFavorites.sync();
+ if(session.role==='viewer'){
  panelAccounts.bind();
  if($('#refresh'))$('#refresh').onclick=refreshOverview;
  return;
 }
- $('#main').innerHTML=renderers[page]();sectionGuide();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='topology')void topologyPanel.bind();if(page==='path-choice')void pathChoicePanel.bind();if(page==='automation')void automationPanel.bind();if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='cloud')cloudPanel.bind();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system'){panelAccounts.bind();if($('#account-form'))loadPanelSettings()}pageDirectory();panelFavorites.focusPending()}
+ sectionGuide();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='topology')void topologyPanel.bind();if(page==='path-choice')void pathChoicePanel.bind();if(page==='automation')void automationPanel.bind();if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='cloud')cloudPanel.bind();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system'){panelAccounts.bind();if($('#account-form'))loadPanelSettings()}pageDirectory();panelFavorites.focusPending()}
 async function refresh(manual=false,completedJob=null){
  if(profileJob||credentialsBusy||!session.authenticated)return;
  if(refreshBusy){
@@ -3165,7 +3173,7 @@ async function checkUpdate(){
   if(!note.isConnected)return;
   if(awg!==(result.channel==='awg'))throw Error(uiText("Канал клиента изменился. Обновите страницу."));
   if(awg){
-   if((result.status&&result.status!=='ok')||!awgTagPattern.test(result.current)||!awgTagPattern.test(result.latest)||result.current!==data.client_release)throw Error(uiText("Не удалось проверить версию"));
+   if((result.status&&result.status!=='ok')||!validAWGTag(result.current)||!validAWGTag(result.latest)||result.current!==data.client_release)throw Error(uiText("Не удалось проверить версию"));
    const info={...result,status:'ok'};
    if(updateNotices)updateNotices.client=info;
    showAWGRelease(note,info);

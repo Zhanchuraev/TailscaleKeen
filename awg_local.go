@@ -113,12 +113,20 @@ func patchAWGLocal(socket string, profile M) error {
 func (s *Service) awgInfo() M {
 	tag := currentAWG(s)
 	info := M{"installed": tag != "", "available": false, "editable": false, "pending_restart": false, "mode": "wireguard", "trial": s.awgPublicTrial()}
-	info["install_version"], info["restore_allowed"] = awgTag, false
+	info["restore_allowed"] = false
 	if tag == "" {
 		snap, e := s.ts.snapshot(true)
 		if e != nil {
 			info["install_blocked"] = awgUnavailable
-		} else if from, err := s.awgInstallFrom(snap); err != nil {
+			return info
+		}
+		build, err := latestAWGBuild()
+		if err != nil {
+			info["install_blocked"] = err.Error()
+			return info
+		}
+		info["install_version"] = build.Tag
+		if from, err := s.awgInstallFrom(snap, build); err != nil {
 			info["install_blocked"] = err.Error()
 		} else if from != "" {
 			info["downgrade_from"] = from

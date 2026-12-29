@@ -34,7 +34,7 @@
 .mon-counts b,.mon-regions b {font-weight:500;margin-left:4px;color:var(--link)}
 .page-monitor .page-intro {margin-bottom:20px}
 .page-monitor .page-intro>.actions {max-width:100%}
-.page-monitor .page-intro h1 {margin-bottom:10px}
+.page-monitor .page-intro .title-row {margin-bottom:10px}
 #mon-notice ul {margin:0 0 16px;padding:10px 16px;border-left:3px solid var(--warn);background:var(--table-head);list-style:none;line-height:21px}
 #mon-notice li+li {margin-top:5px}
 .mon-tabs {border-bottom:1px solid var(--line);margin:0 0 24px;gap:0 24px}

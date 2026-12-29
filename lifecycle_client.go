@@ -26,13 +26,13 @@ func clientReleaseInfo(s *Service) (M, error) {
 		// standard update into a replacement of the user's chosen transport.
 		stable := make(chan string, 1)
 		go func() { v, _, _ := officialCatalog(); stable <- v }()
-		info, err := awgReleaseInfo(tag)
+		info, err := s.awgReleaseInfo(tag)
 		if err != nil {
 			return nil, err
 		}
 		if v := <-stable; v != "" {
 			info["official_latest"] = v
-			info["official_newer"] = newer(v, versionOf(awgRunningVersions[tag]))
+			info["official_newer"] = newer(v, versionOf(s.awgVersion(tag)))
 		}
 		return info, nil
 	}
@@ -220,6 +220,7 @@ func installClientPairPinned(s *Service, fresh, awg bool, awgPlan M, pin *fleetP
 	}
 	var info M
 	var err error
+	var build awgBuild
 	action := gs(awgPlan, "action")
 	upgrading, restoring, repair := action == "update_awg", action == "restore_official", action == "repair_official"
 	if !validClientRequest(fresh, awg, action) {
@@ -235,29 +236,23 @@ func installClientPairPinned(s *Service, fresh, awg bool, awgPlan M, pin *fleetP
 		if fresh || s.ts.bin != "/opt/bin/tailscale" {
 			return nil, E("Сначала установите стандартный клиент Tailscale")
 		}
+		// Re-fetch the latest verified pair after confirmation for both paths.
+		build, err = latestAWGBuild()
+		if err != nil {
+			return nil, err
+		}
+		if !build.matches(awgPlan) {
+			return nil, E(awgUpdateChanged, 409)
+		}
 		if upgrading {
 			current := currentAWG(s)
-			if current != gs(awgPlan, "awg_current") || gs(awgPlan, "awg_target") != awgTag || !awgNewer(awgTag, current) {
+			if current != gs(awgPlan, "awg_current") || !awgNewer(build.Tag, current) {
 				return nil, E(awgUpdateChanged, 409)
 			}
-			// Always re-read upstream after confirmation. Never use stale
-			// metadata or substitute a new target for the reviewed build.
-			release, e := awgReleaseInfo(current)
-			if e != nil {
-				return nil, e
-			}
-			if !gb(release, "available") || gs(release, "latest") != awgTag {
-				return nil, E(awgUpdateChanged, 409)
-			}
-		} else {
-			if awgClientInstalled(s) {
-				return nil, E(awgChanged, 409)
-			}
-			if err = s.recheckAWGInstall(awgPlan); err != nil {
-				return nil, err
-			}
+		} else if err = s.recheckAWGInstall(awgPlan, build); err != nil {
+			return nil, err
 		}
-		info = M{"latest": awgBase, "available": true}
+		info = M{"latest": build.Base, "available": true}
 	} else {
 		info, err = officialReleaseInfo(s)
 		if err != nil {
@@ -294,7 +289,7 @@ func installClientPairPinned(s *Service, fresh, awg bool, awgPlan M, pin *fleetP
 	defer os.RemoveAll(stage)
 	var hash string
 	if awg {
-		if err = stageAWGClient(stage, downloadHash); err != nil {
+		if err = stageAWGClient(build, stage, downloadHash); err != nil {
 			return nil, err
 		}
 	} else {
@@ -349,7 +344,7 @@ func installClientPairPinned(s *Service, fresh, awg bool, awgPlan M, pin *fleetP
 			if e != nil {
 				return nil, e
 			}
-			if e = verifyOfficialRestore(currentAWG(s), before, live); e != nil {
+			if e = s.verifyOfficialRestore(currentAWG(s), before, live); e != nil {
 				return nil, e
 			}
 			if live.node != gs(awgPlan, "awg_node") {
@@ -364,7 +359,7 @@ func installClientPairPinned(s *Service, fresh, awg bool, awgPlan M, pin *fleetP
 		}
 		if upgrading {
 			state, e := s.readAWG()
-			if e != nil || !sameAWGState(state, awgPlan) || currentAWG(s) != gs(awgPlan, "awg_current") || gs(before, "version") != awgRunningVersions[gs(awgPlan, "awg_current")] {
+			if e != nil || !sameAWGState(state, awgPlan) || currentAWG(s) != gs(awgPlan, "awg_current") || gs(before, "version") != s.awgVersion(gs(awgPlan, "awg_current")) {
 				return nil, E(awgChanged, 409)
 			}
 		}
@@ -433,7 +428,7 @@ func installClientPairPinned(s *Service, fresh, awg bool, awgPlan M, pin *fleetP
 		}
 		// Do not rely on the state seen in the browser or before download.
 		if action == "install_awg" {
-			if err = s.recheckAWGInstall(awgPlan); err != nil {
+			if err = s.recheckAWGInstall(awgPlan, build); err != nil {
 				return nil, err
 			}
 		}
@@ -499,10 +494,10 @@ func installClientPairPinned(s *Service, fresh, awg bool, awgPlan M, pin *fleetP
 		if strings.SplitN(gs(after, "version"), "-", 2)[0] != ver {
 			return nil, E("Running daemon version differs from downloaded version")
 		}
-		if (restoring || repair) && (gb(after, "awg_capable") || awgBinaryTag(s.ts.bin) != "" || awgCLIHint(s.ts.bin)) {
+		if (restoring || repair) && (gb(after, "awg_capable") || awgBinaryTag(s.ts.bin, awgBuild{}) != "" || awgCLIHint(s.ts.bin)) {
 			return nil, E(awgOfficialChanged, 409)
 		}
-		if awg && (currentAWG(s) != awgTag || gs(after, "version") != awgLong) {
+		if awg && (awgBinaryTag(s.ts.bin, build) != build.Tag || gs(after, "version") != build.Long) {
 			return nil, E("Запущена другая сборка Tailscale, восстановление прежнего клиента")
 		}
 		if awg {
@@ -555,8 +550,9 @@ func installClientPairPinned(s *Service, fresh, awg bool, awgPlan M, pin *fleetP
 	rec := M{"changed": true, "version": ver, "archive_sha256": hash, "installed_at": time.Now().Unix()}
 	if awg {
 		delete(rec, "archive_sha256")
-		rec["channel"], rec["version"] = "awg", awgTag
-		rec["cli_sha256"], rec["daemon_sha256"] = awgCLISHA, awgDaemonSHA
+		rec["channel"], rec["version"] = "awg", build.Tag
+		rec["cli_sha256"], rec["daemon_sha256"] = build.Files[0].sum, build.Files[1].sum
+		rec["verified_build"] = build
 	}
 	if err = writeJSON(filepath.Join(root, "receipt.json"), rec); err != nil {
 		return nil, err

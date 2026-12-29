@@ -16,7 +16,7 @@ Sign in to TailscaleKeen as the **panel owner** and open **Cloud**. Use a secure
 
 1. On **Home cloud**, select **Refresh**. Check the service, domain and free space. The storage indicator covers the entire USB drive.
 2. If the service is stopped, select **Start** and confirm. Stopping the service interrupts access for all home cloud users and leaves their files on disk.
-3. Select **Open cloud**. Sign in with a cloud username and password in the new tab. Use the SFTPGo web client to upload, download and organise files.
+3. Select **Open cloud**. Sign in with a cloud username and password in the new tab. Use the [home cloud portal](portal.md) to upload, download and organise files.
 
 **Domain configured** means the panel recognised the KeenDNS or CrazeDNS rule. To check internet access, open the same address on a phone using mobile data with Wi-Fi and VPN off. Home files require the router to be online and the USB drive to be attached.
 
@@ -53,9 +53,9 @@ Copies travel **from USB to VPS only**. Changed files get new names with a times
 This section is for router administrators. The integration requires a separately provisioned **SFTPGo 2.8** service on Entware. Back up router settings, the account database and files before making changes. Use a USB filesystem with Unix permissions, such as ext4.
 
 - Create the owner's `Cloud` folder and the `CloudUsers` parent directory on the same disk under `/tmp/mnt/<UUID>`. Set UID and GID `40101:40101` and mode `0700` on the former, `0:0` and `0711` on the latter. Run the service as `40101:40101`. Create an SFTPGo owner account with `Cloud` as its home. Avoid symlinks. Keep the original owner directory in place. Review SMB and FTP permissions separately.
-- Bind the HTTPS web client to `127.0.0.1:18441`. Disable REST and WebAdmin on this port. A request to the root should return HTTP 302 to `/web/client/login`. Reserve a second HTTPS binding, `127.0.0.1:18442`, for the local REST API only. Restrict its dedicated service account to `127.0.0.1/32` and the permissions `view_users`, `add_users`, `edit_users`, `view_conns` and `close_conns`. Disable unused protocols.
-- The script `/opt/etc/init.d/S97usbcloud` must support `start`, `stop` and `status`. Under `/opt/etc/usbcloud/`, provide `upstream.crt` with the trusted PEM certificate for both bindings, `identity` with the decimal inode number of the owner directory, and `panel.json` with the fields below. The certificate must be valid for IP `127.0.0.1`. The script and files must be owned by root with no group or world write access. Set mode `0600` on `panel.json`.
-- Configure the `cloud` web application in KeenDNS or CrazeDNS with `domain ndns`, `ssl redirect`, `security-level public` and a single `upstream https 127.0.0.1 18441`. SFTPGo handles authentication. Only publish after verifying that unauthenticated clients cannot access files. Never publish the API, administration panel or disk root.
+- Disable the SFTPGo web client and WebAdmin. Bind the private HTTPS REST API to `127.0.0.1:18442`. The panel checks that `GET /healthz` returns HTTP 200 with body `ok`. Restrict its dedicated service account to `127.0.0.1/32` and the permissions `view_users`, `add_users`, `edit_users`, `view_conns` and `close_conns`. Disable unused protocols.
+- The script `/opt/etc/init.d/S97usbcloud` must support `start`, `stop` and `status`. Under `/opt/etc/usbcloud/`, provide `upstream.crt` with the trusted PEM certificate for the local SFTPGo services, `identity` with the decimal inode number of the owner directory, and `panel.json` with the fields below. The certificate must be valid for IP `127.0.0.1`. The script and files must be owned by root with no group or world write access. Set mode `0600` on `panel.json`.
+- Install the [cloud portal](portal.md#provisioning). Configure the `cloud` web application in KeenDNS or CrazeDNS with `domain ndns`, `ssl redirect`, `security-level public` and a single `upstream https 127.0.0.1 18444`. The portal checks cloud credentials against SFTPGo. Only publish after verifying that unauthenticated clients cannot access files. Never publish the API, administration panel or disk root.
 
 | Field in `panel.json` | Value |
 | --- | --- |

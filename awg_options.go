@@ -63,8 +63,8 @@ func canLeaveAWG(live awgState) bool {
 	return live.editable && !live.pending && live.node != "" && live.profile != nil && len(live.profile) == 0
 }
 
-func verifyOfficialRestore(tag string, snap M, live awgState) error {
-	if _, ok := awgKnownPairs[tag]; !ok || gs(snap, "version") != awgRunningVersions[tag] {
+func (s *Service) verifyOfficialRestore(tag string, snap M, live awgState) error {
+	if v := s.awgVersion(tag); v == "" || gs(snap, "version") != v {
 		return E(awgChannelError, 409)
 	}
 	if !canLeaveAWG(live) {
@@ -78,14 +78,14 @@ func verifyOfficialRestore(tag string, snap M, live awgState) error {
 
 func (s *Service) planOfficialRestore(snap, record, preview M) error {
 	tag := currentAWG(s)
-	if _, ok := awgKnownPairs[tag]; !ok {
+	if s.awgVersion(tag) == "" {
 		return E(awgChannelError, 409)
 	}
 	live, e := s.readAWG()
 	if e != nil {
 		return e
 	}
-	if e = verifyOfficialRestore(tag, snap, live); e != nil {
+	if e = s.verifyOfficialRestore(tag, snap, live); e != nil {
 		return e
 	}
 	info, e := officialReleaseInfo(s)

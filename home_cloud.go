@@ -123,9 +123,8 @@ func (s *Service) homeCloudRoot() (string, error) {
 	return cfg.Root, nil
 }
 
-// Verify the actual local HTTPS listener. An administrative API on the public
-// binding would be a different service and must not be used for management.
-func cloudWebReady(ctx context.Context) bool {
+// Check the private SFTPGo service independently of the portal and WebDAV.
+func cloudBackendReady(ctx context.Context) bool {
 	tc, e := homeCloudTLS()
 	if e != nil {
 		return false
@@ -133,17 +132,25 @@ func cloudWebReady(ctx context.Context) bool {
 	tr := &http.Transport{TLSClientConfig: tc, MaxResponseHeaderBytes: 16384}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	req, _ := http.NewRequestWithContext(ctx, "GET", "https://127.0.0.1:18441/", nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", "https://127.0.0.1:18442/healthz", nil)
 	res, e := client.Do(req)
 	if e != nil {
 		return false
 	}
 	defer res.Body.Close()
-	return res.StatusCode == 302 && res.Header.Get("Location") == "/web/client/login"
+	return cloudHealthOK(res.StatusCode, res.Body)
+}
+
+func cloudHealthOK(status int, body io.Reader) bool {
+	if status != http.StatusOK {
+		return false
+	}
+	b, err := io.ReadAll(io.LimitReader(body, 17))
+	return err == nil && len(b) <= 16 && strings.TrimSpace(string(b)) == "ok"
 }
 
 func cloudDomainOK(n linkNative, address string) bool {
-	return cloudProxyOK(n, address, "cloud", "18441") || cloudProxyOK(n, address, "cloud", "18444")
+	return cloudProxyOK(n, address, "cloud", "18444")
 }
 func cloudProxyOK(n linkNative, address, label, port string) bool {
 	if n.unsupportedCloudPort() || n.access == "" || !strings.HasPrefix(n.hint, "files.") || address != "https://"+label+"."+strings.TrimPrefix(n.hint, "files.") {
@@ -259,7 +266,7 @@ func (s *Service) homeCloud(ctx context.Context, p M) (M, error) {
 			return nil, E("cloud_unavailable", 503)
 		}
 		if action == "start" {
-			for i := 0; i < 20 && !cloudWebReady(ctx); i++ {
+			for i := 0; i < 20 && !cloudBackendReady(ctx); i++ {
 				select {
 				case <-ctx.Done():
 					return nil, ctx.Err()
@@ -273,17 +280,17 @@ func (s *Service) homeCloud(ctx context.Context, p M) (M, error) {
 		}
 		p = M{"action": "view"}
 	}
-	web := running && storage == nil && cloudWebReady(ctx)
+	backend := running && storage == nil && cloudBackendReady(ctx)
 	n := routerAt(s, "/").linkNative()
 	davURL := strings.Replace(cfg.URL, "https://cloud.", "https://dav.", 1)
-	portal := cloudProxyOK(n, cfg.URL, "cloud", "18444")
+	domain := cloudDomainOK(n, cfg.URL)
 	davMapped := cloudProxyOK(n, davURL, "dav", "18445")
 	const marker = cloudAppDir + "/dav.enabled"
 	b, _ := trustedCloudFile(marker, false)
 	enabled := strings.TrimSpace(string(b)) == davURL
 	if action == "dav" {
 		if gb(p, "enabled") {
-			if !davMapped || !web || !cloudProbe(ctx, "18443") {
+			if !davMapped || !backend || !cloudProbe(ctx, "18443") {
 				return nil, E("cloud_unavailable", 503)
 			}
 			if !enabled {
@@ -304,10 +311,10 @@ func (s *Service) homeCloud(ctx context.Context, p M) (M, error) {
 		}
 		p = M{"action": "view"}
 	}
-	davReady := enabled && davMapped && web && cloudProbe(ctx, "18445") && cloudProbe(ctx, "18443")
+	davReady := enabled && davMapped && backend && cloudProbe(ctx, "18445") && cloudProbe(ctx, "18443")
 	users := []homeCloudUser{}
 	managed := false
-	if web {
+	if backend {
 		list, err := cfg.users(ctx, p)
 		if err != nil && p["action"] != "view" {
 			return nil, err
@@ -319,8 +326,7 @@ func (s *Service) homeCloud(ctx context.Context, p M) (M, error) {
 	} else if p["action"] != "view" || action == "start" {
 		return nil, E("cloud_unavailable", 503)
 	}
-	domain := cloudDomainOK(n, cfg.URL)
-	portalReady := portal && web && cloudProbe(ctx, "18444")
-	return M{"installed": true, "running": running, "ready": web && domain && (!portal || portalReady), "portal": portalReady, "davAvailable": davMapped, "davEnabled": enabled, "davReady": davReady, "davURL": davURL + "/", "managed": managed, "domain": domain, "storage": storage == nil,
+	portalReady := domain && backend && cloudProbe(ctx, "18444")
+	return M{"installed": true, "running": running, "ready": portalReady, "portal": portalReady, "davAvailable": davMapped, "davEnabled": enabled, "davReady": davReady, "davURL": davURL + "/", "managed": managed, "domain": domain, "storage": storage == nil,
 		"url": cfg.URL + "/", "path": "USB / Cloud", "free": free, "total": total, "users": users}, nil
 }
