@@ -6,7 +6,9 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
-## TailscaleKeen 13.1.1
+## TailscaleKeen 13.2.0
+
+The layout follows the spacing and colours of Netcraze Ultra. Select an icon in the collapsed sidebar to open the menu over the current page. Use the arrow at the bottom to keep it expanded. On phones, long tab rows wrap to keep every section within reach.
 
 Check for the latest stable Tailscale-AWG build in **Internet → AmneziaWG**. Select the star next to a page title to add it to favourites. Use the magnifier in the top bar to search.
 

@@ -3446,24 +3446,41 @@ $('.skip-link').onclick=event=>{
 const narrowNav=matchMedia('(max-width:760px)');
 const sidebar=$('.sidebar'), menuButton=$('#menu');
 const currentNavLink=()=>$('#nav [aria-current="page"]')||$('#nav a');
+// Opening a group from the rail leaves the saved sidebar width untouched.
+let railOpener=null;
+function peekGroup(button){
+ railOpener=button;
+ document.documentElement.classList.add('menu-peek');
+ collapseMenu(false,false);
+ mobileMenu(true);
+}
 function mobileMenu(open){
  const active=document.activeElement;
  const wasOpen=sidebar.classList.contains('open');
- open=open&&narrowNav.matches;
+ open=open&&(narrowNav.matches||!!railOpener);
+ const restore=railOpener;
+ if(!open&&railOpener){
+  railOpener=null;
+  document.documentElement.classList.remove('menu-peek');
+  collapseMenu(true,false);
+ }
  sidebar.classList.toggle('open',open);
  sidebar.inert=narrowNav.matches&&!open;
- menuButton.setAttribute('aria-expanded',String(open));
- menuButton.setAttribute('aria-label',uiText(open?'Закрыть меню':'Открыть меню'));
- menuButton.innerHTML=icon(open?'close':'menu');
+ const mobileOpen=open&&narrowNav.matches;
+ menuButton.setAttribute('aria-expanded',String(mobileOpen));
+ menuButton.setAttribute('aria-label',uiText(mobileOpen?'Закрыть меню':'Открыть меню'));
+ menuButton.innerHTML=icon(mobileOpen?'close':'menu');
  $('#menu-scrim').hidden=!open;
  document.body.classList.toggle('mobile-nav-open',open);
  for(const region of $$('.skip-link, .topbar > :not(#menu), .workspace > :not(.topbar)')) region.inert=open;
+ if(open&&railOpener)return; // The selected group will place focus on its own link.
  if(open){
   const link=currentNavLink();
   revealNavLink(link);
   link.focus();
  }
  else if(narrowNav.matches&&(wasOpen||sidebar.contains(active))) menuButton.focus();
+ else if(restore?.isConnected)restore.focus();
  else if(!narrowNav.matches&&(active===menuButton||wasOpen&&document.documentElement.classList.contains('menu-collapsed'))){
   const link=currentNavLink();
   (link.getClientRects().length?link:link.parentElement.querySelector('.rail-group')).focus();
@@ -3499,6 +3516,12 @@ document.addEventListener('keydown',event=>{
  if(event.key!=='Tab')return;
  const visible=$$('#nav a,#nav button').filter(el=>el.getClientRects().length);
  const first=visible[0],last=visible.at(-1);
+ if(railOpener){
+  const close=$('#collapse-menu');
+  if(event.shiftKey&&document.activeElement===first){event.preventDefault();close.focus()}
+  else if(!event.shiftKey&&document.activeElement===close){event.preventDefault();first.focus()}
+  return;
+ }
  if((event.shiftKey&&document.activeElement===first)||(!event.shiftKey&&document.activeElement===last)){
   event.preventDefault();menuButton.focus();
  }else if(document.activeElement===menuButton){
@@ -3549,8 +3572,15 @@ function syncNavGroups(){
  for(const group of $$('.nav-group'))setNavFold(group,group.classList.contains('folded'));
 }
 narrowNav.addEventListener('change',syncNavGroups);
-function collapseMenu(collapsed){document.documentElement.classList.toggle('menu-collapsed',collapsed);$('#collapse-menu').setAttribute('aria-expanded',String(!collapsed));$('#collapse-menu').setAttribute('aria-label',collapsed?uiText("Показывать меню"):uiText("Скрывать меню"));localStorage.setItem('ts-panel-menu-collapsed',String(collapsed));syncNavGroups()}
-collapseMenu(localStorage.getItem('ts-panel-menu-collapsed')==='true');$('#collapse-menu').onclick=()=>collapseMenu(!document.documentElement.classList.contains('menu-collapsed'));
+function collapseMenu(collapsed,save=true){
+ document.documentElement.classList.toggle('menu-collapsed',collapsed);
+ $('#collapse-menu').setAttribute('aria-expanded',String(!collapsed));
+ $('#collapse-menu').setAttribute('aria-label',collapsed?uiText("Показывать меню"):uiText("Скрывать меню"));
+ if(save)localStorage.setItem('ts-panel-menu-collapsed',String(collapsed));
+ syncNavGroups();
+}
+collapseMenu(localStorage.getItem('ts-panel-menu-collapsed')==='true',false);
+$('#collapse-menu').onclick=()=>railOpener?mobileMenu(false):collapseMenu(!isNavRail());
 $$('.nav-group-title').forEach(title=>{
  const button=document.createElement('button');
  button.type='button';
@@ -3562,7 +3592,7 @@ $$('.nav-group-title').forEach(title=>{
  button.setAttribute('aria-controls',links.map(link=>link.id='nav-'+link.dataset.page).join(' '));
  button.onclick=()=>{
   if(isNavRail()){
-   collapseMenu(false);
+   peekGroup(button);
    setNavFold(group,false);
    (group.querySelector('a[aria-current="page"]')||links.find(a=>!a.matches('.nav-hidden,.nav-expert,[hidden]')))?.focus();
   }else setNavFold(group,!group.classList.contains('folded'));
@@ -3609,7 +3639,39 @@ setInterval(()=>{
 },5000);
 boot();
 
-function icon(name){const paths={mail:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m3 6 9 7 9-7"/>',search:'<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>',lan:'<rect x="8" y="2" width="8" height="6" rx="1"/><path d="M12 8v4M5 16v-4h14v4"/><rect x="1.5" y="16" width="7" height="5.5" rx="1"/><rect x="15.5" y="16" width="7" height="5.5" rx="1"/>',copy:'<rect x="8" y="6" width="12" height="16" rx="1"/><path d="M16 3H4v15"/>',wifi:'<path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8 16a6 6 0 0 1 8 0"/><circle cx="12" cy="20" r="1" fill="currentColor" stroke="none"/>',monitor:'<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',globe:'<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 6.5h14M5 17.5h14"/>',devices:'<rect x="2" y="4" width="14" height="10" rx="1"/><path d="M7 14v5M4 19h10"/><rect x="18" y="8" width="4" height="12" rx="1"/>',shield:'<path d="M12 2 21 6v6c0 5-5 8-9 10-4-2-9-5-9-10V6Z"/>',settings:'<path d="m9 3-.7 2.3-2 .9-2.2-.5-2 3.5 1.6 1.8v2.2L2.1 15l2 3.5 2.2-.5 2 .9L9 21h4l.7-2.1 2-.9 2.2.5 2-3.5-1.6-1.8V11l1.6-1.8-2-3.5-2.2.5-2-.9L13 3Z"/><circle cx="11" cy="12" r="3"/>',external:'<path d="M14 3h7v7M21 3l-11 11M10 4H4v16h16v-6"/>',edit:'<path d="m15 4 5 5-11 11H4v-5ZM13 6l5 5"/>',pulse:'<path d="M2 15h5l3-10 4 15 3-9 2 4h3"/>',refresh:'<path d="M20 10a8 8 0 1 0 0 6M20 3v7h-7"/>',theme:'<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/>',menu:'<path d="M3 6h18M3 12h18M3 18h18"/>',close:'<path d="m6 6 12 12M18 6 6 18"/>',arrow:'<path d="m12 5-7 7 7 7M5 12h15"/>',eyeOff:'<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M1 12Q4.5 4 12 4T23 12Q19.5 20 12 20T1 12ZM7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0Z"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M3 21 21 3"/>',eye:'<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',route:'<circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M5 7v9a3 3 0 0 0 3 3h9M19 17V8a3 3 0 0 0-3-3H7"/>'};return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${paths[name]||paths.globe}</svg>`}
+// Sidebar glyphs use a 24-unit grid. Toolbar glyphs use a 20-unit grid so
+// their strokes stay on whole pixels at the native toolbar size.
+function icon(name,sidebar=false){
+ const gear='M8 0h4l.6 2.5 2 1.15 2.5-.6 2 3.5-1.9 1.9v3.1l1.9 1.9-2 3.5-2.5-.6-2 1.15L12 20H8l-.6-2.5-2-1.15-2.5.6-2-3.5 1.9-1.9v-3.1L.9 6.55l2-3.5 2.5.6 2-1.15Z';
+ const glyphs={
+  monitor:'<path fill="currentColor" stroke="none" d="M2 2h9v11H2zM13 2h9v7h-9zM2 15h9v7H2zM13 11h9v11h-9z"/>',
+  globe:'<circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M3 9h18M3 15h18"/>',
+  lan:'<path d="M8 2h8v6H8zM2 16h7v6H2zM15 16h7v6h-7zM12 8v4M5.5 16v-4h13v4"/>',
+  shield:'<path d="M12 2 21 5.5V11c0 5.3-4.1 9-9 11-4.9-2-9-5.7-9-11V5.5Z"/>',
+  settings:sidebar?
+   `<g transform="translate(2 2)"><path d="${gear}"/><circle cx="10" cy="10" r="3.5"/></g>`:
+   `<path fill="currentColor" stroke="none" fill-rule="evenodd" d="${gear}M6.6 10a3.4 3.4 0 1 0 6.8 0 3.4 3.4 0 1 0-6.8 0Z"/>`,
+  search:'<circle cx="8.5" cy="8.5" r="6.5"/><path d="m13.2 13.2 5 5"/>',
+  menu:'<path d="M1 4h18M1 10h18M1 16h18" stroke-linecap="butt"/>',
+  close:'<path d="M4 4l12 12M16 4 4 16"/>',
+  arrow:'<path d="M8 4 2 10l6 6M2 10h16"/>',
+  refresh:'<path d="M17 8a7 7 0 1 0-.8 6M17 2v6h-6"/>',
+  mail:'<rect x="2" y="4" width="20" height="16" rx="1"/><path d="m3 5 9 8 9-8"/>',
+  copy:'<rect x="8" y="6" width="12" height="16" rx="1"/><path d="M16 2H4v16"/>',
+  wifi:'<path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8 16a6 6 0 0 1 8 0"/><circle cx="12" cy="20" r="1.5" fill="currentColor" stroke="none"/>',
+  devices:'<path d="M12 15H2V4h16v1M9 15v4M5 19h7"/><rect x="15" y="8" width="7" height="13" rx="1"/>',
+  external:'<path d="M13 3h8v8M21 3 10 14M9 4H3v17h17v-6"/>',
+  edit:'<path d="m16 3 5 5L8 21H3v-5ZM13 6l5 5"/>',
+  pulse:'<path d="M2 14h5l3-10 4 16 3-10 2 4h3"/>',
+  theme:'<path fill="currentColor" stroke="none" d="M12 2a10 10 0 0 0 0 20z"/><circle cx="12" cy="12" r="10"/>',
+  eyeOff:'<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M1 12Q4.5 4 12 4T23 12Q19.5 20 12 20T1 12ZM7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0Z"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M3 21 21 3"/>',
+  eye:'<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  route:'<circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 5h10a3.5 3.5 0 0 1 0 7H7a3.5 3.5 0 0 0 0 7h10"/>'
+ };
+ const size=!sidebar&&['settings','search','menu','close','arrow','refresh'].includes(name)?20:24;
+ const shape=Object.hasOwn(glyphs,name)?glyphs[name]:glyphs.globe;
+ return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true" focusable="false"><g stroke-width="2">${shape}</g></svg>`;
+}
 function egressLabel(id,label){
  if(id==='system'||label==='Основной провайдер — напрямую')return uiText(label);
  return label;
@@ -3671,7 +3733,7 @@ $('#device-form').onsubmit=async e=>{
  }finally{b.disabled=false}
 };
 $('#device-close').onclick=()=>$('#device-dialog').close();
-$('#theme').innerHTML=icon('settings');$$('[data-nav-icon]').forEach(e=>e.innerHTML=icon(e.dataset.navIcon));
+$('#theme').innerHTML=icon('settings');$$('[data-nav-icon]').forEach(e=>e.innerHTML=icon(e.dataset.navIcon,true));
 
 function deviceURL(peer,card){return peer.is_self&&!card.custom_url?location.origin+'/':card.url||''}
 function decorateFields(root){

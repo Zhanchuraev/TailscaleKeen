@@ -1,5 +1,7 @@
 #main .page-intro > div:first-child, .page-intro .title-row h1 { min-width: 0; overflow-wrap: anywhere; }
-#favorite-toggle { flex: none; }
+#favorite-toggle { flex: none; color: var(--muted); }
+#favorite-toggle .icon { width: 18px; height: 18px; }
+#favorite-toggle:is(:hover,[aria-pressed="true"]) { color: var(--link); }
 #favorite-toggle[aria-pressed="true"] .icon { fill: currentColor; }
 #favorite-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 @media (max-width:760px) {

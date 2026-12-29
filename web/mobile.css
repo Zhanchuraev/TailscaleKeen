@@ -2,7 +2,7 @@
 @media (max-width:760px) {
   :root {
     --phone-edge: 12px;
-    --phone-gutter: 20px;
+    --phone-gutter: 16px;
     --phone-top: calc(64px + env(safe-area-inset-top, 0px));
     --phone-bottom: env(safe-area-inset-bottom, 0px);
   }
@@ -11,7 +11,11 @@
     height: var(--phone-top);
     padding: env(safe-area-inset-top, 0px) max(var(--phone-edge), env(safe-area-inset-right, 0px)) 0 max(var(--phone-edge), env(safe-area-inset-left, 0px));
   }
-  .top-actions, .drawer-tools { gap: 2px; }
+  .top-actions, .drawer-tools { gap: 0; }
+  .topbar #menu { margin-inline-start: -6px; }
+  .topbar .brand { max-width: 210px; }
+  #main:not(.page-overview) .title-row { gap: 4px; }
+  #main:not(.page-overview) .title-row #favorite-toggle { margin-block: -8px; }
   .topbar .icon-button, .drawer-tools .icon-button, .dialog-head .icon-button {
     width: 44px;
     min-width: 44px;
@@ -149,7 +153,6 @@
 
 /* Navigation is per account. Search and favourites stay reachable in both layouts. */
 #nav a.nav-expert,#phone-pages{display:none!important}
-#navigation-mode {display:block;margin:16px 0}
 #navigation-mode select{max-width:100%;width:100%}
 #nav .nav-group:not(#nav-favorites):not(:has(a[data-page]:not([hidden],.nav-hidden,.nav-expert))){display:none}
 #nav .nav-group a[aria-current=page]{box-shadow:inset 3px 0 var(--blue);background:color-mix(in srgb,var(--blue) 10%,var(--sidebar));color:var(--link);font-weight:500}

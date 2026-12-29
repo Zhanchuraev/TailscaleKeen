@@ -89,7 +89,11 @@ const panelFavorites = (() => {
         installGuide();
         const label=document.createElement('label');
         label.id='navigation-mode';
-        label.append(text('Режим панели','Panel mode'));
+        label.className='outlined-field';
+        const caption=document.createElement('span');
+        caption.className='field-caption';
+        caption.textContent=text('Режим панели','Panel mode');
+        label.append(caption);
         mode=document.createElement('select');
         mode.innerHTML='<option value="basic">'+text('Простой','Simple')+'</option><option value="expert">'+text('Расширенный','Advanced')+'</option>';
         mode.onchange=()=>{
@@ -245,7 +249,7 @@ const panelFavorites = (() => {
                     `<a href="#${id}" data-favorite="${id}">${E(pages[id])}</a>`).join('')}</div>`;
             $('.rail-group', group).onclick = () => {
                 const rail = isNavRail();
-                if (rail) collapseMenu(false);
+                if (rail) peekGroup($('.rail-group', group));
                 folded = !rail && !folded;
                 setNavFold(group, folded);
                 if (rail) ($('.favorite-current', group) || $('a', group)).focus();

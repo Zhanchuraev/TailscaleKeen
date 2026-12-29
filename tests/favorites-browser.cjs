@@ -112,6 +112,10 @@ test('favourites survive reload, user and language changes, and collapsed naviga
     assert.equal(await shortcuts.count(),0);
     state.user = 'one';
     await page.goto(origin+'/?lang=en#routes');
+    await fold.waitFor();
+    assert.equal(await fold.getAttribute('aria-expanded'),'false');
+    assert.equal(await shortcuts.first().isVisible(),false);
+    await page.locator('#collapse-menu').click();
     await shortcuts.first().waitFor();
     assert.equal(await shortcuts.last().innerText(),'Subnets and DNS');
     await toggle.click();

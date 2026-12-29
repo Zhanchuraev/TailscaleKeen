@@ -560,6 +560,64 @@ test('collapsed desktop navigation exposes group controls and opens the relevant
     assert.equal(await expand.evaluate(button=>button===document.activeElement),true);
 });
 
+test('desktop group opens over the page and keeps the chosen rail after dismissal or navigation', async t => {
+    const page=await fixture(t,true);
+    page.setDefaultTimeout(5000);
+    await page.setViewportSize({width:1280,height:840});
+    await page.goto(origin+'/?lang=ru#peers');
+    await page.locator('#main.page-peers h1').waitFor();
+    const main=page.locator('#main'), pin=page.locator('#collapse-menu');
+    const trigger=page.locator('.nav-group').filter({has:page.locator('[data-page="routes"]')}).getByRole('button');
+    await pin.click();
+    const box=await main.boundingBox();
+    assert.equal(box.x,72);
+    for(const action of ['escape','outside','select']){
+        await trigger.click();
+        assert.equal((await page.locator('.sidebar').boundingBox()).width,264);
+        assert.equal((await main.boundingBox()).x,box.x);
+        assert.equal(await main.evaluate(el=>el.inert),true);
+        if(action==='escape')await page.keyboard.press('Escape');
+        if(action==='outside')await page.locator('#menu-scrim').click({position:{x:600,y:200}});
+        if(action==='select'){
+            await page.locator('#nav a[data-page="routes"]').click();
+            await page.locator('#main.page-routes h1').waitFor();
+        }else assert.ok(await trigger.evaluate(el=>el===document.activeElement));
+        assert.equal(await main.evaluate(el=>el.inert),false);
+        assert.equal((await page.locator('.sidebar').boundingBox()).width,72);
+        assert.equal(await page.locator('#menu-scrim').isVisible(),false);
+    }
+    await pin.click();
+    await page.reload();
+    await page.locator('#main h1').waitFor();
+    assert.equal((await main.boundingBox()).x,264);
+});
+
+test('theme, glyphs and tabs use the same router geometry across pages',async t=>{
+    const page=await fixture(t,true);
+    page.setDefaultTimeout(5000);
+    await page.emulateMedia({colorScheme:'dark'});
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(origin+'/?lang=ru#peers');
+    await page.locator('#main.page-peers .serve-tabs button').first().waitFor();
+    await page.evaluate(()=>document.fonts.ready);
+    const metrics=await page.evaluate(()=>{
+        const size=sel=>{
+            const {width,height}=document.querySelector(sel).getBoundingClientRect();
+            return [width,height];
+        };
+        return [size('.topbar')[1],size('.brand-wordmark'),size('.top-actions .icon'),
+            size('.nav-group-title .icon'),size('.serve-tabs button')[1],
+            getComputedStyle(document.querySelector('.serve-tabs [aria-pressed=true]')).borderBottomColor,
+            getComputedStyle(document.querySelector('.sidebar')).backgroundColor,
+            getComputedStyle(document.querySelector('body')).backgroundColor,
+            getComputedStyle(document.querySelector('#main h1')).fontSize];
+    });
+    assert.deepEqual(metrics,[64,[268,16],[20,20],[24,24],40,'rgb(0, 134, 203)','rgb(22, 28, 39)','rgb(27, 36, 52)','28px']);
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await page.locator('#main h1').evaluate(el=>getComputedStyle(el).fontSize),'20px');
+    assert.equal((await page.locator('#main h1').boundingBox()).x,16);
+});
+
 test('device addresses and actions fit their panel on phones and tablets', async t => {
     const page = await fixture(t, true);
     const name = 'x'.repeat(60), ip = 'fd7a:115c:a1e0:ab12:ecbe:8f58:a626:4c01';

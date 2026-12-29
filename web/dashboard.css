@@ -1,14 +1,25 @@
-/* The monitor uses the native panel's two columns, 24 px insets and
-   six-dot grips. Other sections retain their full-width workspace. */
+/* The monitor has a tighter inset than the other pages. Keep the breakpoint
+   tied to the workspace so the menu can open and close independently. */
 #main.page-overview {
- --dash-bg: #121926;
- background: var(--dash-bg);
+ --dash-padding:24px;
+ --dash-rx:#03b25a;
+ --dash-tx:#77bce4;
+ --dash-online:#25c478;
+ --dash-status-bg:#40484f;
+ --dash-status-line:#3a634f;
+ background:var(--bg);
  min-height: calc(100dvh - 64px);
- padding: 24px 32px 36px 24px;
+ padding:24px;
  container: dashboard / inline-size;
 }
-:root[data-theme=light] #main.page-overview { --dash-bg: #eceeef; }
-.page-overview .page-intro { align-items:center; gap:12px 20px; margin-bottom:20px; }
+:root[data-theme=light] #main.page-overview {
+ --dash-rx:#008747;
+ --dash-tx:#0079b8;
+ --dash-online:var(--good);
+ --dash-status-bg:#f0f8f3;
+ --dash-status-line:#aad5bc;
+}
+.page-overview .page-intro { align-items:center; gap:12px 20px; margin-bottom:24px; }
 .page-overview .title-row, .page-overview .page-intro h1 { margin:0; }
 .page-overview .page-intro .actions { gap:8px; padding:0; }
 .page-overview .page-intro .icon { width:20px; height:20px; }
@@ -17,32 +28,61 @@
 .page-overview #mon-summary, .page-overview .dash-card {
  margin:0;
  background:var(--surface);
- border:0;
+ border:1px solid var(--line);
  border-radius:8px;
 }
-.page-overview #mon-summary { margin-bottom:24px; padding:14px 24px; }
-.page-overview #mon-summary:hover { box-shadow:inset 0 0 0 1px var(--blue); }
-.dash-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px 12px; }
+.page-overview #mon-summary { padding:16px var(--dash-padding); }
+.page-overview #mon-summary:hover { border-color:var(--blue); }
+.page-overview .dash-shortcuts { margin:12px 0; gap:4px 24px; overflow:visible; }
+.page-overview .dash-shortcuts a { display:inline-flex; padding:0; color:var(--link); }
+.page-overview .dash-shortcuts a:hover { background:none; text-decoration:underline; }
+.dash-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
 .page-overview .dash-card {
- padding:24px;
+ padding:var(--dash-padding);
  position:relative;
  container:network-card / inline-size;
  overflow-wrap:anywhere;
+ font-size:16px; line-height:24px;
 }
 .dash-card.dash-wide { grid-column:1 / -1; }
 .page-overview .dash-card > .section-heading {
  display:flex; align-items:center; justify-content:flex-start; gap:4px 12px;
- margin:0 0 18px; padding-right:34px;
+ margin:0 0 24px; padding-right:34px;
 }
 .page-overview .dash-card > .section-heading h2 {
- line-height:24px; letter-spacing:.04em; font-weight:700; margin-right:auto;
+ font-size:16px; line-height:24px; letter-spacing:1px; font-weight:700;
+ text-transform:uppercase; color:var(--text); margin:0 auto 0 0;
 }
-.page-overview .dash-card .network-head { flex-wrap:wrap; }
-.page-overview .dash-card .stat-row { border-bottom:none; padding-bottom:0; margin-bottom:0; }
+.dash-card > .section-heading a { font-size:14px; }
+.page-overview .dash-card .network-head { flex-wrap:wrap; gap:8px 12px; margin-bottom:0; }
+.dash-card .network-head .identity small { margin-top:0; line-height:20px; }
+.page-overview #overview-state {
+ display:inline-flex; align-items:center; gap:8px; max-width:100%;
+ padding:0 12px; min-height:24px; border-radius:4px;
+ border:1px solid color-mix(in srgb,currentColor 40%,var(--surface));
+ text-transform:uppercase; font-size:12px; line-height:20px; font-weight:500;
+}
+.page-overview #overview-state.good {
+ background:var(--dash-status-bg); border-color:var(--dash-status-line); color:var(--dash-online);
+}
+.page-overview #overview-state::before {
+ content:""; flex:none; width:6px; height:6px; border-radius:50%; background:currentColor;
+}
+.page-overview .dash-card .stat-row { border-bottom:none; padding:16px 0 0; margin:16px 0 0; }
+.page-overview .dash-card .stat-row strong { margin-bottom:0; font-size:16px; line-height:24px; }
+.dash-card .stat-row > * > span { display:block; }
+.page-overview .dash-card :is(.stat-row span,.muted,.definition dt) { font-size:12px; line-height:20px; }
+.dash-card .definition { grid-template-columns:minmax(0,36%) minmax(0,1fr); font-size:inherit; }
+.dash-card .definition :is(dt,dd) { padding-block:8px; line-height:24px; }
+.dash-card .definition dt { padding-block:10px; }
+.dash-card .definition :is(dt,dd):first-of-type { padding-top:0; }
+.dash-card .definition dt:first-of-type { padding-top:2px; }
 .dash-card .definition dd { min-width:0; overflow-wrap:anywhere; }
-.dash-card .job-link { text-align:left; overflow-wrap:anywhere; }
+.dash-card .job-list li { align-items:baseline; }
+.dash-card .job-list li:first-child { padding-top:0; }
+.dash-card .job-link { text-align:left; overflow-wrap:anywhere; font-size:16px; line-height:24px; }
 .dash-grip.icon-button {
- position:absolute; top:14px; right:10px;
+ position:absolute; top:calc(var(--dash-padding) - 10px); right:calc(var(--dash-padding) - 16px);
  width:44px; height:44px; min-width:44px;
  color:var(--muted); cursor:grab; touch-action:none;
  user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
@@ -79,42 +119,85 @@
 .dash-message:empty { display:none; }
 #dashboard-layout .dialog-actions { margin-top:20px; flex-wrap:wrap; gap:8px; }
 #dashboard-layout [data-defaults] { margin-left:auto; }
-/* Keep both series together below the time range on a narrow chart. */
-@container network-card (max-width:620px) {
- .dash-card #traffic-chart figcaption {
-  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 10px;
+/* The live renderer replaces figure contents on every sample. Grid rows keep
+   the legend under the plot without moving the focused slider in the DOM. */
+.dash-card #traffic-chart {
+ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px;
+ margin:20px 0 0; line-height:20px;
+}
+.dash-card #traffic-chart figcaption { display:contents; }
+.dash-card #traffic-chart figcaption strong { grid-area:1/1; margin:0; min-width:0; }
+.dash-card #traffic-chart figcaption time { grid-area:1/2; justify-self:end; color:var(--muted); }
+.dash-card #traffic-chart :is(.traffic-plot,.traffic-wait) { grid-area:2/1/3/-1; min-width:0; }
+.dash-card #traffic-chart .traffic-rx { --trace:var(--dash-rx); }
+.dash-card #traffic-chart .traffic-tx { --trace:var(--dash-tx); }
+.dash-card #traffic-chart .traffic-grid { stroke:var(--line); stroke-dasharray:2 3; }
+.dash-card #traffic-chart .traffic-line { stroke-dasharray:none; }
+.dash-card #traffic-chart .traffic-area { opacity:.045; }
+.dash-card #traffic-chart .traffic-legend { grid-row:3; gap:0 6px; min-width:0; }
+.dash-card #traffic-chart .traffic-legend.traffic-tx { justify-content:end; }
+.dash-card #traffic-chart .traffic-legend::before {
+ width:6px; height:6px; border:none; border-radius:50%; background:var(--trace);
+}
+.dash-card #traffic-chart .traffic-legend b { white-space:normal; }
+@media (forced-colors:active) {
+ .dash-card #traffic-chart .traffic-grid { stroke:GrayText; }
+ .dash-card #traffic-chart .traffic-line.traffic-tx { stroke-dasharray:6 3; }
+ .dash-card #traffic-chart .traffic-legend::before, .page-overview #overview-state::before { background:CanvasText; }
+}
+@container network-card (max-width:375px) {
+ .dash-card #traffic-chart { column-gap:8px; }
+ .dash-card #traffic-chart .traffic-legend { display:grid; grid-template-columns:auto minmax(0,1fr); justify-self:start; }
+ .dash-card #traffic-chart .traffic-legend b { grid-column:2; }
+ .dash-card #traffic-chart .traffic-legend.traffic-tx { justify-self:end; }
+}
+@container network-card (max-width:329px) {
+ .dash-card #traffic-chart { row-gap:4px; }
+ .dash-card #traffic-chart figcaption strong { grid-column:1/-1; }
+ .dash-card #traffic-chart figcaption time { grid-area:2/1/3/-1; justify-self:start; }
+ .dash-card #traffic-chart :is(.traffic-plot,.traffic-wait) { grid-row:3; }
+ .dash-card #traffic-chart .traffic-legend { grid-row:4; }
+}
+@container network-card (min-width:300px) and (max-width:380px) {
+ .dash-card .definition { grid-template-columns:minmax(0,42%) minmax(0,1fr); }
+ .dash-card .definition dt:where(:not(:last-of-type)) { border-bottom:1px solid var(--line); }
+}
+@container network-card (max-width:380px) {
+ /* A control server URL or IPv6 address needs the full width of a narrow tile. */
+ .dash-card[data-card=connection] .definition { grid-template-columns:minmax(0,1fr); }
+ .dash-card[data-card=connection] .definition dt { padding:8px 0 0; border-bottom:0; }
+ .dash-card[data-card=connection] .definition dd { padding:0 0 8px; }
+}
+@container network-card (max-width:299px) {
+ .dash-card .definition { grid-template-columns:minmax(0,1fr); }
+ .dash-card .definition dt { padding:8px 0 0; border-bottom:0; }
+ .dash-card .definition dd { padding:0 0 8px; }
+}
+@container dashboard (max-width:960px) {
+ .page-overview :is(.dash-card,#mon-summary) { --dash-padding:16px; }
+}
+@container dashboard (max-width:734px) {
+ .dash-grid { grid-template-columns:minmax(0,1fr); }
+}
+@media (min-width:818px) {
+ @container dashboard (min-width:680px) {
+  :is(.menu-collapsed,.menu-peek) .dash-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
  }
- .dash-card #traffic-chart figcaption > time { justify-self:end; }
- .dash-card #traffic-chart figcaption > strong { min-width:0; }
- .dash-card #traffic-chart .traffic-rx { grid-column:1; }
- .dash-card #traffic-chart .traffic-tx { justify-self:end; justify-content:end; }
-}
-@container network-card (max-width:355px) {
- .dash-card #traffic-chart figcaption { display:flex; }
- .dash-card #traffic-chart figcaption > strong { flex-basis:100%; }
- .dash-card #traffic-chart figcaption > time { flex-basis:100%; }
- .dash-card #traffic-chart .traffic-tx { justify-content:start; }
-}
-@container dashboard (max-width:825px) {
- .dash-grid { grid-template-columns:minmax(0,1fr); gap:16px; }
- .page-overview #mon-summary { margin-bottom:16px; }
 }
 @media (max-width:760px) {
  #main.page-overview {
-  padding:20px max(12px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));
+  padding:16px max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
  }
- .page-overview .page-intro { margin:0 4px 16px 8px; gap:8px; }
+ .page-overview .page-intro { margin:0 0 16px; gap:8px; }
  .page-overview .title-row { gap:4px; }
- .page-overview .title-row h1 { font-size:22px; line-height:28px; }
+ .page-overview .title-row h1 { font-size:20px; line-height:28px; }
  .page-overview .title-row #refresh { min-width:44px; height:44px; }
  .page-overview .page-intro .actions { gap:4px; flex:1 1 100%; }
  .page-overview .page-intro .actions button { padding:6px 8px; flex:1 1 auto; min-height:44px; }
  .page-overview .page-intro .actions .icon { display:none; }
- .page-overview #mon-summary { gap:6px 14px; padding:14px 16px; }
+ .page-overview #mon-summary { gap:6px 14px; }
  .page-overview #mon-summary .mon-counts { order:3; flex-basis:100%; gap:4px 14px; }
- .page-overview .dash-card { padding:20px 16px; }
- .page-overview .dash-card > .section-heading { padding-right:30px; margin-bottom:14px; }
- .dash-grip.icon-button { top:10px; right:4px; }
+ .page-overview .dash-shortcuts { gap:0 12px; }
  #dashboard-layout { padding:20px; }
  #dashboard-layout .dialog-actions button { min-height:44px; }
  #dashboard-layout [data-defaults] { margin-left:0; }
@@ -122,7 +205,6 @@
 @media (max-width:374px) {
  .page-overview .title-row h1 { font-size:20px; }
  .page-overview .page-intro .actions button { font-size:13px; padding-inline:4px; }
- .page-overview .dash-card { padding-inline:14px; }
  #dashboard-layout { padding:16px; }
  #dashboard-layout .dash-list label { gap:8px; }
  .dash-list li { gap:0; }
