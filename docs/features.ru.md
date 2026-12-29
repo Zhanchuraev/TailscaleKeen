@@ -1,6 +1,6 @@
 # Реестр функций TailscaleKeen и ZHeadscale
 
-Срез на 29 декабря 2026 года · [Панель 13.0.0](https://github.com/Zhanchuraev/TailscaleKeen/blob/v13.0.0/README.ru.md) · [Приложение 0.30.0, сборка 44](https://github.com/Zhanchuraev/ZHeadscale/blob/cfa0407b4ab0697207be2858ff4f223e95eaf696/README.md) · [Инструкция](../README.ru.md)
+Срез на 29 декабря 2026 года · [Панель 13.0.1](https://github.com/Zhanchuraev/TailscaleKeen/blob/v13.0.1/README.ru.md) · [Приложение 0.30.0, сборка 44](https://github.com/Zhanchuraev/ZHeadscale/blob/cfa0407b4ab0697207be2858ff4f223e95eaf696/README.md) · [Инструкция](../README.ru.md)
 
 [Разделы](#contents) · [Что уже сделано](#reuse) · [Итоги выпуска](#changes) · [Сравнение с Tailscale](#official) · [Как обновлять реестр](#maintain)
 
@@ -8,7 +8,7 @@
 
 | Проект | Пунктов | Есть | Частично | Нет |
 | --- | --- | --- | --- | --- |
-| TailscaleKeen 13.0.0 | 200 | 188 | 12 | 0 |
+| TailscaleKeen 13.0.1 | 200 | 188 | 12 | 0 |
 | ZHeadscale 0.30.0 · 44 | 39 | 35 | 4 | 0 |
 | Всего | 239 | 223 | 16 | 0 |
 
@@ -68,9 +68,9 @@
 
 В [12.5.1](release-125.ru.md) добавлены личное хранилище VPS, [сравнение доступа](access-125.ru.md), [проверка путей](routing-125.ru.md), [мастер переноса Entware](recovery-125.ru.md) и пошаговый помощник в простом режиме. Реестр сохраняет прежнюю детализацию функций.
 
-Изменения до TailscaleKeen 13.0.0 включительно и ZHeadscale 0.30.0, сборка 44. В таблице отмечены границы каждого сценария.
+Изменения до TailscaleKeen 13.0.1 включительно и ZHeadscale 0.30.0, сборка 44. В таблице отмечены границы каждого сценария.
 
-[Облако 13.0.0](portal.ru.md) · [Новое в 12.5.1](release-125.ru.md) · [Изменения 12.0.1](release-12.ru.md) · [Файлы](transfers-12.ru.md) · [Сети и диагностика](diagnostics-12.ru.md) · [Headscale](headscale-12.ru.md)
+[Облако 13.0.1](portal.ru.md) · [Новое в 12.5.1](release-125.ru.md) · [Изменения 12.0.1](release-12.ru.md) · [Файлы](transfers-12.ru.md) · [Сети и диагностика](diagnostics-12.ru.md) · [Headscale](headscale-12.ru.md)
 
 | Изменение | Реестр | Статус | Результат и ограничения |
 | --- | --- | --- | --- |

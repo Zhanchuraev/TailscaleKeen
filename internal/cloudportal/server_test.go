@@ -35,6 +35,29 @@ func TestPortalGuards(t *testing.T) {
 	if len(cs) != 1 || !cs[0].HttpOnly || !cs[0].Secure || cs[0].Name != sessionKey || cs[0].Path != "/" || cs[0].Domain != "" || !strings.Contains(w.Body.String(), `"authenticated":false`) {
 		t.Fatal("invalid anonymous session")
 	}
+	for _, check := range []struct {
+		origin, site, token string
+		want                int
+	}{
+		{"", "same-origin", "", 403},
+		{"", "", "wrong", 403},
+		{"https://foreign.example", "same-site", "known", 403},
+		{"", "cross-site", "known", 403},
+		{"", "", "known", 200},
+	} {
+		p.sessions["test"] = session{CSRF: "known", Until: time.Now().Add(time.Minute)}
+		r := httptest.NewRequest("POST", "/drive-api/logout", strings.NewReader("{}"))
+		r.AddCookie(&http.Cookie{Name: sessionKey, Value: "test"})
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-CSRF-Token", check.token)
+		r.Header.Set("Origin", check.origin)
+		r.Header.Set("Sec-Fetch-Site", check.site)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != check.want {
+			t.Errorf("proxy check %d want %d", w.Code, check.want)
+		}
+	}
 	if p.dav() != "https://dav.example.org:8443" {
 		t.Fatal("port lost")
 	}

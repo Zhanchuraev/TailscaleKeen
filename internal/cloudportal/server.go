@@ -263,7 +263,10 @@ func (p *portal) web() http.Handler {
 		case path == "/static/app.js" || path == "/static/app.css":
 			ui.ServeHTTP(w, r)
 		case strings.HasPrefix(path, "/drive-api/"):
-			if o := r.Header.Get("Origin"); (r.Method == "POST" || o != "") && o != p.Origin {
+			// Some router proxies strip Origin, including on same-origin POST.
+			// handle requires a strict cookie and a matching per-session CSRF header
+			// on every POST, including login. Never accept a foreign Origin.
+			if o := r.Header.Get("Origin"); o != "" && o != p.Origin {
 				problem(w, 403)
 				return
 			}
