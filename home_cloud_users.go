@@ -22,11 +22,21 @@ import (
 // Only this projection leaves the owner-only endpoint. SFTPGo responses can
 // include authentication metadata, absolute paths and unrelated accounts.
 type homeCloudUser struct {
-	Username string `json:"username"`
-	Owner    bool   `json:"owner"`
-	Enabled  bool   `json:"enabled"`
-	Used     int64  `json:"used"`
-	Quota    int64  `json:"quota"`
+	createdAt   int64
+	Username    string             `json:"username"`
+	Owner       bool               `json:"owner"`
+	Enabled     bool               `json:"enabled"`
+	Used        int64              `json:"used"`
+	Quota       int64              `json:"quota"`
+	Revision    string             `json:"revision"`
+	Access      string             `json:"access"`
+	DAV         bool               `json:"dav"`
+	ShareLinks  bool               `json:"shareLinks"`
+	LastLogin   int64              `json:"lastLogin"`
+	Grants      []cloudGrant       `json:"grants"`
+	Connections []cloudAccessEvent `json:"connections,omitempty"`
+	Recent      []cloudAccessEvent `json:"recent,omitempty"`
+	History     bool               `json:"history,omitempty"`
 }
 
 const (
@@ -47,7 +57,7 @@ var (
 func checkCloudUserAction(p M) error {
 	invalid := E(cloudUserInvalid)
 	action, name := gs(p, "action"), gs(p, "username")
-	if action == "view" && len(p) == 1 {
+	if (action == "view" || action == "activity") && len(p) == 1 {
 		return nil
 	}
 	if !gb(p, "confirm") {
@@ -57,6 +67,8 @@ func checkCloudUserAction(p M) error {
 		return E("cloud_login_invalid")
 	}
 	switch action {
+	case "rights", "remove-user", "share-create", "share-grant", "share-revoke":
+		return validateCloudAccess(p)
 	case "enable", "disable":
 		if len(p) != 3 {
 			return invalid
@@ -70,9 +82,14 @@ func checkCloudUserAction(p M) error {
 			return E("cloud_password_invalid")
 		}
 		n := 4
-		if v, ok := p["quotaGiB"]; ok {
-			q, num := v.(float64)
-			if action != "create" || !num || q < 0 || q > 1048576 || q != float64(int(q)) {
+		if _, ok := p["access"]; ok {
+			if action != "create" || !cloudOptionsOK(p) {
+				return invalid
+			}
+			n += 3
+		}
+		if _, ok := p["quotaGiB"]; ok {
+			if action != "create" || !validCloudQuota(p) {
 				return invalid
 			}
 			n++
@@ -125,25 +142,35 @@ func (cfg homeCloudConfig) cloudAccounts(ctx context.Context, p M, tr http.Round
 	if err != nil || p["action"] == "view" {
 		return list, err
 	}
+	if p["action"] == "activity" {
+		return api.activity(ctx, list)
+	}
 	if p["action"] == "create" {
 		if taken || gs(p, "username") == cfg.Admin {
 			return nil, E(cloudUserConflict, 409)
 		}
 		err = api.create(ctx, p)
 	} else {
-		err = api.change(ctx, p)
+		err = api.change(ctx, p, list)
 	}
 	if err != nil {
 		return nil, err
 	}
-	list, _, err = api.list(ctx, "")
+	list, taken, err = api.list(ctx, gs(p, "username"))
 	if err != nil {
 		return nil, err
 	}
 	for _, u := range list {
-		if u.Username == p["username"] && (p["action"] == "password" || u.Enabled == (p["action"] != "disable")) {
+		if u.Username != p["username"] {
+			continue
+		}
+		if cloudAccessApplied(p, u) {
 			return list, nil
 		}
+		return nil, E(cloudUserUnavailable, 502)
+	}
+	if p["action"] == "remove-user" && !taken {
+		return list, nil
 	}
 	return nil, E(cloudUserUnavailable, 502)
 }
@@ -188,20 +215,28 @@ func (a *cloudUserAPI) call(ctx context.Context, method, path string, body M, ou
 }
 
 type cloudAccountRecord struct {
-	Name    string            `json:"username"`
-	Dir     string            `json:"home_dir"`
-	Status  int               `json:"status"`
-	Used    int64             `json:"used_quota_size"`
-	Quota   int64             `json:"quota_size"`
-	Virtual []json.RawMessage `json:"virtual_folders"`
-	Groups  []json.RawMessage `json:"groups"`
+	CreatedAt   int64               `json:"created_at"`
+	Name        string              `json:"username"`
+	Dir         string              `json:"home_dir"`
+	Status      int                 `json:"status"`
+	Used        int64               `json:"used_quota_size"`
+	Quota       int64               `json:"quota_size"`
+	ID          int64               `json:"id"`
+	LastLogin   int64               `json:"last_login"`
+	Permissions map[string][]string `json:"permissions"`
+	Filters     struct {
+		Denied []string `json:"denied_protocols"`
+		Web    []string `json:"web_client"`
+	} `json:"filters"`
+	Virtual []cloudVirtualFolder `json:"virtual_folders"`
+	Groups  []json.RawMessage    `json:"groups"`
 	FS      struct {
 		Provider int `json:"provider"`
 	} `json:"filesystem"`
 }
 
 func (cfg homeCloudConfig) managedAccount(row cloudAccountRecord) bool {
-	if !cloudAccountName.MatchString(row.Name) || row.Status < 0 || row.Status > 1 || row.FS.Provider != 0 || len(row.Virtual) > 0 || len(row.Groups) > 0 {
+	if !cloudAccountName.MatchString(row.Name) || row.Status < 0 || row.Status > 1 || row.FS.Provider != 0 || !cfg.managedFolders(row) || len(row.Groups) > 0 {
 		return false
 	}
 	if row.Name == cfg.Owner {
@@ -234,7 +269,7 @@ func (a *cloudUserAPI) list(ctx context.Context, target string) ([]homeCloudUser
 			}
 			own := row.Name == a.cfg.Owner
 			owner = owner || own
-			list = append(list, homeCloudUser{Username: row.Name, Owner: own, Enabled: row.Status == 1, Used: max(0, row.Used), Quota: max(0, row.Quota)})
+			list = append(list, projectCloudAccount(row, own))
 		}
 		if len(rows) < 100 {
 			break
@@ -282,24 +317,71 @@ func (cfg homeCloudConfig) validUserStorage() bool {
 }
 
 func (a *cloudUserAPI) create(ctx context.Context, p M) error {
+	name := gs(p, "username")
+	dir := "tsk-" + name + "-" + randHex(16)
+	if err := a.cfg.reserveHome(dir); err != nil {
+		return err
+	}
+	path := filepath.Join(a.cfg.UsersDir, dir)
+	q, _ := p["quotaGiB"].(float64)
+	access := gs(p, "access")
+	if access == "" {
+		access = "full"
+	}
+	filters := M{"web_client": []string{"publickey-change-disabled", "tls-cert-change-disabled", "api-key-auth-change-disabled", "info-change-disabled", "password-reset-disabled"}}
+	cloudSetFilters(filters, nil, filters["web_client"].([]string), p)
+	body := M{"username": name, "status": 1, "home_dir": path, "password": p["password"], "quota_size": int64(q) << 30, "max_sessions": 12,
+		"permissions": M{"/": cloudPermissions(access)},
+		"filesystem":  M{"provider": 0},
+		"filters":     filters}
+	switch a.call(ctx, "POST", "users", body, nil) {
+	case 201:
+		return nil
+	case 400, 409:
+		a.cfg.discardEmptyHome(dir)
+		return E(cloudUserConflict, 409)
+	default:
+		// The operation may have succeeded before the reply was lost.
+		return E(cloudUserUnavailable, 502)
+	}
+}
+
+func (cfg homeCloudConfig) usersRoot(dir string) (*os.Root, error) {
 	bad := E(cloudUserStorage, 409)
-	if !a.cfg.validUserStorage() {
-		return bad
+	if !cfg.validUserStorage() || !cloudHomeID.MatchString(dir) {
+		return nil, bad
 	}
-	d, err := os.OpenRoot(a.cfg.UsersDir)
+	d, err := os.OpenRoot(cfg.UsersDir)
 	if err != nil {
-		return bad
+		return nil, bad
 	}
-	defer d.Close()
 	// Pin the provisioned parent before any filesystem mutation. A USB remount
 	// must not cause an account to refer to a different directory.
 	parent, err := d.Stat(".")
-	current, currentErr := os.Lstat(a.cfg.UsersDir)
-	if err != nil || currentErr != nil || !os.SameFile(parent, current) || !a.cfg.validUserStorage() {
-		return bad
+	current, currentErr := os.Lstat(cfg.UsersDir)
+	if err != nil || currentErr != nil || !os.SameFile(parent, current) || !cfg.validUserStorage() {
+		d.Close()
+		return nil, bad
 	}
-	name := gs(p, "username")
-	dir := "tsk-" + name + "-" + randHex(16)
+	return d, nil
+}
+func (cfg homeCloudConfig) discardEmptyHome(dir string) {
+	d, err := cfg.usersRoot(dir)
+	if err != nil {
+		return
+	}
+	defer d.Close()
+	if trustedCloudDir(filepath.Join(cfg.UsersDir, dir), cloudAccountID, 0700) {
+		_ = d.Remove(dir)
+	}
+}
+func (cfg homeCloudConfig) reserveHome(dir string) error {
+	bad := E(cloudUserStorage, 409)
+	d, err := cfg.usersRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
 	if d.Mkdir(dir, 0700) != nil {
 		return bad
 	}
@@ -310,35 +392,21 @@ func (a *cloudUserAPI) create(ctx context.Context, p M) error {
 		return bad
 	}
 	defer f.Close()
-	path := filepath.Join(a.cfg.UsersDir, dir)
+	path := filepath.Join(cfg.UsersDir, dir)
 	child, err := f.Stat()
 	named, namedErr := os.Lstat(path)
-	if err != nil || namedErr != nil || !os.SameFile(child, named) || !a.cfg.validUserStorage() ||
+	if err != nil || namedErr != nil || !os.SameFile(child, named) || !cfg.validUserStorage() ||
 		f.Chown(cloudAccountID, cloudAccountID) != nil || !trustedCloudDir(path, cloudAccountID, 0700) {
 		_ = d.Remove(dir)
 		return bad
 	}
-	q, _ := p["quotaGiB"].(float64)
-	body := M{"username": name, "status": 1, "home_dir": path, "password": p["password"], "quota_size": int64(q) << 30, "max_sessions": 12,
-		"permissions": M{"/": []string{"list", "download", "upload", "overwrite", "rename", "delete", "create_dirs", "copy", "chtimes"}},
-		"filesystem":  M{"provider": 0},
-		"filters":     M{"web_client": []string{"publickey-change-disabled", "tls-cert-change-disabled", "api-key-auth-change-disabled", "info-change-disabled", "shares-disabled", "password-reset-disabled"}}}
-	switch a.call(ctx, "POST", "users", body, nil) {
-	case 201:
-		return nil
-	case 400, 409:
-		_ = d.Remove(dir)
-		return E(cloudUserConflict, 409)
-	default:
-		// The operation may have succeeded before the reply was lost.
-		return E(cloudUserUnavailable, 502)
-	}
+	return nil
 }
 
-func (a *cloudUserAPI) change(ctx context.Context, p M) error {
+func (a *cloudUserAPI) change(ctx context.Context, p M, list []homeCloudUser) error {
 	name, action := gs(p, "username"), gs(p, "action")
 	conflict := E(cloudUserConflict, 409)
-	if name == a.cfg.Owner && action != "password" {
+	if name == a.cfg.Owner && action != "password" && action != "rights" && action != "share-create" {
 		return conflict
 	}
 	path := "users/" + name
@@ -357,6 +425,9 @@ func (a *cloudUserAPI) change(ctx context.Context, p M) error {
 	if err != nil || json.Unmarshal(raw, &row) != nil || row.Name != name || !a.cfg.managedAccount(row) {
 		return conflict
 	}
+	if action != "disable" && action != "enable" && action != "password" && projectCloudAccount(row, name == a.cfg.Owner).Revision != gs(p, "revision") {
+		return E("cloud_changed", 409)
+	}
 	if action != "disable" && (!trustedCloudDir(row.Dir, cloudAccountID, 0700) || name != a.cfg.Owner && !a.cfg.validUserStorage()) {
 		return E(cloudUserStorage, 409)
 	}
@@ -368,6 +439,24 @@ func (a *cloudUserAPI) change(ctx context.Context, p M) error {
 		user["status"] = 1
 	case "disable":
 		user["status"] = 0
+	case "remove-user":
+		// Requiring a prior disable also disconnects clients. Removing a
+		// record never removes its home directory or shared files.
+		if row.Status != 0 {
+			return conflict
+		}
+		if a.call(ctx, "DELETE", path, nil, nil) != 200 {
+			return E(cloudUserUnavailable, 502)
+		}
+		return nil
+	case "rights":
+		if err := a.updateRights(p, row, user); err != nil {
+			return err
+		}
+	case "share-create", "share-grant", "share-revoke":
+		if err := a.updateShare(ctx, p, row, user, list); err != nil {
+			return err
+		}
 	default:
 		return conflict
 	}

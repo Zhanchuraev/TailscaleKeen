@@ -21,10 +21,18 @@ const fileQueue=(()=>{
    <button type="button" data-file-tab="public">${t('Публичные ссылки','Public links')}</button>
   </div><div id="file-content"></div>`;
  }
+ let pendingExchange=false;
+ function openExchange(){
+  if(session.role!=='owner'||location.hash==='#files')return;
+  pendingExchange=true;
+  // The main navigation guard may decline to discard unsaved cloud settings.
+  window.addEventListener('hashchange',()=>{if(location.hash!=='#files')pendingExchange=false},{once:true});
+  location.hash='files';
+ }
  function bind(){
   const root=$('#file-content'),buttons=$$('[data-file-tab]');
   const sectionFor=name=>name==='public'?publicLinks:name==='usb'?usbManager:name==='taildrive'?taildrive:null;
-  function open(next,draft){
+  function open(next,draft,exchange=false){
    if(tab!=='taildrop'&&next!==tab){
     if(settingsEditors.get('files')?.changed()&&!window.confirm(tab==='usb'?t('Прервать операцию с USB? Перед повтором проверьте результат.','Stop the USB operation? Check its result before retrying.'):t('Сбросить изменения в правиле?','Discard changes to this rule?')))return;
     sectionFor(tab).reset();
@@ -36,7 +44,7 @@ const fileQueue=(()=>{
    const section=sectionFor(tab);
    root.innerHTML=section?section.render():dropView();
    decorateFields(root);
-   if(tab==='usb')void section.bind(root,selection=>open(selection.webdav?'taildrive':'public',selection));
+   if(tab==='usb')void section.bind(root,selection=>open(selection.webdav?'taildrive':'public',selection),false,exchange);
    else if(section)void section.bind(root,draft);
    else bindDrop(root);
   }
@@ -48,7 +56,10 @@ const fileQueue=(()=>{
    history.replaceState(history.state,'',url);
    tab=initial;
   }
-  open(tab);
+  const exchange=pendingExchange&&session.role==='owner';
+  pendingExchange=false;
+  if(exchange)tab='usb';
+  open(tab,null,exchange);
  }
  function closePicker(){
   disposePicker?.();
@@ -448,5 +459,5 @@ const fileQueue=(()=>{
   };
   void load();
  }
- return {view,bind,reset};
+ return {view,bind,reset,openExchange};
 })();

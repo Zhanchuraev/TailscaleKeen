@@ -9,6 +9,7 @@ const cloudPanel=(()=>{
   cloud_login_invalid:t('Логин должен начинаться с буквы или цифры. Используйте от 3 до 32 символов a–z, 0–9, «_» и «-».','Start with a letter or digit. Use 3–32 characters from a–z, 0–9, _ and -.'),
   cloud_password_invalid:t('Минимум 10 символов, максимум 72 байта. Пароль не должен совпадать с логином, начинаться с $ или содержать пробелы по краям.','Use at least 10 characters and up to 72 bytes. Avoid the username, a leading $ and outer spaces.'),
   cloud_user_conflict:t('Такой логин уже занят или изменение запрещено. Обновите список пользователей.','This username is taken or cannot be changed. Refresh users.'),
+  cloud_folder_busy:t('В этой папке уже есть файл или каталог с таким именем. Переименуйте его перед подключением.','A file or folder already has that name. Rename it before connecting.'),
   cloud_users_unavailable:t('Управление пользователями недоступно. Проверьте подключение к локальной службе.','Account management unavailable. Check the local service.'),
   cloud_storage_invalid:t('Проверьте подключение накопителя и доступ к папке облака.','Check the drive and cloud folder access.'),
   cloud_users_invalid:t('Проверьте логин, пароль и квоту.','Check the username, password and quota.'),
@@ -146,7 +147,7 @@ const cloudPanel=(()=>{
     <a target="_blank" rel="noopener noreferrer" href="https://github.com/Zhanchuraev/TailscaleKeen/blob/main/docs/home-cloud${t('.ru','')}.md">${t('Как подключить домашнее облако','How to connect the home cloud')}</a>`;
    return;
   }
-  const link=externalURL(v.url),users=v.users||[];
+  const link=externalURL(v.url),dav=externalURL(v.davURL),users=v.users||[];
   const online=v.running&&(v.ready||v.managed);
   const state=v.running?(online?t('Работает','Running'):t('Не отвечает','Not responding')):t('Остановлена','Stopped');
   const volume=Number.isFinite(v.total)&&v.total>0&&Number.isFinite(v.free);
@@ -163,19 +164,33 @@ const cloudPanel=(()=>{
      [t('Свободно на диске','Free disk space'),volume?`<div class="cloud-space">${bytes(v.free)} ${t('из','of')} ${bytes(v.total)}<progress aria-label="${t('Занято','Used')}" max="${v.total}" value="${Math.max(0,v.total-v.free)}"></progress></div>`:'—']])}
    ${v.storage===false?`<p class="note warn">${errors.cloud_storage_invalid}</p>`:''}
    <div class="keyline"></div>
+   <div class="section-heading"><h2>WebDAV</h2>
+   ${v.davAvailable||v.davEnabled?button('dav',v.davEnabled?t('Выключить WebDAV','Disable WebDAV'):t('Включить WebDAV','Enable WebDAV'),v.davEnabled?'':'primary'):''}</div>
+   ${v.davEnabled&&dav?`<div class="fm-toolbar"><div>${badge(v.davReady,v.davReady?t('Работает','Running'):t('Проверьте службу и домен','Check service and domain'))}</div>
+     <div class="actions"><bdi style="overflow-wrap:anywhere">${E(dav.href)}</bdi>${button('copy-dav',t('Скопировать адрес','Copy address'))}</div></div>`:''}
+   <p class="muted small">${v.davAvailable?t('Для подключения сетевого диска используйте логин и пароль облака. Разрешите WebDAV отдельно в правах нужных пользователей.','Use the cloud login and password to mount a network drive. Grant WebDAV access separately for each account.'):t('Подключите службу WebDAV и настройте домен для сетевого диска.','Install the WebDAV gateway and configure its domain.')}</p>
+   <div class="keyline"></div>
    <div class="section-heading"><h2>${t('Пользователи','Users')}${canEdit?` <span class="pill">${users.length}</span>`:''}</h2>
-   ${canEdit?button('create',add,'primary'):''}</div>
+   ${canEdit?`<div class="actions">${button('create',add,'primary')}${button('activity',t('Входы и подключения','Login activity'))}</div>`:''}</div>
    ${canEdit?`<div class="fm-list">${users.map((u,i)=>`<div class="fm-row" data-account="${i}">
     <div class="fm-item"><div><strong><bdi>${E(u.username)}</bdi></strong> ${u.owner?badge(true,t('Владелец','Owner')):''}
     ${!u.enabled?badge(false,t('Доступ закрыт','Disabled')):''}
-    <small class="muted">${t('Занято','Used')} · ${bytes(u.used)}${u.quota?' / '+bytes(u.quota):''}</small></div></div>
-    <div class="actions">${button('password',pwd,'text-link')}${u.owner?'':button('access',u.enabled?t('Отключить','Disable'):t('Включить','Enable'),'text-link')}</div>
-    </div>`).join('')}</div>`:`<p class="muted">${v.running?errors.cloud_users_unavailable:t('Запустите службу, чтобы управлять пользователями.','Start the service to manage users.')}</p>`}`;
+    <small class="muted">${t('Занято','Used')} · ${bytes(u.used)}${u.quota?' / '+bytes(u.quota):''}</small>
+    ${cloudAccountsUI.summary(u)}</div></div>
+    <div class="actions">${button('rights',t('Права и квота','Access and quota'),'text-link')}${button('password',pwd,'text-link')}${u.owner?'':button('access',u.enabled?t('Отключить','Disable'):t('Включить','Enable'),'text-link')}</div>
+    </div>`).join('')}</div>${cloudAccountsUI.shared(users)}`:`<p class="muted">${v.running?errors.cloud_users_unavailable:t('Запустите службу, чтобы управлять пользователями.','Start the service to manage users.')}</p>`}`;
+  const toggle=find(s,'dav'),copy=find(s,'copy-dav');
+  if(copy)copy.onclick=()=>copyAddress(dav.href,copy);
+  if(toggle)toggle.onclick=()=>{
+   if(!confirm(v.davEnabled?t('Закрыть доступ по WebDAV для всех пользователей?','Close WebDAV access for everyone?'):t('Открыть доступ по WebDAV для пользователей с этим правом?','Allow WebDAV for accounts with this permission?')))return;
+   void apply(s,{action:'dav',enabled:!v.davEnabled},t('Настройки WebDAV сохранены.','WebDAV settings saved.'));
+  };
   find(s,'service').onclick=()=>{
    const ask=v.running?t('Остановить облако? Активные передачи файлов могут прерваться.','Stop the cloud service? Active file transfers may be interrupted.'):t('Запустить службу домашнего облака?','Start the home cloud service?');
    if(confirm(ask))void apply(s,{action:v.running?'stop':'start'},t('Состояние службы обновлено.','Service status updated.'));
   };
   if(!canEdit)return;
+  cloudAccountsUI.bind(s,users,{find,apply,request,alive,message,clearDialog});
   find(s,'create').onclick=()=>userDialog(s);
   for(const row of $$('[data-account]',out)){
    const u=users[Number(row.dataset.account)];
@@ -199,7 +214,8 @@ const cloudPanel=(()=>{
     ${button('reveal',show,'text-link')}
     <small class="muted">${t('Не менее 10 символов. Используйте отдельный пароль для облака.','Use a separate cloud password with at least 10 characters.')}</small>
     ${user?'':`<label>${t('Квота, ГиБ','Quota, GiB')}<input type="number" min="0" max="1048576" step="1" name="quota" value="0" required></label>
-    <small class="muted">${t('0 — без ограничения','0 for unlimited storage')}</small>`}
+    <small class="muted">${t('0 — без ограничения','0 for unlimited storage')}</small>
+    <details><summary>${t('Права пользователя','Account access')}</summary>${cloudAccountsUI.options({access:'full'})}</details>`}
     <div class="error" role="alert"></div><div class="dialog-actions"><button type="submit" class="primary">${user?save:t('Создать','Create')}</button>${button('cancel',cancel)}</div>
    </form>`;
   decorateFields(dialog);
@@ -229,7 +245,7 @@ const cloudPanel=(()=>{
    f.password.value=f.repeat.value='';
    toggle(false);
    alert.textContent=t('Сохранение…','Saving…');
-   void apply(s,{action:user?'password':'create',username,password,...(user?{}:{quotaGiB:Number(f.quota.value)})},
+   void apply(s,{action:user?'password':'create',username,password,...(user?{}:cloudAccountsUI.formRights(f))},
      user?t('Пароль облака изменён.','Cloud password changed.'):t('Пользователь создан.','User created.'));
   };
   dialog.showModal();
@@ -282,6 +298,12 @@ const cloudPanel=(()=>{
     <div class="actions">${button('save',save,'primary')}${button('run',t('Копировать сейчас','Copy now'))}</div>
     <p class="small muted" role="status" data-cloud="hint"></p>
    </div>`;
+  out.insertAdjacentHTML('afterbegin',`<div class="section-heading">
+    <h3>${t('Двусторонний обмен между роутерами','Two-way router sync')}</h3>
+    ${button('exchange',t('Выбрать папку USB','Choose USB folder'))}</div>
+   <p class="small muted">${t('Укажите обычную папку USB на каждом роутере. Нужны взаимный доступ к USB и встречное задание. Удаления не переносятся. Личные папки облака в этом режиме закрыты.','Choose a regular USB folder on each router. Both routers need USB access to each other and matching plans. Deletions do not propagate. Private cloud folders are excluded.')}</p>
+   <div class="keyline"></div>`);
+  find(s,'exchange').onclick=()=>{if(alive(s)&&!s.saving)fileQueue.openExchange()};
   decorateFields(out);
   const auto=$('[name=auto]',out),minutes=$('[name=minutes]',out),chosen=find(s,'chosen');
   const checks=$$('[data-file]',out);

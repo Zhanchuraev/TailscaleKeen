@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -41,6 +42,15 @@ type cloudSyncPlan struct {
 
 func (s *Service) cloudPlanFile() string { return filepath.Join(s.state, "home-cloud-sync.json") }
 
+func cloudPrivate(path string) bool {
+	for name := range strings.SplitSeq(path, "/") {
+		name = strings.ToLower(name)
+		if name == ".tsk-history" || strings.HasPrefix(name, ".tsk-upload-") {
+			return true
+		}
+	}
+	return false
+}
 func cloudSyncPaths(paths []string) bool {
 	if paths == nil || len(paths) > 32 {
 		return false
@@ -49,7 +59,7 @@ func cloudSyncPaths(paths []string) bool {
 	size := 0
 	for _, p := range paths {
 		size += len(p)
-		if size > 16384 || !usbPathOK(p) || seen[p] {
+		if size > 16384 || !usbPathOK(p) || cloudPrivate(p) || seen[p] {
 			return false
 		}
 		seen[p] = true
@@ -161,6 +171,9 @@ func (s *Service) cloudSyncView(p cloudSyncPlan, d driveProfile, v usbVolume, di
 	items := []M{}
 	more := false
 	if v.ID != "" {
+		if cloudPrivate(dir) {
+			return nil, E("cloud_invalid")
+		}
 		f, e := cloudSyncOpen(v, dir)
 		if e != nil {
 			return nil, e
@@ -172,6 +185,9 @@ func (s *Service) cloudSyncView(p cloudSyncPlan, d driveProfile, v usbVolume, di
 		}
 		more = truncated
 		for _, row := range rows {
+			if cloudPrivate(row.Name) {
+				continue
+			}
 			items = append(items, M{"path": path.Join(dir, row.Name), "name": row.Name, "folder": row.Dir, "size": row.Size})
 		}
 	}

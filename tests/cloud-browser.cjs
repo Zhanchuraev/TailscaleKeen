@@ -6,7 +6,7 @@ for (const [lang,width] of [['ru',320],['en',1200]]) test('Personal cloud users,
  const {page}=await fixture(t,lang,{},'owner');
  await page.setViewportSize({width,height:820});
  await page.waitForFunction(()=>session.role==='owner'&&!!data);
- const home={installed:true,managed:true,ready:true,running:true,url:'https://cloud.example.test:8443/',path:'Share/Cloud',free:123456,total:444555,users:[{username:'owner',enabled:true,owner:true,used:15}]};
+ const home={installed:true,managed:true,ready:true,running:true,url:'https://cloud.example.test:8443/',path:'Share/Cloud',davURL:'https://dav.example.test:8443/',davAvailable:true,free:123456,total:444555,users:[{username:'owner',enabled:true,owner:true,used:15}]};
  const sync={rev:'a',ready:true,base:'https://vps.example.test',paths:[],minutes:60,enabled:false};
  const calls=[];
  await page.route('**/api/home-cloud',route=>{
@@ -15,6 +15,7 @@ for (const [lang,width] of [['ru',320],['en',1200]]) test('Personal cloud users,
   assert(!('password' in p)||p.action==='create'||p.action==='password');
   if(!['view','sync-view'].includes(p.action))assert(p.confirm);
   if(p.action==='create')home.users.push({username:p.username,quota:p.quotaGiB*2**30,enabled:true});
+  if(p.action==='dav')home.davEnabled=home.davReady=p.enabled;
   if(p.action==='disable')home.users[1].enabled=false;
   if(p.action==='enable')home.users[1].enabled=true;
   if(p.action==='stop'||p.action==='start')home.running=home.ready=p.action==='start';
@@ -58,6 +59,11 @@ for (const [lang,width] of [['ru',320],['en',1200]]) test('Personal cloud users,
  assert.equal(calls.at(-1).username,'owner');
  await a('service').click();await a('service').filter({hasText:/Запустить|Start/}).waitFor();
  await a('service').click();await a('create').waitFor();
+ await a('dav').click();await a('copy-dav').waitFor();
+ assert.deepEqual(calls.at(-1),{action:'dav',enabled:true,confirm:true});
+ await fits();
+ await a('dav').click();await a('copy-dav').waitFor({state:'detached'});
+ assert.deepEqual(calls.at(-1),{action:'dav',enabled:false,confirm:true});
  await tab('sync').click();await a('folder').click();
  await page.locator('[data-file]').check();
  await a('up').click();await a('folder').waitFor();
@@ -87,4 +93,119 @@ for(const role of ['viewer','admin'])test('Cloud stays private for '+role,async 
  assert.equal(await page.locator('#cloud-content, #nav a[data-page=cloud]:visible').count(),0);
  assert.equal(await page.evaluate(()=>cloudPanel.render()),'');
  assert.deepEqual(reads,[]);
+});
+test('Cloud permissions, shared folder, sessions and removal on a small screen',async t=>{
+ const {page}=await fixture(t,'ru',{},'owner');
+ await page.setViewportSize({width:320,height:820});
+ await page.waitForFunction(()=>session.role==='owner'&&!!data);
+ const owner={username:'root',enabled:true,owner:true,revision:'a',access:'full',grants:[]};
+ const guest={username:'tester',enabled:true,owner:false,revision:'b',access:'read',grants:[]};
+ const home={installed:true,managed:true,ready:true,running:true,url:'https://cloud.example.test:8443/',path:'USB / Cloud',free:123456,total:444555,users:[owner,guest]};
+ const calls=[];
+ await page.route('**/api/home-cloud',route=>{
+  const p=route.request().postDataJSON();calls.push(p);
+  assert(!('password' in p)&&!('home_dir' in p));
+  if(!['view','activity'].includes(p.action))assert.equal(p.confirm,true);
+  if(p.action==='rights')Object.assign(guest,p,{quota:p.quotaGiB*2**30});
+  if(p.action==='share-create')owner.grants=[{name:p.name,access:'full',id:'team',quota:0}];
+  if(p.action==='share-grant')guest.grants=[{...owner.grants[0],access:p.access}];
+  if(p.action==='share-revoke')guest.grants=[];
+  if(p.action==='disable')guest.enabled=false;
+  if(p.action==='remove-user')home.users.pop();
+  if(p.action==='activity')return route.fulfill({json:{...home,users:[owner,{...guest,recent:[{at:1234567,protocol:'HTTP'}],connections:[{at:2345678,protocol:'DAV',remote:'192.0.2.1',transfers:2}]}]}});
+  return route.fulfill({json:home});
+ });
+ page.on('dialog',d=>d.accept());
+ await page.evaluate(()=>location.hash='cloud');
+ const root=page.locator('#cloud-content'),form=root.locator('dialog form');
+ const a=k=>root.locator('[data-cloud="'+k+'"]');
+ const submit=async()=>{
+  await form.locator('[type=submit]').click();
+  await form.waitFor({state:'detached'});
+ };
+ const fit=async()=>assert.equal(await form.evaluate(f=>f.closest('dialog').scrollWidth<=f.closest('dialog').clientWidth+1),true);
+ await a('rights').last().click();
+ await form.locator('[name=quota]').fill('8');
+ await form.locator('[name=dav]').check();
+ await form.locator('[name=mode]').selectOption('write',{force:true});
+ await capture(page,'cloud-rights-ru');
+ await fit();
+ await submit();
+ assert.deepEqual(calls.at(-1),{action:'rights',username:'tester',revision:'b',quotaGiB:8,access:'write',dav:true,shareLinks:false,confirm:true});
+ await a('make-share').click();
+ await form.locator('[name=titleText]').fill('../x');
+ await form.locator('[type=submit]').click();await form.locator('[role=alert]').waitFor();
+ assert.equal(calls.length,2);
+ await form.locator('[name=titleText]').fill('Документы');
+ await submit();
+ assert.equal(calls.at(-1).username,'root');
+ await root.locator('[data-grant]').click();
+ await form.locator('[name=scope]').selectOption('read',{force:true});
+ await fit();await capture(page,'cloud-folder-ru');
+ await submit();
+ assert.equal(calls.at(-1).action,'share-grant');
+ assert.equal(calls.at(-1).username,'tester');
+ await root.locator('[data-grant]').click();
+ await form.locator('[name=scope]').selectOption('',{force:true});
+ await submit();assert.equal(calls.at(-1).action,'share-revoke');
+ await a('activity').click();
+ await form.getByText('192.0.2.1',{exact:false}).waitFor();await fit();
+ await form.locator('[data-dismiss]').click();
+ await a('access').click();await a('access').filter({hasText:'Включить'}).waitFor();
+ await a('rights').last().click();await a('remove-user').click();
+ await form.locator('[name=confirmName]').fill('test');
+ await form.locator('[type=submit]').click();await form.locator('[role=alert]').waitFor();
+ assert.equal(calls.at(-1).action,'disable');
+ await form.locator('[name=confirmName]').fill('tester');
+ await submit();assert.equal(calls.at(-1).action,'remove-user');
+ assert.equal(await root.locator('[data-account]').count(),1);
+});
+
+test('Cloud sync opens paired USB plans without changing access or copying files',async t=>{
+ const {page}=await fixture(t,'ru',{},'owner');
+ await page.setViewportSize({width:320,height:820});
+ await page.waitForFunction(()=>session.role==='owner'&&!!data);
+ const drive={id:'a'.repeat(64),base:'',name:'USB'},realm='b'.repeat(64),source='peer1',writes=[];
+ const folder={name:'Документы',dir:true,stamp:'c'.repeat(64)};
+ const fm=key=>page.locator('#usb-manager [data-fm="'+key+'"]');
+ await page.route('**/api/home-cloud',route=>{
+  const p=route.request().postDataJSON();
+  if(p.action==='view')return route.fulfill({json:{installed:false}});
+  assert.equal(p.action,'sync-view');
+  return route.fulfill({json:{ready:false,paths:[],items:[]}});
+ });
+ await page.route('**/api/usb-manager',route=>{
+  const p=route.request().postDataJSON();
+  if(p.action==='list')return route.fulfill({json:{volumes:[drive],path:p.path||'',entries:p.path?[]:[folder]}});
+  if(p.action!=='plan-list')writes.push(p);
+  return route.fulfill({json:{plans:[],revision:'v1'}});
+ });
+ await page.route('**/api/fleet',r=>r.fulfill({json:{ready:true,realm,self:{id:'local'},peers:[
+  {id:source,name:'Remote',status:'ready',online:true,extras:{files:true}},
+  {id:'blocked',name:'Blocked',status:'ready',online:true,extras:{files:false}}
+ ]}}));
+ await page.route('**/api/fleet-extra',r=>{
+  const {params,source:id}=r.request().postDataJSON();
+  assert.equal(id,source);assert.equal(params.action,'list');
+  return r.fulfill({json:{volumes:[drive],directory_stamp:folder.stamp,path:params.path,entries:params.path?[]:[folder,{name:'not-a-folder',size:1}]}});
+ });
+ await page.evaluate(()=>location.hash='cloud');
+ await page.click('[data-cloud-tab=sync]');
+ await page.click('[data-cloud=exchange]');
+ await fm('open').waitFor();
+ assert.equal(await fm('exchange-peer').isDisabled(),true);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+ await fm('open').click();await fm('exchange-peer').click();
+ await fm('router').selectOption(source,{force:true});
+ assert.equal(await fm('router').locator('option[value=blocked]').count(),0);
+ await fm('peer-drive').click();await fm('peer-file').first().waitFor();
+ assert.equal(await fm('peer-file').count(),1);
+ assert.equal(await fm('peer-directory').count(),0);
+ assert.equal(await page.locator('#usb-manager dialog [type=submit]').isVisible(),false);
+ await fm('peer-file').first().click();await fm('plan-source').click();
+ assert.equal(await fm('plan-kind').inputValue(),'exchange');
+ assert.equal(await fm('plan-dir').inputValue(),folder.name);
+ assert.equal(await fm('exchange-options').isVisible(),true);
+ assert.equal(await fm('save-plan').isVisible(),false);
+ assert.deepEqual(writes,[]);
 });

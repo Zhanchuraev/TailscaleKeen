@@ -58,6 +58,7 @@ var staticFiles = map[string]string{
 	"service-shares.js":   "text/javascript; charset=utf-8",
 	"public-links.js":     "text/javascript; charset=utf-8",
 	"usb-manager.js":      "text/javascript; charset=utf-8",
+	"cloud-accounts.js":   "text/javascript; charset=utf-8",
 	"cloud.js":            "text/javascript; charset=utf-8",
 	"service-backups.js":  "text/javascript; charset=utf-8",
 	"client_extra.js":     "text/javascript; charset=utf-8",

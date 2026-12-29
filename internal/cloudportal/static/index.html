@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Облако</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <main id="app"><div class="splash"><progress aria-label="Загрузка"></progress></div></main>
+  <noscript>Для работы облака включите JavaScript. Enable JavaScript to open your cloud.</noscript>
+  <dialog id="modal" aria-labelledby="dialog-title"></dialog>
+  <div id="actions" popover="auto"></div>
+  <div id="notice" role="status" hidden></div>
+  <svg xmlns="http://www.w3.org/2000/svg" class="defs" aria-hidden="true">
+    <defs>
+      <linearGradient id="sky" x1="0" x2="0.85" y1="0" y2="1">
+        <stop stop-color="#55d5ff"/><stop offset=".54" stop-color="#2684ff"/><stop offset="1" stop-color="#4c50ee"/>
+      </linearGradient>
+      <linearGradient id="wave" x1="0" x2="1" y1="0.5" y2="0.25">
+        <stop stop-color="#3b5fe9"/><stop offset="1" stop-color="#65d9ff"/>
+      </linearGradient>
+      <linearGradient id="folder-blue" x1=".2" y1="0" x2=".76" y2="1">
+        <stop stop-color="#7fcaff"/><stop offset="1" stop-color="#388af4"/>
+      </linearGradient>
+      <symbol id="brand-shape" viewBox="0 0 56 48">
+        <path fill="url(#sky)" d="M17 42a15 15 0 0 1-3.1-29.7A17.5 17.5 0 0 1 46 16.8 13 13 0 0 1 41 42Z"/>
+        <path fill="url(#wave)" d="M2.1 28c10 6 19 5 27-1.6 7.5-6.1 15-6.1 22.8-4.1A13 13 0 0 1 41 42H16A15 15 0 0 1 2.1 28Z"/>
+        <path fill="#fff" d="M9 29c9 5 16 1.5 22.5-3.5S45 20 52 22c-8-.3-13 2.5-19 7-8.5 6.5-16 7-24-.1Z"/>
+      </symbol>
+      <symbol id="folder-shape" viewBox="0 0 64 54">
+        <path fill="#408df2" d="M3 11a6 6 0 0 1 6-6h14a6 6 0 0 1 4.3 1.8l4.4 4.4A6 6 0 0 0 36 13h19a6 6 0 0 1 6 6v24a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6Z"/>
+        <rect x="7" y="16" width="50" height="23" rx="3" fill="#e1efff"/>
+        <path fill="url(#folder-blue)" d="M2 25a6 6 0 0 1 6-6h48a6 6 0 0 1 6 6l-1.5 18a6.5 6.5 0 0 1-6.5 6H10a6.5 6.5 0 0 1-6.5-6Z"/>
+      </symbol>
+    </defs>
+  </svg>
+</body>
+</html>

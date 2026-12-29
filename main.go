@@ -15,6 +15,7 @@ import (
 
 	"sync"
 	"syscall"
+	"tailscalekeen/internal/cloudportal"
 	"time"
 )
 
@@ -67,6 +68,20 @@ func main() {
 		}
 	}
 	_ = syscall.Umask(0o077)
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "cloud-login-event":
+			recordCloudLogin()
+			return
+		case "cloud-portal":
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+			defer stop()
+			if err := cloudportal.Run(ctx); err != nil {
+				log.Fatal("portal unavailable")
+			}
+			return
+		}
+	}
 
 	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
 		handled, err := lifecycleCLI(os.Args[1:])

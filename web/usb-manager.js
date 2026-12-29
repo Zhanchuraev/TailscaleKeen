@@ -64,7 +64,7 @@ const usbManager=(()=>{
   </section>`;
  let dispose;
  function reset(){dispose?.();dispose=null}
- function bind(parent,publish,vpsOnly=false){
+ function bind(parent,publish,vpsOnly=false,exchangeMode=false){
   reset();
   const root=$('#usb-manager',parent),box=get(root,'content'),status=get(root,'status'),dialog=$('dialog',root);
   let current,modal,transfer,location={volume:'',path:''},closed=false,drives=[];
@@ -260,6 +260,18 @@ const usbManager=(()=>{
     ${owner?button('plans',t('Копии и общие папки','Backups and shared folders')):''}
     ${owner?button('queue-recover',queueTitle):''}
     ${disk&&Number.isFinite(s.free)?`<span class="muted small">${t('Свободно','Free')} · ${bytes(s.free)}</span>`:''}</div>`;
+   if(exchangeMode&&session.role==='owner'&&!vpsOnly){
+    const ready=disk&&!s.setup&&path&&path!==disk.base;
+    box.insertAdjacentHTML('afterbegin',`<div class="fm-toolbar"><div class="cloud-space">
+     <strong>${t('Двусторонний обмен между роутерами','Two-way router sync')}</strong>
+     <small>${ready?'1 · '+E(disk.name)+' / '+E(path):t('1 · Выберите накопитель и откройте вложенную папку. Корень диска использовать нельзя.','1 · Select a drive and open a subfolder. The drive root cannot be used.')}</small></div>
+     ${button('exchange-peer',t('2 · Выбрать второй роутер','2 · Choose second router'),'primary')}
+     ${button('exchange-end',t('Выйти из мастера','Leave wizard'),'text-link')}</div>`);
+    const peer=get(box,'exchange-peer');
+    peer.disabled=!ready;
+    peer.onclick=()=>{if(ready)void fetchDialog(disk,path,true,null,true)};
+    get(box,'exchange-end').onclick=()=>{exchangeMode=false;void load(volume,path,location.offset)};
+   }
    if(owner)get(box,'plans').onclick=()=>planDialog(s.setup?null:disk,path);
    if(owner)get(box,'queue-recover').onclick=()=>reviewDialog();
    decorateFields(box);
@@ -731,6 +743,7 @@ const usbManager=(()=>{
      '<p class="muted small" data-fm="plan-hint"></p></div><div role="status" data-fm="plan-review"></div>'+
      '<div class="dialog-actions">'+button('preview-plan',t('Проверить','Preview'))+button('save-plan',t('Подтвердить','Confirm'),'primary')+button('cancel',t('Отмена','Cancel'))+'</div></form>';
     const form=$('form',body),save=get(body,'save-plan'),preview=get(body,'preview-plan'),review=get(body,'plan-review');
+    if(remote&&item.exchange)get(body,'plan-kind').value='exchange';
     const kind=()=>get(body,'plan-kind')?.value||item.kind;
     form.onsubmit=e=>e.preventDefault();
     let payload;
@@ -933,12 +946,13 @@ const usbManager=(()=>{
     actions.hidden=false;
    }catch(error){if(live()){label.textContent='';err.textContent=message(error)}}
   }
-  async function fetchDialog(disk,path,isPeer,bookmark=null){
+  async function fetchDialog(disk,path,isPeer,bookmark=null,exchange=false){
+   if(exchange&&(!isPeer||session.role!=='owner'||!path||path===disk.base))return;
    if(!alive()||transfer||dialog.open)return;
    modal?.abort();
    const controller=modal=new AbortController();
    const live=()=>alive()&&modal===controller&&dialog.open&&!controller.signal.aborted;
-   const title=isPeer?t('Копирование с роутера','Copy from router'):t('Скачать по ссылке','Download from URL');
+   const title=exchange?t('Папка на втором роутере','Folder on the second router'):isPeer?t('Копирование с роутера','Copy from router'):t('Скачать по ссылке','Download from URL');
    const name=isPeer?t('Имя файла или папки','File or folder name'):t('Имя файла','File name');
    dialog.innerHTML='<div class="dialog-head"><h2 id="fm-action">'+title+'</h2>'+button('close',icon('close'),'icon-button')+'</div>'+
     '<p class="muted small">'+t('Куда сохранить','Save to')+' · <bdi>'+E(disk.name)+'</bdi> · <bdi dir="ltr">'+E('/'+path)+'</bdi></p>'+
@@ -963,6 +977,11 @@ const usbManager=(()=>{
    get(dialog,'cancel').onclick=close;
    let selected,batch,seq=0;
    const automatic=get(dialog,'auto-resume'),progress=get(dialog,'restart'),save=get(dialog,'save-queue');
+   if(exchange){
+    field.disabled=field.closest('label').hidden=submit.hidden=true;
+    get(dialog,'checkpoint').hidden=save.closest('label').hidden=true;
+    $(':scope > p.small',form).textContent=t('Выберите роутер, откройте вложенную папку USB и проверьте параметры обмена.','Select a router, open a USB subfolder and review the sync settings.');
+   }
    const syncAuto=()=>{
     if(!automatic)return;
     const available=batch?batch.length>=2&&batch.every(x=>x.directory||x.size>0):selected?.directory||selected?.size>0;
@@ -977,7 +996,7 @@ const usbManager=(()=>{
    dialog.showModal();
    form.onsubmit=async e=>{
     e.preventDefault();
-    if(!live()||transfer||submit.disabled||isPeer&&!selected&&!batch)return;
+    if(exchange||!live()||transfer||submit.disabled||isPeer&&!selected&&!batch)return;
     if(!batch&&!valid(field.value)){err.textContent=messages.usb_invalid;field.focus();return}
     if(!isPeer&&!url.value.startsWith('https://')){err.textContent=messages.usb_source;return}
     transfer=controller;
@@ -1028,8 +1047,8 @@ const usbManager=(()=>{
     const browse=async(volume='',folder='',offset=0)=>{
      const turn=++seq,source=router.value,realm=fleet.realm;
      selected=batch=null;field.value='';submit.disabled=true;syncAuto();
-     field.disabled=field.closest('label').hidden=false;
-     get(dialog,'checkpoint').hidden=false;
+     field.disabled=field.closest('label').hidden=exchange;
+     get(dialog,'checkpoint').hidden=exchange;
      err.textContent='';
      remote.textContent=source?loading:'';
      if(!source)return;
@@ -1051,24 +1070,24 @@ const usbManager=(()=>{
       bindNav(remote,data,(f,n)=>browse(volume,f,n));
       const rows=$('.fm-folders',remote);
       if(owner&&data.path&&data.path!==drive.base&&data.directory_stamp){
-       rows.insertAdjacentHTML('beforebegin',button('plan-source',t('Синхронизация или общая папка','Sync or add shared folder')));
-       if(path&&path!==disk.base){
+       rows.insertAdjacentHTML('beforebegin',button('plan-source',exchange?t('3 · Настроить обмен','3 · Set up sync'):t('Синхронизация или общая папка','Sync or add shared folder')));
+       if(!exchange&&path&&path!==disk.base){
         rows.insertAdjacentHTML('beforebegin',button('mirror-preview',t('Зеркало в эту папку','Mirror into this folder')));
         get(remote,'mirror-preview').onclick=()=>{
          if(!live()||turn!==seq||transfer)return;
          close();
          void reviewDialog({volume:disk.id,path,source:{realm,peer:source,volume,path:data.path},stamp:data.directory_stamp},disk.name,router.selectedOptions[0].textContent);
         };
-       }else{
+       }else if(!exchange){
         rows.insertAdjacentHTML('beforebegin',`<p class="muted small">${t('Для зеркала сначала откройте вложенную папку на этом роутере.','For a mirror, open a local subfolder first.')}</p>`);
        }
        get(remote,'plan-source').onclick=()=>{
         if(!live()||turn!==seq||transfer)return;
         close();
-        void planDialog(disk,path,{kind:'sync',source:{realm,peer:source,volume,path:data.path,directory:true}});
+        void planDialog(disk,path,{kind:'sync',exchange,source:{realm,peer:source,volume,path:data.path,directory:true}});
        };
       }
-      if(data.entries.length>1){
+      if(!exchange&&data.entries.length>1){
        rows.insertAdjacentHTML('beforebegin',`<label class="fm-resume"><input type="checkbox" data-fm="multi">${t('Выбрать несколько','Select multiple')}</label>
         <div class="fm-folders" data-fm="batch" hidden></div><div class="small muted" data-fm="batch-note" role="status"></div>`);
        const many=get(remote,'batch'),note=get(remote,'batch-note');
@@ -1094,8 +1113,10 @@ const usbManager=(()=>{
         many.onchange=check;check();
        };
       }
-      if(!data.entries.length)rows.textContent=t('Папка пуста.','This folder is empty.');
+      if(exchange&&!data.entries.some(r=>r.dir))rows.textContent=t('Нет вложенных папок.','No subfolders.');
+      else if(!data.entries.length)rows.textContent=t('Папка пуста.','This folder is empty.');
       for(const row of data.entries){
+       if(exchange&&!row.dir)continue;
        const el=document.createElement('button'),item=join(data.path,row.name);
        el.type='button';el.dataset.fm='peer-file';el.className='text-link';
        el.innerHTML=picture(row.dir)+'<bdi>'+E(row.name)+'</bdi>'+(row.dir?'':' · '+bytes(row.size));
@@ -1108,7 +1129,7 @@ const usbManager=(()=>{
         field.value=row.name;submit.disabled=false;field.focus();
        };
        rows.append(el);
-       if(row.dir){
+       if(row.dir&&!exchange){
         const copy=document.createElement('button');
         copy.type='button';copy.dataset.fm='peer-directory';copy.className='text-link';
         copy.textContent=t('Копировать папку','Copy folder')+' · '+row.name;

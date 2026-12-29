@@ -426,9 +426,9 @@ func (a *App) accessAudit(s *Session, ip, path string, fields M, status int) {
 	entry := M{"user": s.user, "ip": ip, "operation": op, "status": status}
 	if path == "/api/home-cloud" {
 		switch action := gs(fields, "action"); action {
-		case "view", "sync-view":
+		case "view", "sync-view", "activity":
 			return
-		case "start", "stop", "create", "password", "disable", "enable", "sync-save", "sync-run":
+		case "start", "stop", "create", "password", "disable", "enable", "sync-save", "sync-run", "rights", "remove-user", "share-create", "share-grant", "share-revoke", "dav":
 			entry["operation"] = "home-cloud/" + action
 		}
 	}

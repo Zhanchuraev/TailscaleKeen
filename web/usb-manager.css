@@ -101,4 +101,11 @@
 #usb-manager .cloud-connect>*{margin:0;min-width:0}
 #usb-manager .cloud-connect label{display:grid;gap:5px}
 #usb-manager .cloud-connect input{width:100%;min-width:0}
+#usb-manager .cloud-connect label.fm-resume{display:flex;gap:10px;align-items:center}
+#usb-manager .cloud-connect label.fm-resume input[type=checkbox]{width:34px;flex:none}
+#usb-manager .cloud-connect details[open] summary{margin-bottom:20px}
+#usb-manager .cloud-connect .fm-resume + .muted{display:block;margin-top:12px}
+#usb-manager .cloud-connect :is(.outlined-field,select){max-width:100%;min-width:0}
+#usb-manager [data-history] small{display:block;margin-top:4px}
+#usb-manager [data-account] .actions{min-width:0;max-width:100%}
 #usb-manager [data-fm="enter"]{height:auto;white-space:normal;overflow-wrap:anywhere;text-align:start}
