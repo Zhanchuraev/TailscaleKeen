@@ -130,6 +130,10 @@ func (s *rescueSink) Write(b []byte) (int, error) {
 // Publish a name only once a full read-back, including gzip CRC and the
 // manifest trailer, succeeds. Link never clobbers an existing file.
 func rescueStore(v usbVolume, m rescueInfo, write func(io.Writer) error) (string, error) {
+	return rescueArchive(v, m, false, write, nil)
+}
+
+func rescueArchive(v usbVolume, m rescueInfo, staged bool, write func(io.Writer) error, report *rescueStats) (string, error) {
 	dir, e := rescueDir(v, true)
 	if e != nil {
 		return "", e
@@ -152,7 +156,11 @@ func rescueStore(v usbVolume, m rescueInfo, write func(io.Writer) error) (string
 	if _, e = f.Seek(0, 0); e != nil {
 		return "", e
 	}
-	if _, e = rescueInspect(f, m, "", new(rescueStats)); e != nil {
+	mode := rescueExact
+	if staged {
+		mode = rescuePreview
+	}
+	if _, e = rescueScan(f, m, "", report, mode); e != nil {
 		return "", e
 	}
 	if e = f.Close(); e != nil {
@@ -196,6 +204,13 @@ func rescueCatalog(v usbVolume) M {
 }
 
 func rescueProcess(v usbVolume, m rescueInfo, name, want string) (M, error) {
+	return rescueWizard(v, m, name, want, rescueExact, nil)
+}
+
+func rescueWizard(v usbVolume, m rescueInfo, name, want string, mode rescueMode, created *rescueStats) (M, error) {
+	if mode == rescuePreview && want != "" || mode == rescuePortable && want == "" {
+		return nil, errRescue
+	}
 	dir, e := rescueDir(v, false)
 	if e != nil {
 		return nil, e
@@ -207,18 +222,36 @@ func rescueProcess(v usbVolume, m rescueInfo, name, want string) (M, error) {
 	}
 	defer f.Close()
 	var stats rescueStats
-	if _, e = rescueInspect(f, m, "", &stats); e != nil {
+	if created != nil && mode == rescuePreview {
+		// Just created and already read back, including every byte and the
+		// trailer. A restore always reopens and rescans the archive anyway.
+		stats = *created
+	} else if _, e = rescueScan(f, m, "", &stats, mode); e != nil {
 		return nil, e
 	}
 	free := rescueFree(dir)
-	needed := stats.Bytes + int64(stats.Items)*8192 + (64 << 20)
-	rev := policyRevision(M{"volume": v.ID, "mount": v.mountID, "file": name, "stamp": stamp, "digest": stats.Sum})
-	out := M{"file": name, "revision": rev, "bytes": stats.Bytes, "items": stats.Items, "created": stats.Created, "free": free, "needed": needed, "state": "verified", "model": m.Model, "arch": m.Arch, "firmware": m.Firmware}
+	reserve := int64(stats.Items)*8192 + (64 << 20) + int64(len(stats.Packages))
+	needed, portable := stats.Bytes+reserve, stats.SettingsBytes+reserve
+	rev := policyRevision(M{"volume": v.ID, "mount": v.mountID, "file": name, "stamp": stamp, "digest": stats.Sum, "model": m.Model, "arch": m.Arch, "firmware": m.Firmware})
+	src := stats.Source
+	compatible := rescueMatch(src, m)
+	canMigrate := stats.Settings > 0 || stats.Packages != ""
+	out := M{"file": name, "revision": rev, "bytes": stats.Bytes, "items": stats.Items, "created": stats.Created, "free": free, "needed": needed, "state": "verified", "model": m.Model, "arch": m.Arch, "firmware": m.Firmware,
+		"source":     M{"model": src.Model, "arch": src.Arch, "firmware": src.Firmware},
+		"compatible": compatible, "ready": compatible && free >= needed,
+		"portable": canMigrate, "portableNeeded": portable, "settings": stats.Settings,
+		"programs": stats.Programs, "packages": rescuePackageDiff(stats.Packages, rescueLocalPackages())}
 	if want == "" {
 		return out, nil
 	}
 	if want != rev {
 		return nil, errRescue
+	}
+	if mode == rescuePortable {
+		if !canMigrate {
+			return nil, errRescue
+		}
+		needed = portable
 	}
 	if free < needed {
 		return nil, errRescueSpace
@@ -227,7 +260,7 @@ func rescueProcess(v usbVolume, m rescueInfo, name, want string) (M, error) {
 		return nil, e
 	}
 	var again rescueStats
-	dest, e := rescueInspect(f, m, usbFDPath(int(dir.Fd())), &again)
+	dest, e := rescueScan(f, m, usbFDPath(int(dir.Fd())), &again, mode)
 	if e != nil {
 		return nil, e
 	}
@@ -236,6 +269,8 @@ func rescueProcess(v usbVolume, m rescueInfo, name, want string) (M, error) {
 		return nil, errRescue
 	}
 	out["state"] = "restored"
+	out["readback"] = true
+	out["configsOnly"] = mode == rescuePortable
 	out["destination"] = rescueFolder + "/" + filepath.Base(dest)
 	return out, nil
 }
@@ -251,11 +286,23 @@ func rescueRun(op string, v usbVolume, name, rev string) (M, error) {
 		if e != nil || src == "/" || len(cfg) < 32 || strings.Contains(cfg, "Command::Base error") {
 			return nil, errRescue
 		}
-		name, e = rescueStore(v, m, func(dst io.Writer) error { return rescueCreate(src, m, []byte(cfg), dst) })
+		var stats rescueStats
+		name, e = rescueArchive(v, m, false, func(dst io.Writer) error { return rescueCreate(src, m, []byte(cfg), dst) }, &stats)
 		if e != nil {
 			return nil, e
 		}
-		return M{"state": "saved", "file": name}, nil
+		out, e := rescueWizard(v, m, name, "", rescuePreview, &stats)
+		if e != nil {
+			return nil, e
+		}
+		out["state"] = "saved"
+		return out, nil
+	}
+	if op == "verify" {
+		return rescueWizard(v, m, name, "", rescuePreview, nil)
+	}
+	if op == "migrate" {
+		return rescueWizard(v, m, name, rev, rescuePortable, nil)
 	}
 	return rescueProcess(v, m, name, rev)
 }
@@ -272,14 +319,17 @@ func (s *Service) rescuePanel(p M) (M, error) {
 	if op == "view" && len(p) == 1 {
 		return status, nil
 	}
-	if r.busy || s.updateActive() {
+	// A browser may have been closed during a long restore. Allow it to
+	// reconnect to the job without allowing any concurrent disk operations.
+	options := op == "options" && len(p) == 1
+	if (r.busy && !options) || s.updateActive() {
 		return nil, E(fleetBusy, 409)
 	}
 	vols, e := rescueVolumes()
 	if e != nil {
 		return nil, e
 	}
-	if op == "options" && len(p) == 1 {
+	if options {
 		return M{"volumes": vols, "status": status}, nil
 	}
 	v, e := usbFind(vols, gs(p, "volume"))
@@ -300,9 +350,12 @@ func (s *Service) rescuePanel(p M) (M, error) {
 		if len(p) != 3 || !rescueFile.MatchString(name) {
 			return nil, E(storeInvalid)
 		}
-	case "restore":
+	case "restore", "migrate":
 		if len(p) != 5 || p["confirmed"] != true || !rescueFile.MatchString(name) || rev == "" || rev != r.verified || name != gs(status, "file") || v.ID != gs(status, "volume") {
 			return nil, E(fleetStale, 409)
+		}
+		if op == "restore" && status["compatible"] != true || op == "migrate" && status["portable"] != true {
+			return nil, E(storeInvalid)
 		}
 	default:
 		return nil, E(storeInvalid)
@@ -333,7 +386,7 @@ func (s *Service) rescuePanel(p M) (M, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.busy, r.status = false, out
-		if gs(out, "state") == "verified" {
+		if gs(out, "state") == "verified" || gs(out, "state") == "saved" {
 			r.verified = gs(out, "revision")
 		}
 	}()

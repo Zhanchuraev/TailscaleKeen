@@ -28,10 +28,9 @@ func privateDir(path string) error {
 	return nil
 }
 
-func launch(ctx context.Context, c config, p profile) (result error) {
-	if os.Geteuid() != 0 {
-		return fmt.Errorf("run requires root on a separate Linux host")
-	}
+// Both preflight and launch apply the same local-only checks. The existing
+// exclusive creation, ARP duplicate detection and TUN setup remain mandatory.
+func inspectHost(c config, p profile) error {
 	if err := os.Setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin"); err != nil {
 		return err
 	}
@@ -54,6 +53,26 @@ func launch(ctx context.Context, c config, p profile) (result error) {
 			return fmt.Errorf("use a separate host, LAN address already belongs to this machine")
 		}
 	}
+	if fi, e := os.Stat("/dev/net/tun"); e != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return fmt.Errorf("TUN device unavailable")
+	}
+	for _, base := range []string{"/run/netns", "/etc/netns"} {
+		name := filepath.Join(base, p.name())
+		if _, e := os.Lstat(name); !os.IsNotExist(e) {
+			return fmt.Errorf("namespace path exists or cannot be checked: %s", name)
+		}
+	}
+	return nil
+}
+
+func launch(ctx context.Context, c config, p profile) (result error) {
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("run requires root on a separate Linux host")
+	}
+	if err := inspectHost(c, p); err != nil {
+		return err
+	}
+	var e error
 	name := p.name()
 	// Keep the identity directory of plans generated before group support.
 	legacy := struct{ Client, Gateway, Exit netip.Addr }{p.Client, p.Gateway, p.Exit}

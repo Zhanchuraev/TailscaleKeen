@@ -157,7 +157,7 @@ test('USB encrypted archive can be restored locally without a schedule',async t=
  assert(!JSON.stringify(await page.context().storageState()).includes('test only passphrase'));
 });
 async function open(t,lang='en',options={}){
- const {page}=await fixture(t,lang);
+ const {page}=await fixture(t,lang,{},options.role);
  const s={volumes:[drive],files:[folder,file],reads:[],writes:[],targets:[{name:'Phone',ip:'100.64.1.5',id:'p1'}],...options};
  await page.route('**/api/taildrop',route=>route.fulfill({json:{revision,targets:s.targets,files:[]}}));
  await page.route('**/api/usb-manager',async route=>{
@@ -944,4 +944,54 @@ test('USB manager · large peer archives require explicit automatic recovery con
  assert.deepEqual(s.writes,[{action:'fetch',confirm:true,path:'',volume,name:zip.name,restart:true,auto_resume:true,save_queue:true,
   peer:{source,realm,volume,path:zip.name,size:zip.size,stamp:zip.stamp}
  }]);
+});
+test('Private VPS drive · verify connection, upload, download, manage folder and forget',async t=>{
+ const {page}=await open(t,'ru',{role:'owner'}),secret='z'.repeat(44);
+ page.setDefaultTimeout(5000);
+ let base='',items=[],step=0;
+ const host='https://cloud.example.org';
+ await page.route('**/api/usb-replica',route=>{
+  const req=route.request(),h=req.headers();
+  assert.equal(h['x-csrf-token'],'test');
+  if(h['x-drive-rev']){
+   assert.equal(h['x-drive-origin'],host);
+   assert.equal(req.postDataBuffer().toString(),'abc');
+   items.push({id:'c'.repeat(48),name:decodeURIComponent(h['x-drive-name']),parent:h['x-drive-parent']||'',size:3,folder:false});
+  }else{
+   const p=req.postDataJSON();
+   if(p.action==='view')return route.fulfill({json:{base,copies:[]}});
+   assert.equal(p.confirm,true);
+   if(p.action==='remember'){assert.equal(p.password,secret);base=p.base}
+   else assert(!p.password);
+   if(p.action==='forget'){base='';return route.fulfill({json:{ok:true}})}
+   if(p.op==='mkdir')items.push({id:'a'.repeat(48),name:p.name,folder:true,parent:'',size:0});
+   if(p.op==='edit')Object.assign(items.find(i=>i.id===p.id),{name:p.name,parent:p.parent});
+   if(p.op==='remove')items=items.filter(i=>i.id!==p.id);
+  }
+  return route.fulfill({json:{base,drive:{revision:String(++step).padStart(48,'0'),used:3,quota:500,items}}});
+ });
+ await page.setViewportSize({width:320,height:700});
+ await page.click('[data-storage="vps"]');
+ await page.fill('.cloud-connect input[name=base]',host);
+ await page.fill('.cloud-connect input[name=secret]',secret);
+ await page.click('.cloud-connect [type=submit]');
+ await page.click(fm('folder-vps'));await page.fill('#usb-manager dialog input','Дом');await page.click(submit);
+ await page.click(fm('enter'));
+ await page.setInputFiles(fm('vps-file'),{name:'Демо.txt',mimeType:'text/plain',buffer:Buffer.from('abc')});
+ await page.waitForSelector(fm('change'));
+ assert.match(await page.getAttribute('.fm-row a[download]','href'),/drive=c{48}&rev=/);
+ await page.click(fm('change'));await page.fill('#usb-manager dialog input','Moved.txt');
+ await page.selectOption('#usb-manager dialog select','');await page.click(submit);
+ await page.waitForSelector(fm('change'),{state:'detached'});
+ await page.click(fm('up-vps'));
+ await page.waitForSelector('text=Moved.txt');
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ page.once('dialog',d=>d.accept());await page.locator(fm('remove')).last().click();
+ await page.waitForSelector('text=Moved.txt',{state:'detached'});
+ await page.click('[data-storage=usb]');await page.waitForSelector(fm('volume'));
+ await page.click('[data-storage=vps]');await page.waitForSelector(fm('enter'));
+ await page.click(fm('setup'));page.once('dialog',d=>d.accept());await page.click(fm('unlink'));
+ await page.waitForSelector(fm('unlink'),{state:'detached'});
+ assert(!JSON.stringify(await page.context().storageState()).includes(secret));
+ assert.equal(items.length,1);assert.equal(base,'');
 });

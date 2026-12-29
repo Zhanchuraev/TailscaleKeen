@@ -24,7 +24,7 @@ func TestIPv6ChoiceGroupUsesExactInventoryAndScope(t *testing.T) {
 		"group_matches": M{row: "Office", row2: "Office"}}
 	v := &choiceScan{eligible: map[string]string{}, realm: "realm", tun: "opkgtun0", ipv6: true, lan: c}
 	v.collect(parent+" dev opkgtun0", dst+" dev zt0", true)
-	g := choiceGroup{choicePreference{"zt", "zt0"}, target, false, v.pair(dst)}
+	g := choiceGroup{choicePreference{"zt", "zt0"}, target, false, v.pair(dst), choiceMonitor{}}
 	cfg := choiceState{Realm: v.realm, Groups: map[string]choiceGroup{dst + "|Office": g}}
 	if !cfg.validClients() || len(cfg.desired(v)) != 0 || len(cfg.members(v, dst, "Office")) != 0 {
 		t.Fatal("IPv4 alone granted an IPv6 path")
@@ -79,7 +79,7 @@ func TestIPv6ChoiceGroupUsesExactInventoryAndScope(t *testing.T) {
 	if strings.Count(rules, "-j RETURN") != 2 || !strings.Contains(rules, "-s "+ip+" -d "+dst) || !strings.Contains(rules, "-m mac --mac-source "+mac2) || strings.Contains(rules, "-d "+parent) || len(cfg.handoffs(c)) != 0 {
 		t.Fatal("wrong firewall selectors", rules)
 	}
-	cfg.LAN = map[string]choiceClient{k2: {choicePreference{"ts", "zt0"}, mac2, target, false, v.pair(dst)}}
+	cfg.LAN = map[string]choiceClient{k2: {choicePreference{"ts", "zt0"}, mac2, target, false, v.pair(dst), choiceMonitor{}}}
 	if len(cfg.members(v, dst, "Office")) != 1 || cfg.desired(v)[k2] != "ts/48" {
 		t.Fatal("explicit preference lost", cfg.desired(v))
 	}
@@ -103,7 +103,7 @@ func TestIPv6ChoiceGroupUsesExactInventoryAndScope(t *testing.T) {
 
 func TestIPv6ChoiceGroupRejectsForeignPrefixes(t *testing.T) {
 	for _, prefix := range []string{"::/0", "fd7a:115c:a1e0::/64", "2001:4860::/64", "fd12::/32"} {
-		cfg := choiceState{Groups: map[string]choiceGroup{prefix + "|Team": {choicePreference{"zt", "zt0"}, "fd12::1", false, ""}}}
+		cfg := choiceState{Groups: map[string]choiceGroup{prefix + "|Team": {choicePreference{"zt", "zt0"}, "fd12::1", false, "", choiceMonitor{}}}}
 		if cfg.validClients() {
 			t.Fatal(prefix)
 		}

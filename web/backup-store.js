@@ -359,14 +359,15 @@ const rescueGuide=(()=>{
 function rescuePanelView(){
  const t=serveText;
  if(session.role!=='owner')return '';
- return `<section class="surface" id="rescue-usb"><details><summary>${t('Проверка и восстановление Entware с USB','Verify and restore Entware on USB')}</summary>
-  <p>${t('1. Подключите отдельный накопитель с поддержкой прав Linux. Встроенный диск Entware исключён.','1. Connect a separate drive supporting Linux permissions. The active Entware disk is excluded.')}</p>
+ return `<section class="surface" id="rescue-usb"><details><summary>${t('Перенос и восстановление Entware с USB','Migrate or recover Entware from USB')}</summary>
+  <h3>${t('1. Подготовьте накопитель','1. Prepare the drive')}</h3>
+  <p>${t('На исходном роутере создайте копию на отдельном диске с правами Linux. Подключите его к новому роутеру с работающей панелью. Диск рабочей Entware исключён.','Create a backup on a separate Linux-compatible drive on the source router. Connect it to the replacement router with the panel already running. The active Entware drive is excluded.')}</p>
   <p class="note warn">${t('Локальные копии и распакованные файлы содержат ключи и пароли без шифрования. Используйте личный диск без сетевого доступа. Для хранения с паролем выберите инструкцию по SSH ниже.','The local archive and restored files contain unencrypted keys and passwords. Use a private drive without network shares. For encrypted storage, follow the SSH guide below.')}</p>
   <label>${t('Накопитель','Drive')}<select data-r-volume></select></label>
   <div class="form-actions"><button type="button" data-r-action="reload">${t('Обновить','Refresh')}</button><button type="button" data-r-action="create" disabled>${t('Создать локальную копию','Create local backup')}</button></div>
   <p data-r-space class="muted small"></p>
   <div data-r-input hidden>
-   <p>${t('2. Выберите архив или перенесите зашифрованную копию с компьютера.','2. Select an archive or stage an encrypted backup from your computer.')}</p>
+   <h3>${t('2. Проверьте копию на целевом роутере','2. Check the backup on the destination router')}</h3>
    <details><summary>${t('Перенести файл .age с компьютера','Stage an .age file from a computer')}</summary>
     <p>${t('Укажите адрес и порт SSH в инструкции ниже. В Bash замените backup.age на имя своего файла. После переноса обновите список.','Set the SSH address and port in the guide below. In Bash replace backup.age with your filename. Refresh after staging.')}</p>
     <code data-r-stage></code></details>
@@ -375,9 +376,28 @@ function rescuePanelView(){
   </div>
   <p role="status" data-r-note></p>
   <div data-r-output hidden>
-   <p data-r-check></p>
-   <p>${t('3. Копия будет распакована в новый каталог на этом диске. Рабочая /opt и конфигурация роутера сохранятся. Перенос в рабочую систему и запуск служб выполняются вручную.','3. Files are restored into a new directory on this drive. Live /opt and router configuration stay unchanged. Activation and service startup remain manual.')}</p>
-   <button type="button" data-r-action="restore" class="primary" disabled>${t('Восстановить в отдельную папку','Restore to a separate folder')}</button>
+   <div class="split">
+    <div><strong>${t('В архиве','Backup')}</strong><p data-r-source></p></div>
+    <div><strong>${t('Этот роутер','This router')}</strong><p data-r-check></p></div>
+   </div>
+   <p data-r-match></p><p data-r-totals class="muted small"></p>
+   <p data-r-inventory></p>
+   <details data-r-packages hidden><summary>${t('Сравнить пакеты Entware','Compare Entware packages')}</summary>
+    <div class="table-wrap"><table class="table"><thead><tr><th>${t('Пакет','Package')}</th><th>${t('В архиве','Backup')}</th><th>${t('На роутере','Router')}</th></tr></thead><tbody data-r-rows></tbody></table></div>
+    <p data-r-limit class="muted small"></p>
+   </details>
+   <div data-r-choose>
+    <h3>${t('3. Подготовьте файлы на USB','3. Stage the files on USB')}</h3>
+    <p>${t('Рабочая /opt и настройки роутера сохранятся. Полная распаковка включает программы и startup-config. Для переноса настроек будут отобраны только обычные файлы конфигурации и список пакетов, если он доступен.','Live /opt and router settings stay unchanged. Full extraction includes programs and startup-config. Migration selects ordinary configuration files and the package list when available.')}</p>
+    <div class="form-actions"><button type="button" data-r-action="restore" class="primary" disabled>${t('Распаковать полностью','Extract all')}</button>
+    <button type="button" data-r-action="migrate" disabled>${t('Подготовить перенос настроек','Stage settings')}</button></div>
+    <p data-r-advice class="muted small"></p>
+   </div>
+   <div data-r-finish hidden>
+    <h3>${t('4. Завершите перенос вручную','4. Finish the migration manually')}</h3>
+    <p data-r-readback></p>
+    <p>${t('Установите недостающие пакеты из репозитория нового роутера. Сравните конфигурации в opt/etc и переносите их по одной после резервирования текущих настроек. Сохраните собственные ключи нового устройства. Проверьте службы и доступ до отключения старого роутера.','Install missing packages from the new router’s repository. Back up current settings and compare files in opt/etc one at a time. Keep the new device’s own keys. Check services and connectivity before taking the old router offline.')}</p>
+   </div>
   </div>
  </details></section>`;
 }
@@ -386,7 +406,7 @@ function rescuePanelBind(){
  const t=serveText,pick=k=>root.querySelector('[data-r-'+k+']'),box=root.querySelector('details'),drive=pick('volume'),file=pick('file'),note=pick('note');
  const action=k=>root.querySelector('[data-r-action="'+k+'"]');
  const call=params=>api('/api/rescue',params,AbortSignal.timeout(15000));
- let rev='',busy=false,request=0,timer;
+ let rev='',busy=false,request=0,timer,full=false,portable=false;
  const size=n=>Number.isFinite(n)?Math.ceil(n/1048576).toLocaleString(panelLanguage)+t(' МиБ',' MiB'):'—';
  const open=k=>k===request&&box.open&&root.isConnected&&session.role==='owner';
  function commands(){
@@ -398,23 +418,65 @@ function rescuePanelBind(){
   drive.disabled=busy||!drive.options.length;file.disabled=busy||!file.options.length;
   action('create').disabled=busy||!drive.value;
   action('verify').disabled=busy||!file.value;
-  action('restore').disabled=busy||!rev;
+  action('restore').disabled=busy||!rev||!full;
+  action('migrate').disabled=busy||!rev||!portable;
   action('reload').disabled=busy;
   pick('input').hidden=!drive.value;commands();
+ }
+ function packageReport(p){
+  pick('packages').open=false;
+  pick('packages').hidden=!p?.count;
+  pick('rows').replaceChildren();
+  pick('limit').textContent='';
+  if(!p?.count){
+   pick('inventory').textContent=t('Нет читаемого списка пакетов opkg. Версии не проверены.','No readable opkg inventory. Versions were not checked.');
+   return;
+  }
+  const comparison=p.compared?t('Отсутствуют','Missing')+' '+p.missing+' · '+t('Другие версии','Different versions')+' '+p.changed:t('Версии на роутере неизвестны','Local versions unknown');
+  pick('inventory').textContent=t('Пакетов в копии','Packages in backup')+' '+p.count+' · '+comparison;
+  for(const item of p.rows){
+   const row=document.createElement('tr');
+   for(const v of [item.name,item.archive,item.local||(p.compared?t('Нет','Missing'):'—')]){
+    const c=document.createElement('td');c.textContent=v;row.append(c);
+   }
+   pick('rows').append(row);
+  }
+  if(p.rows.length<p.count)pick('limit').textContent=t('Показаны первые 256 записей. Полный список будет на USB.','First 256 entries shown. The full inventory will be on USB.');
  }
  function display(r){
   const messages={running:t('Выполняется. Не отключайте диск.','Working. Keep the drive connected.'),space:t('Недостаточно места с учётом резерва.','Insufficient free space including reserve.'),failed:t('Проверка не пройдена. Проверьте архив, доступность накопителя и права Linux.','Operation failed. Check the archive, drive and Linux permissions.'),incompatible:t('Модель, архитектура или прошивка отличаются. Используйте мастер переноса настроек.','Model, architecture or firmware mismatch. Use the settings migration wizard.'),saved:t('Архив создан и прочитан повторно. Проверьте готовность к распаковке.','Backup saved and read back. Check readiness before extraction.'),restored:t('Файлы восстановлены в ','Restored files to ')+(r.destination||''),verified:t('Целостность и совместимость подтверждены.','Integrity and compatibility verified.')};
   note.textContent=messages[r.state]||'';
-  if(r.state==='verified'&&file.value===r.file&&r.volume===drive.value){
+  if(['verified','saved','restored'].includes(r.state)&&r.revision&&file.value===r.file&&r.volume===drive.value){
+   const done=r.state==='restored',hw=m=>[m.model,m.arch,m.firmware].join(' · ');
+   const allowed=r.compatible!==false;
+   full=allowed&&r.free>=r.needed;
+   portable=!!r.portable&&r.free>=r.portableNeeded;
    pick('output').hidden=false;
-   pick('check').textContent=[r.model,r.arch,r.firmware,r.items+t(' записей',' entries'),size(r.bytes),t('Свободно','Available')+' '+size(r.free),t('Требуется','Required')+' '+size(r.needed)].join(' · ');
-   if(r.free>=r.needed)rev=r.revision;
-   else note.textContent+=' '+messages.space;
+   pick('source').textContent=hw(r.source||r);
+   pick('check').textContent=hw(r);
+   pick('match').textContent=allowed?t('Модель, архитектура и прошивка совпадают.','Model, architecture and firmware match.'):t('Модель, архитектура или прошивка отличаются. Полная распаковка заблокирована.','Model, architecture or firmware differ. Full extraction is blocked.');
+   if(!done)note.textContent=r.state==='saved'?t('Копия сохранена и проверена.','Backup saved and checked.'):t('Целостность архива подтверждена.','Archive integrity verified.');
+   pick('totals').textContent=[r.items+t(' записей',' entries'),size(r.bytes),t('Программ','Programs')+' '+(r.programs??'—'),t('Конфигураций для переноса','Portable settings')+' '+(r.settings??'—')].join(' · ');
+   packageReport(r.packages);
+   pick('choose').hidden=done;
+   pick('finish').hidden=!done;
+   if(done){
+    pick('readback').textContent=[r.configsOnly?t('Подготовлены настройки.','Settings staged.'):t('Выполнена полная распаковка.','Full archive staged.'),r.readback?t('Записанные файлы прочитаны и сверены.','Written files read back and verified.'):'',r.packages?.count?'entware-packages.tsv':''].join(' ');
+    return;
+   }
+   const hints=[t('Свободно','Free')+' '+size(r.free)];
+   if(allowed)hints.push(t('Полная распаковка','Full extraction')+' '+size(r.needed));
+   if(r.portable)hints.push(t('Перенос настроек','Settings migration')+' '+size(r.portableNeeded));
+   else hints.push(t('Нет конфигураций или списка пакетов для переноса.','No eligible configuration files or package inventory to migrate.'));
+   if((allowed&&!full)||(r.portable&&!portable))hints.push(messages.space);
+   pick('advice').textContent=hints.join(' · ');
+   if(full||portable)rev=r.revision;
   }
  }
  async function run(op,job){
   if(busy||!box.open)return;
-  if(op==='restore'&&(!rev||!confirm(t('Повторно проверить копию и распаковать её в новую закрытую папку?','Reverify and extract this archive into a new private folder?'))))return;
+  if(op==='restore'&&(!rev||!full||!confirm(t('Повторно проверить копию и распаковать её в новую закрытую папку?','Reverify and extract this archive into a new private folder?'))))return;
+  if(op==='migrate'&&(!rev||!portable||!confirm(t('Проверить копию и подготовить перенос настроек в новой закрытой папке USB? Содержимое может включать пароли.','Verify the archive and stage settings in a new private USB folder? Files may contain passwords.'))))return;
   if(op==='create'&&!confirm(t('Сохранить незашифрованную системную копию на личном накопителе? Убедитесь, что к диску нет сетевого доступа.','Save a plaintext system backup to your private drive? Make sure it is not shared.')))return;
   const k=++request,previous=rev;
   clearTimeout(timer);timer=null;busy=true;rev='';pick('output').hidden=true;note.textContent=t('Проверяю…','Checking…');controls();
@@ -431,7 +493,7 @@ function rescuePanelBind(){
     const payload={op,volume:drive.value};
     if(op!=='create')payload.file=file.value;
     if(op!=='verify')payload.confirmed=true;
-    if(op==='restore')payload.revision=previous;
+    if(op==='restore'||op==='migrate')payload.revision=previous;
     r=await call(payload);
    }
    if(!open(k))return;

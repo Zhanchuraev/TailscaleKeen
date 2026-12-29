@@ -130,7 +130,7 @@ func (cfg *choiceState) handoffs6(c M) []string {
 			if !inherited || name == "" || group.Mode != "zt" && !group.Failover {
 				continue
 			}
-			client = choiceClient{group.choicePreference, src.mac, group.Target, group.Failover, group.Nested}
+			client = choiceClient{group.choicePreference, src.mac, group.Target, group.Failover, group.Nested, group.Monitor}
 		}
 		if !ok || src.bridge != br || src.mac != client.MAC || !choiceValidPref(client.choicePreference) {
 			continue

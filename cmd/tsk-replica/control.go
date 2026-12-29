@@ -50,13 +50,13 @@ func (v *vault) member(cat record, id string) (record, bool) {
 func (v *vault) showCatalog(w http.ResponseWriter, r *http.Request, cat record) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("X-Replica-Catalog", "1")
-	nonce:=browsePolicy(w)
+	nonce := browsePolicy(w)
 	if r.Method == "HEAD" {
 		return
 	}
 	fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>%s</title><style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui;max-width:44rem;margin:6vh auto;padding:0 1rem;overflow-wrap:anywhere}a{display:block;color:#076ea5;padding:1rem 0;border-bottom:1px solid #879aaa55}small{opacity:.8;margin-left:1em}@media(prefers-color-scheme:dark){a{color:#86caff}}</style><h1>%s</h1>`, html.EscapeString(cat.Name), html.EscapeString(cat.Name))
 	browseTools(w)
- count := 0
+	count := 0
 	for _, item := range strings.Split(cat.Members, ",") {
 		id, _, _ := strings.Cut(item, ".")
 		if m, ok := v.member(cat, id); ok {
@@ -67,12 +67,16 @@ func (v *vault) showCatalog(w http.ResponseWriter, r *http.Request, cat record) 
 	if count == 0 {
 		fmt.Fprint(w, "Нет доступных папок.")
 	}
-	finishBrowse(w,nonce)
+	finishBrowse(w, nonce)
 }
 
 // All publisher operations run under the same exclusive lock as uploads and cleanup.
 func (v *vault) manage(w http.ResponseWriter, r *http.Request, id, action string) {
 	w.Header().Set("Content-Type", "application/json")
+	if action == "drive" || action == "drive-put" || action == "drive-get" {
+		v.privateDrive(w, r, action)
+		return
+	}
 	if r.Method == "POST" && action == "delta" && r.Header.Get("X-Replica-Delta") == "1" {
 		v.upload(w, r, id)
 		return
@@ -109,7 +113,7 @@ func (v *vault) manage(w http.ResponseWriter, r *http.Request, id, action string
 			w.WriteHeader(500)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"version": "12.0", "used": used, "quota": v.quota, "files": files, "folders": folders, "catalogs": catalogs, "bytes": bytes, "maxBytes": int64(maxFile)})
+		json.NewEncoder(w).Encode(map[string]any{"version": "12.5", "used": used, "quota": v.quota, "files": files, "folders": folders, "catalogs": catalogs, "bytes": bytes, "maxBytes": int64(maxFile)})
 		return
 	}
 	m, ok := v.read(id)

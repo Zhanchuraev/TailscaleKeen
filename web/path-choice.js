@@ -14,6 +14,7 @@ const pathChoicePanel=(()=>{
   path_rule:t('Роутер не подтвердил правило. Проверьте поддержку ip rule.','Rule not verified. Check ip rule support.'),
   path_record:t('Проверьте файл настроек приоритета и свободное место.','Check the priority state file and free space.'),
   path_realm:t('Правила относятся к другому профилю. Вернитесь в него для управления.','Preferences belong to a different profile. Switch back to manage them.'),
+  path_service:t('Не удалось подключиться к TCP-порту через выбранные сети. Проверьте адрес, службу и доступ.','Could not connect to the TCP port via the selected networks. Check the host, service and permissions.'),
   path_target:t('Узел не ответил на ping. Выберите доступный адрес в этой подсети.','No ping reply. Choose a reachable address in this subnet.'),
   path_changed:t('Данные изменились. Обновите таблицу.','State changed. Refresh the table.'),
   path_rollback:t('Проверка не прошла. Пробное правило отменено.','Check failed. Trial rolled back.'),
@@ -22,28 +23,105 @@ const pathChoicePanel=(()=>{
  })[code]||code;
  // Produce a data-only plan in the browser. The panel never executes it.
  function exitProfiles(){
-  const url='https://github.com/Zhanchuraev/TailscaleKeen/blob/main/docs/release-115'+t('.ru','')+'.md';
+  const url='https://github.com/Zhanchuraev/TailscaleKeen/blob/main/docs/routing-125'+t('.ru','')+'.md';
+  const clients=[...new Set((data?.lan_access?.devices||[]).filter(row=>data.lan_access.device_modes?.[row]!=='deny').map(row=>row.split(' ')[0]))];
+  const exits=(data?.tailscale?.peers||[]).filter(p=>p.Online&&p.ExitNodeOption&&!p.Expired&&!p.is_self&&p.ID!==data.tailscale.self?.ID&&address(p).startsWith('100.'));
+  const exitField=(field,caption)=>`<label>${caption}<input name="${field}" placeholder="100.64.0.2" maxlength="15"></label>
+   ${exits.length?`<label>${t('Выбрать из сети','Select from network')}<select data-profile-pick="${field}">
+   <option value="">${t('Доступные Exit Node','Available Exit Nodes')}</option>
+   ${exits.map(p=>`<option value="${E(address(p))}">${E(p.HostName||p.DNSName||'')} · ${E(address(p))}</option>`).join('')}</select></label>`:''}`;
   return `<details><summary>${t('Разные Exit Node для клиентов LAN','Multiple Exit Nodes for LAN clients')}</summary>
    <p>${t('Для отдельного компьютера с Linux в вашей сети. Каждый профиль получит свой шлюз и отдельную регистрацию Tailscale.','For a separate Linux computer on your LAN. Each profile gets a gateway and a separate Tailscale identity.')}</p>
    <form id="exit-profiles">
+    <h2>1. ${t('Подключение Linux','Linux connection')}</h2>
+    <div class="form-grid">
     <label>${t('Проводной интерфейс Linux','Wired Linux interface')}<input name="parent" required maxlength="15" placeholder="enp2s0"></label>
     <label>${t('Сеть LAN','LAN subnet')}<input name="lan" required maxlength="18" placeholder="192.168.10.0/24"></label>
     <label>${t('Роутер и DNS','Router and DNS')}<input name="router" required maxlength="15" placeholder="192.168.10.1"></label>
     <label>${t('Сервер Headscale','Headscale server')}<input name="server" type="url" maxlength="255" placeholder="${t('Для Tailscale оставьте пустым','Leave blank for Tailscale')}"></label>
-    <label>${t('Клиенты LAN · шлюз · основной выход · резерв','LAN clients · gateway · primary exit · backup')}<textarea name="profiles" required rows="4" maxlength="12288" placeholder="192.168.10.20,192.168.10.25 192.168.10.240 100.64.0.2 100.64.0.3&#10;192.168.10.21 192.168.10.241 100.64.0.3"></textarea></label>
-    <p class="muted">${t('Одна группа на строку. Укажите до 32 IPv4 клиентов через запятую без пробелов. Через пробел добавьте свободный шлюз вне DHCP, основной и при желании резервный выход. После запуска укажите шлюз на клиентах. IPv6 и DNS остаются прежними.','One group per line. Separate up to 32 client IPv4s with commas and no spaces, then add a free gateway outside DHCP, primary exit and optional backup separated by spaces. Set client gateways after startup. IPv6 and DNS stay unchanged.')}</p>
+    </div>
+    <h2>2. ${t('Клиенты и выходы','Clients and exits')}</h2>
+    <p class="muted">${t('До 16 профилей по 32 клиента. Закрепите адреса клиентов и выберите для каждого профиля свободный шлюз вне пула DHCP.','Up to 16 profiles with 32 clients each. Reserve client IPs and choose an unused gateway outside the DHCP pool for each profile.')}</p>
+    <div data-profile-list></div>
+    <button type="button" class="secondary" data-profile-new>${t('Добавить профиль','Add profile')}</button>
+    <div data-profile-editor hidden>
+     <label>${t('IPv4 клиентов через запятую','Client IPv4s, comma-separated')}<input name="members" maxlength="550" placeholder="192.168.10.20,192.168.10.25"></label>
+     ${clients.length?`<label>${t('Добавить из «Доступа устройств»','Add from Device access')}<select data-profile-pick="members"><option value="">${t('Выберите клиента','Choose a client')}</option>${clients.map(ip=>`<option value="${E(ip)}">${E(ip)}</option>`).join('')}</select></label>`:''}
+     <label>${t('Новый шлюз для группы','New gateway for group')}<input name="gateway" maxlength="15" placeholder="192.168.10.240"></label>
+     <div class="form-grid">${exitField('primary',t('Основной Exit Node','Primary Exit Node'))}</div>
+     <div class="form-grid">${exitField('backup',t('Резервный выход по желанию','Optional backup exit'))}</div>
+     <div class="actions">
+      <button type="button" data-profile-save>${t('Сохранить в плане','Save to plan')}</button>
+      <button type="button" class="secondary" data-profile-cancel>${cancel}</button>
+     </div>
+    </div>
     <p role="status" data-profile-status></p>
+    <label>${t('Строки плана','Plan rows')}<textarea name="profiles" required rows="3" maxlength="12288" placeholder="192.168.10.20,192.168.10.25 192.168.10.240 100.64.0.2 100.64.0.3&#10;192.168.10.21 192.168.10.241 100.64.0.3"></textarea></label>
+    <p class="muted small">${t('Можно вставить строки вручную. В каждой строке через пробел укажите клиентов, шлюз, основной и резервный выход. Адреса клиентов разделяйте запятыми.','You can paste rows manually. Separate clients, gateway, primary and backup exits with spaces. Separate client addresses with commas.')}</p>
+    <h2>3. ${t('Проверка и запуск','Check and start')}</h2>
     <div class="actions"><button type="submit" class="secondary">${t('Скачать план JSON','Download JSON plan')}</button>
       <a href="${url}" target="_blank" rel="noopener noreferrer">${t('Запуск и возврат настроек','Setup and rollback')}</a></div>
+    <div data-profile-next></div>
    </form></details>`;
  }
  function bindProfiles(){
   const f=$('#exit-profiles');
   if(!f)return;
-  const status=$('[data-profile-status]',f);
-  f.oninput=()=>{status.textContent=''};
-  f.onsubmit=e=>{
-   e.preventDefault();
+  const status=$('[data-profile-status]',f),entries=f.elements.profiles;
+  const editor=$('[data-profile-editor]',f),next=$('[data-profile-next]',f),add=$('[data-profile-new]',f);
+  const fields=['members','gateway','primary','backup'];
+  const lines=()=>entries.value.trim()?entries.value.trim().split(/\r?\n/):[];
+  let editing=-1;
+  function showEditor(index){
+   const open=index!==-1;
+   editing=index;editor.hidden=!open;add.hidden=open;
+   entries.readOnly=open;
+   $$('[data-profile-list] button,button[type=submit]',f).forEach(btn=>btn.disabled=open);
+   status.textContent='';
+   const values=lines()[index]?.trim().split(/\s+/)||[];
+   fields.forEach((v,i)=>f.elements[v].value=values[i]||'');
+   if(open){next.replaceChildren();f.elements.members.focus()}
+  }
+  function preview(){
+   const list=$('[data-profile-list]',f);
+   const rows=lines();
+   list.innerHTML=rows.slice(0,16).map((text,index)=>{
+    const [members,gateway,exit,backup]=text.trim().split(/\s+/);
+    return `<div class="change-row"><strong>${E(members)} → ${E(gateway||'…')} → ${E(exit||'…')}${backup?' / '+E(backup):''}</strong>
+     <div class="actions"><button type="button" class="text-link" data-profile-edit="${index}">${t('Изменить','Edit')}</button>
+     <button type="button" class="text-link" data-profile-drop="${index}">${t('Убрать из плана','Remove from plan')}</button></div></div>`;
+   }).join('');
+   $$('[data-profile-edit]',list).forEach(btn=>btn.onclick=()=>showEditor(+btn.dataset.profileEdit));
+   $$('[data-profile-drop]',list).forEach(btn=>btn.onclick=()=>{
+    rows.splice(+btn.dataset.profileDrop,1);entries.value=rows.join('\n');preview();
+   });
+   status.textContent='';next.replaceChildren();add.disabled=rows.length>=16;
+  }
+  f.oninput=e=>{
+   status.textContent='';
+   if(e.target===entries)preview();
+   else if(!editor.contains(e.target))next.replaceChildren();
+  };
+  $$('[data-profile-pick]',f).forEach(select=>select.addEventListener('change',()=>{
+   if(!select.value)return;
+   const field=f.elements[select.dataset.profilePick];
+   field.value=field.name==='members'&&field.value.trim()?field.value.trim()+','+select.value:select.value;
+   select.value='';
+  }));
+  add.onclick=()=>showEditor(lines().length);
+  $('[data-profile-cancel]',f).onclick=()=>showEditor(-1);
+  $('[data-profile-save]',f).onclick=()=>{
+   const candidate=fields.map(name=>f.elements[name].value.trim());
+   candidate[0]=candidate[0].replace(/\s*,\s*/g,',');
+   if(candidate.some((v,i)=>(i<3&&!v)||/\s/.test(v))){
+    status.textContent=t('Укажите клиентов, шлюз и основной выход.','Enter clients, gateway and primary exit.');return;
+   }
+   const rows=lines();rows[editing]=candidate.join(' ').trim();
+   if(!buildPlan(rows.join('\n')))return;
+   entries.value=rows.join('\n');showEditor(-1);preview();
+  };
+  preview();
+  function buildPlan(text){
    const field=name=>f.elements.namedItem(name).value.trim();
    const plan={interface:field('parent'),lan:field('lan'),router:field('router'),server:field('server'),profiles:[]};
    const ip=raw=>{
@@ -68,7 +146,7 @@ const pathChoicePanel=(()=>{
      plan.server=u.origin;
     }catch{status.textContent=t('Укажите HTTPS-адрес сервера без пути и ключей.','Use an HTTPS origin without a path or credentials.');return}
    }
-   for(const line of field('profiles').split(/\r?\n/)){
+   for(const line of text.split(/\r?\n/)){
     const [group,gateway,exit,backup,...extra]=line.trim().split(/\s+/);
     const [client,...members]=group.split(',');
     const validExit=x=>ip(x)>=ip('100.64.0.0')&&ip(x)<=ip('100.127.255.255');
@@ -78,9 +156,22 @@ const pathChoicePanel=(()=>{
     plan.profiles.push({client,gateway,exit,...(members.length?{members}:{}),...(backup?{backup}:{})});
    }
    if(JSON.stringify(plan,null,2).length>16383){status.textContent=t('Разделите этот план на несколько файлов до 16 КиБ.','Split this plan into files up to 16 KiB.');return}
+   return plan;
+  }
+  f.onsubmit=e=>{
+   e.preventDefault();
+   if(!editor.hidden)return;
+   const plan=buildPlan(entries.value.trim());
+   if(!plan)return;
    const a=document.createElement('a');
    const href=URL.createObjectURL(new Blob([JSON.stringify(plan,null,2)+'\n'],{type:'application/json'}));
    a.href=href;a.download='exit-profiles.json';a.click();setTimeout(()=>URL.revokeObjectURL(href),30000);
+   next.innerHTML=`<p>${t('План сформирован. Сеть не изменена. Скопируйте JSON на Linux рядом с программой и проверьте его.','Plan generated. Network unchanged. Copy the JSON next to the Linux helper and check it.')}</p>
+    <code>./exit-profiles check exit-profiles.json</code><br>
+    <code>./exit-profiles preflight exit-profiles.json</code>
+    <p>${t('Запустите каждый профиль в отдельном терминале и пройдите регистрацию. Назначайте шлюз только после Ready.','Run each profile in a separate terminal and enroll it. Assign the gateway only after Ready.')}</p>
+    ${plan.profiles.map(p=>`<div class="change-row"><strong>${E([p.client,...(p.members||[])].join(', '))} → ${E(p.gateway)}</strong><code>sudo ./exit-profiles run exit-profiles.json ${E(p.gateway)}</code></div>`).join('')}
+    <p class="muted">${t('DNS и IPv6 остаются прежними. Для отмены сначала верните прежние шлюзы на клиентах, затем остановите процессы с помощью Ctrl+C.','DNS and IPv6 stay unchanged. Restore original client gateways before stopping the processes with Ctrl+C.')}</p>`;
    status.textContent=t('План сформирован. Сеть не изменена.','Plan generated. Network unchanged.');
   };
  }
@@ -112,6 +203,8 @@ const pathChoicePanel=(()=>{
   try{
    const res=await post(body);
    if(!valid(s))return;
+   s.measured=body.action==='check_client'?res:null;
+   if(s.measured){render(s);return}
    if(['preview','preview_lan','preview_group'].includes(body.action))s.preview={...res,...body};
    else{
     s.edit=s.preview=null;
@@ -130,27 +223,37 @@ const pathChoicePanel=(()=>{
    }
   }finally{clearTimeout(timer);s.request=null;s.root.removeAttribute('aria-busy')}
  }
+ const measure=(value,ok)=>value>0?E(value)+t(' мс',' ms'):ok?t('доступен','up'):t('нет ответа','no reply');
+ const probeName=m=>m?.tcp?'TCP '+E(m.tcp):'ICMP';
  function editor(s){
   const row=s.edit,v=s.value,p=s.preview,x=v.trial;
   if(x)return `<div class="rec-pane"><h2>${t('Проверка маршрута','Route trial')} · ${E(x.prefix)} · ${label(x.mode)}</h2>
    ${x.clients?`<p>LAN · ${E(x.clients)} · ${t('Проверьте приложение на выбранных устройствах перед подтверждением.','Check the application on the selected devices before confirming.')}</p>`:''}
-   <p>${t('Узел проверки','Test host')} · ${E(x.target)}. ${t('До отмены','Rollback in')} <strong data-path-time>${E(x.seconds)}</strong> ${t('с','s')}</p>
+   <p>${t('Узел проверки','Test host')} · ${E(x.target)} · ${probeName(x.monitor)}. ${t('До отмены','Rollback in')} <strong data-path-time>${E(x.seconds)}</strong> ${t('с','s')}</p>
    <div class="actions">${x.mine?`<button data-path-confirm>${t('Оставить маршрут','Keep route')}</button>`:''}<button data-path-cancel class="secondary">${cancel}</button></div></div>`;
   if(!row)return '';
   const back=`<button class="secondary" type="button" data-path-back>${cancel}</button>`;
   if(p)return `<div class="rec-pane"><h2>${E(p.prefix)} · ${label(p.mode)}</h2>
     ${p.group?`<p>${p.mode==='auto'?t('Отключить наследование','Stop inheritance'):t('Наследование для текущих и будущих участников','Inherit for current and future members')} · <strong>${E(p.group)}</strong></p>`:''}
    ${p.routes?p.routes.map(r=>`<p>${E(r.ip)} (${E(r.bridge)}) → <strong>${E(r.after||auto)}</strong> → ${E(p.target)}<br><span class="small muted">${t('Сейчас','Currently')} · ${E(r.before)}${p.failover?' · '+t('Резерв','Standby')+' · '+E(p.backup):''}</span></p>`).join(''):`<p>${E(p.target)} · ${E(p.before)} → ${E(p.after||auto)}</p>`}
-    ${p.routes?`<p class="muted">${t('Проверка ping идёт с роутера. Для ZeroTier нужны работающий доступ из LAN и обратный маршрут или NAT.','Ping runs on the router. ZeroTier needs working LAN forwarding and a return route or NAT.')}</p>`:''}
+    ${p.primary_ms?`<p><strong>${probeName(p.monitor)}</strong> · ${label(p.mode)} ${measure(p.primary_ms)}${p.backup_ms?' · '+label(p.mode==='ts'?'zt':'ts')+' '+measure(p.backup_ms):''}</p>`:''}
+    ${p.monitor?.quality?`<p>${t('После подтверждения панель будет сравнивать время отклика двух сетей.','After confirmation the panel will compare both networks by response time.')}</p>`:''}
+    ${p.routes?`<p class="muted">${t('Проверка идёт с роутера. Для ZeroTier нужны работающий доступ из LAN и обратный маршрут или NAT.','Checks run on the router. ZeroTier needs working LAN forwarding and a return route or NAT.')}</p>`:''}
     <p>${t('Если узел перестанет отвечать или вы не подтвердите выбор за 45 секунд, панель вернёт прежний приоритет.','The panel restores the previous preference if the host stops replying or you do not confirm within 45 seconds.')}</p>
     <div class="actions"><button data-path-try>${t('Проверить на роутере','Try on router')}</button>${back}</div></div>`;
   const opts=['ts','zt','auto'].filter(m=>s.lan?m!=='auto'||s.clients.some(c=>s.saved[c.key])||(s.value.groups||[]).some(g=>g.prefix===row.ts):m!==(row.mode||'auto'));
   return `<form id="path-edit" class="rec-pane"><h2>${E(row.ts)}</h2>
    ${s.lan?clientPicker(s):''}
    <label>${t('Приоритет','Preference')}<select name="mode">${opts.map(m=>`<option value="${m}" ${m===s.mode?'selected':''}>${label(m)}</option>`).join('')}</select></label>
-   ${s.lan?`<label class="check-row"><input type="checkbox" name="failover" ${s.failover?'checked':''}>${t('Переключаться на вторую сеть при сбое','Switch to the other network on failure')}</label>`:''}
-   <label>${row.ts.includes(':')?t('IPv6 узла для ping','IPv6 host to ping'):t('IPv4 узла для ping','IPv4 host to ping')}<input name="target" required maxlength="39" autocomplete="off" value="${E(s.ip)}"></label>
-   <p class="muted">${t('Укажите узел из этой подсети, который отвечает на ping по обоим путям.','Enter an address in this subnet that answers ping over both networks.')}</p>
+   ${s.lan?`<label class="check-row"><input type="checkbox" name="failover" ${s.failover?'checked':''}>${t('Переключаться на вторую сеть при сбое','Switch to the other network on failure')}</label>
+   <div data-path-quality ${s.failover?'':'hidden'}>
+    <label class="check-row"><input type="checkbox" name="quality" ${s.quality?'checked':''}>${t('Выбирать сеть с меньшей задержкой','Prefer the faster network')}</label>
+    <p class="muted small">${t('Проверки каждые 30 с. Для смены сети нужны 3 выигрыша подряд минимум на 15 мс и 20%. После смены — пауза 2 минуты. При двух сбоях подряд пауза не действует.','Every 30 seconds. Switching needs three consecutive wins by at least 15 ms and 20%. Two consecutive failures override the two-minute hold.')}</p>
+   </div>`:''}
+   <label>${row.ts.includes(':')?t('IPv6 узла проверки','Test host IPv6'):t('IPv4 узла проверки','Test host IPv4')}<input name="target" required maxlength="39" autocomplete="off" value="${E(s.ip)}"></label>
+   ${s.lan?`<div data-path-port><label>${t('Порт службы TCP','TCP service port')}<input name="tcp" type="number" min="1" max="65535" step="1" inputmode="numeric" placeholder="${t('Без порта — ping','Leave empty for ping')}" value="${E(s.tcp||'')}"></label>
+   <p class="muted">${t('Укажите адрес внутри этой подсети. Для проверки службы укажите порт, например 443. Роутер проверит TCP-соединение без передачи данных. Доступ с самого клиента проверьте отдельно.','Choose an address in this subnet. Enter a port such as 443 to test a TCP connection without sending data. Verify access from the actual client separately.')}</p></div>`:
+   `<p class="muted">${t('Укажите узел из этой подсети, который отвечает на ping по обоим путям.','Enter an address in this subnet that answers ping over both networks.')}</p>`}
    <p role="alert" data-path-error></p>
    <div class="actions"><button type="submit">${t('Предпросмотр','Preview')}</button>${back}</div></form>`;
  }
@@ -164,12 +267,32 @@ const pathChoicePanel=(()=>{
    ${groups.length?`<label>${t('Применять правило','Apply preference')}<select name="inherit"><option value="">${t('Только отмеченным клиентам','Selected clients only')}</option>${groups.map(g=>`<option value="${E(g)}" ${g===s.group?'selected':''}>${t('Группа','Group')} · ${E(g)}</option>`).join('')}</select></label>
    <p class="muted">${t('Группа включает и будущих участников с доступом к подсети. Индивидуальные правила важнее. Привязка по имени группы.','Includes future members with subnet access. Individual preferences take priority. Groups match by name.')}</p>`:''}`;
  }
- function clientRules(v){
+ function clientRules(v,measured){
+  const report=r=>{
+   const m=measured;
+   if(!m||m.key!==r.key)return '';
+   const state=m.device===m.expected?measure(m.ms):t('Ожидался ','Expected ')+E(m.expected)+t('. Проверка службы пропущена.','. Service check skipped.');
+   return `<div class="small" role="status">${t('Путь по таблице','Kernel path')} · ${E(m.ip)} → ${E(m.bridge)} → ${E(m.device)} → ${E(m.target)}
+    <br>${probeName(m.monitor)} · ${state} · ${E(new Date(m.checked*1000).toLocaleTimeString(panelLocale))}</div>`;
+  };
   const rules=v.client_rules||[];
-  const state=ok=>ok?t('доступен','up'):t('нет ответа','no reply');
+  const timing=(r,primary)=>{
+   if(!r.failover&&!primary)return '—';
+   const mode=primary?r.mode:r.mode==='ts'?'zt':'ts';
+   const dev=primary?r.primary_device:r.backup_device;
+   const value=primary?r.primary_ms:r.backup_ms;
+   const ok=primary?r.primary_up:r.backup_up;
+   const sample=r.failover&&r.checked?' · '+measure(value,ok):'';
+   return `${label(mode)}${sample}<div class="small muted">${E(dev||'')}${r.advantage===mode&&r.samples?' · '+E(r.samples)+'/3':''}</div>`;
+  };
   return `<h2>${t('Клиенты LAN','LAN clients')} · ${rules.length}</h2>
    ${rules.length?`<div class="table-wrap"><table class="table"><thead><tr><th>${t('Клиент','Client')}</th><th>${t('Текущий путь','Current path')}</th><th>${t('Основной путь','Primary path')}</th><th>${t('Резерв','Standby')}</th></tr></thead><tbody>
-   ${rules.map(r=>`<tr><td>${E(r.ip)} · ${E(r.bridge)}<div class="small muted">${E(r.mac)} ${r.inherited?t('· Группа','· Group'):''}</div></td><td>${r.active?label(r.active):t('Приостановлен','Suspended')} → ${E(r.prefix)}<div class="small muted">${t('Узел проверки','Test host')} · ${E(r.target)}</div></td><td>${label(r.mode)}${r.failover&&r.checked?' · '+state(r.primary_up):''}</td><td>${r.failover?label(r.mode==='ts'?'zt':'ts')+(r.checked?' · '+state(r.backup_up):''):'—'}</td></tr>`).join('')}
+   ${rules.map(r=>`<tr><td>${E(r.ip)} · ${E(r.bridge)}<div class="small muted">${E(r.mac)} ${r.inherited?t('· Группа','· Group'):''}</div></td>
+   <td>${r.active?label(r.active):t('Приостановлен','Suspended')} → ${E(r.prefix)}
+    <div class="small muted">${E(r.target)} · ${probeName(r.monitor)}${r.monitor?.quality?' · '+t('По задержке','Latency'):''}</div>
+    ${r.failover&&r.checked?`<div class="small muted">${E(new Date(r.checked*1000).toLocaleString(panelLocale))}</div>`:''}
+   ${r.active&&!v.blocked?`<button type="button" class="text-link" data-path-check="${E(r.key)}">${t('Проверить путь','Check path')}</button>${report(r)}`:''}
+   </td><td>${timing(r,true)}</td><td>${timing(r,false)}</td></tr>`).join('')}
    </tbody></table></div>`:''}
    <p class="muted">${t('Для выбора клиентов разрешите им эту подсеть в разделе','Grant clients access to this subnet under')} <a href="#lan-access">${t('Доступ устройств','Device access')}</a>.</p>`;
  }
@@ -190,11 +313,12 @@ const pathChoicePanel=(()=>{
    ${!busy&&rows.length>size?`<div class="actions"><button class="secondary" data-path-prev ${!s.offset?'disabled':''}>${t('Назад','Previous')}</button> ${s.offset+1}–${Math.min(rows.length,s.offset+size)} <button class="secondary" data-path-next ${s.offset+size>=rows.length?'disabled':''}>${t('Далее','Next')}</button></div>`:''}
    <p class="muted">${t('Частные IPv4-сети /16–/32 для роутера и разрешённых клиентов. Для IPv6 ULA fd00::/8 с префиксом /48–/128 укажите постоянный IPv6 клиента в разделе «Доступ устройств». При пересечении выбор действует только в меньшей сети. Сохранено','Private IPv4 /16–/32 for router and authorized clients. For IPv6 ULA fd00::/8 with /48–/128, register a stable client IPv6 under Device access. Only the narrower subnet is affected. Saved')} ${E(v.saved)} / ${E(v.limit)}. ${v.ipv6?'':t('IPv6 не проверен.','IPv6 was not checked.')}</p>
    ${!busy?(v.groups||[]).map(g=>`<div class="actions"><strong>${E(g.group)}</strong> · ${E(g.prefix)} · ${label(g.mode)} · ${E(g.members)} ${g.held?t('Правило ещё используется. Проверьте активный путь клиента.','Rule still in use. Check the active client path.'):g.inactive?`<button class="text-link" data-path-drop="${E(g.key)}">${t('Удалить неактивное правило','Remove inactive rule')}</button>`:`<button class="text-link" data-path-modify="${E(g.key)}">${t('Изменить правило группы','Edit group rule')}</button>`}</div>`).join(''):''}
-   ${!busy?clientRules(v):''}
+   ${!busy?clientRules(v,s.measured):''}
    ${Object.entries(v.inactive||{}).map(([key,m])=>`<div class="actions">${E(key)} · ${label(m)} · ${t('Путь недоступен','Path unavailable')} ${busy?'':`<button class="text-link" data-path-forget="${E(key)}">${t('Удалить приоритет','Forget preference')}</button>`}</div>`).join('')}`;
   decorateFields(root);
   const click=(key,fn)=>$$('[data-path-'+key+']',root).forEach(b=>b.onclick=()=>fn(b));
   click('refresh',()=>send(s));
+  click('check',b=>send(s,{action:'check_client',key:b.dataset.pathCheck,revision:v.revision}));
   click('prev',()=>{s.offset-=size;render(s)});
   click('next',()=>{s.offset+=size;render(s)});
   click('forget',b=>{
@@ -212,7 +336,7 @@ const pathChoicePanel=(()=>{
    s.clients=v.clients[s.edit.ts];s.saved=Object.fromEntries((v.client_rules||[]).map(r=>[r.key,r]));
    s.selected=s.clients.length===1?[s.clients[0].key]:[];
    const current=s.saved[s.selected[0]];
-   s.ip=current?.target||'';s.mode=current?.mode||'ts';s.failover=current?.failover||false;
+   s.ip=current?.target||'';s.mode=current?.mode||'ts';s.failover=current?.failover||false;s.quality=!!current?.monitor?.quality;s.tcp=current?.monitor?.tcp;
    render(s);$('#path-edit input',root).focus();
   });
   click('drop',b=>{
@@ -225,7 +349,7 @@ const pathChoicePanel=(()=>{
    if(!row||!v.clients?.[g.prefix]?.length)return;
    s.edit=row.scope?{...row,ts:row.scope}:row;
    s.group=g.group;s.selected=[];s.lan=true;s.clients=v.clients[g.prefix];s.saved=Object.fromEntries((v.client_rules||[]).map(r=>[r.key,r]));
-   s.ip=g.target;s.mode=g.mode;s.failover=g.failover;render(s);$('#path-edit',root).scrollIntoView();
+   s.ip=g.target;s.mode=g.mode;s.failover=g.failover;s.quality=!!g.monitor?.quality;s.tcp=g.monitor?.tcp;render(s);$('#path-edit',root).scrollIntoView();
   });
   click('group',b=>{
    const name=b.dataset.pathGroup;
@@ -249,6 +373,12 @@ const pathChoicePanel=(()=>{
     const auto=f.elements.mode.value==='auto';
     f.elements.failover.disabled=auto;
     if(auto)f.elements.failover.checked=false;
+    const fallback=f.elements.failover.checked;
+    f.elements.quality.disabled=!fallback;
+    if(!fallback)f.elements.quality.checked=false;
+    $('[data-path-quality]',f).hidden=!fallback;
+    f.elements.tcp.disabled=auto;
+    $('[data-path-port]',f).hidden=auto;
    };
    const inherit=f.elements.inherit;
    if(inherit){
@@ -261,6 +391,7 @@ const pathChoicePanel=(()=>{
     };
     inherit.addEventListener('change',select);select();
    }
+   f.elements.failover.addEventListener('change',sync);
    f.elements.mode.addEventListener('change',sync);sync();
   }
   if(f)f.onsubmit=e=>{
@@ -268,6 +399,9 @@ const pathChoicePanel=(()=>{
    const body={action:'preview',prefix:s.edit.ts,mode:s.mode,target:s.ip,revision:v.revision};
    if(s.lan){
     s.selected=$$('input[name=client]:checked',root).map(el=>el.value);s.failover=f.elements.failover.checked;
+    s.quality=s.failover&&f.elements.quality.checked;
+    s.tcp=s.mode==='auto'?0:Number(f.elements.tcp.value);
+    if(s.quality||s.tcp)body.monitor={quality:s.quality,...(s.tcp?{tcp:s.tcp}:{})};
     if(s.group){
      if(!s.selected.length||s.mode==='auto'&&!(v.groups||[]).some(g=>g.prefix===body.prefix&&g.group===s.group)){
       $('[data-path-error]',root).textContent=t('Нет подходящих участников или группового правила для сброса.','No eligible members or group rule to reset.');return;

@@ -30,3 +30,16 @@ func TestPlan(t *testing.T) {
 		t.Fatal("explicit selection required")
 	}
 }
+
+func TestGatewayPreflightUsesValidatedPlan(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "plan.json")
+	if e := os.WriteFile(f, []byte(strings.Replace(sample, "enp2s0", "lo", 1)), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := execute([]string{"preflight", f}); e == nil || !strings.Contains(e.Error(), "wired LAN interface") {
+		t.Fatal(e)
+	}
+	if e := execute([]string{"preflight", f, "192.168.10.240"}); e == nil || !strings.Contains(e.Error(), "usage:") {
+		t.Fatal(e)
+	}
+}

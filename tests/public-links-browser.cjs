@@ -101,7 +101,7 @@ test('Owner creates an independent VPS copy, closes the dialog and sees no downl
  assert.doesNotMatch(await dialog.innerText(),/only-shown-once/);
  await page.keyboard.press('Escape');
  await dialog.waitFor({state:'detached'});
- assert.deepEqual(requests,['create','view']);assert.equal(writes.length,0);
+ assert.deepEqual(requests,['view','create','view']);assert.equal(writes.length,0);
 });
 async function responsive(page){
  for(const width of [320,390,780,1024,1160,1440]){
@@ -1038,7 +1038,7 @@ test('VPS folder sync is opt-in and can be stopped without deletion',async t=>{
  await page.click('[data-replica-manager]');
  page.once('dialog',x=>x.accept());await d.locator('[data-unsync]').click({timeout:4000});
  await d.locator('[data-unsync]').waitFor({state:'hidden',timeout:3000});
- assert.deepEqual(calls,['folder','view','unsync']);
+ assert.deepEqual(calls,['view','folder','view','unsync']);
 });
 
 async function vpsOwner(t,copies,lang='en'){

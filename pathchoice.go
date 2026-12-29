@@ -33,6 +33,7 @@ type choicePreference struct {
 	Device string `json:"device"`
 }
 type choiceTrial struct {
+	Monitor  choiceMonitor     `json:"monitor,omitzero"`
 	Nested   string            `json:"nested,omitempty"`
 	Group    string            `json:"group,omitempty"`
 	ID       string            `json:"id"`
@@ -363,13 +364,18 @@ func choiceInfo(cfg *choiceState, live choiceLive, v *choiceScan, rt *pathChoice
 	if t := cfg.Trial; t != nil {
 		result["trial"] = M{"id": t.ID, "prefix": t.Prefix, "mode": t.Next.Mode, "target": t.Target, "mine": t.Owner == owner && rt.trial == t.ID, "seconds": max(0, int((choiceTimeout-time.Since(rt.started))/time.Second))}
 		gm(result, "trial")["clients"] = len(t.Clients)
+		gm(result, "trial")["monitor"] = t.Monitor
 	}
 	return result
 }
 
 func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 	action := gs(data, "action")
-	if r.URL.RawQuery != "" || r.ContentLength > 4096 || len(data) == 0 || map[string]int{"view": 1, "preview": 5, "preview_lan": 7, "preview_group": 7, "forget_group": 3, "try": 2, "confirm": 2, "cancel": 2, "forget": 3}[action] != len(data) {
+	size := len(data)
+	if _, present := data["monitor"]; present && (action == "preview_lan" || action == "preview_group") {
+		size--
+	}
+	if r.URL.RawQuery != "" || r.ContentLength > 4096 || size == 0 || map[string]int{"view": 1, "check_client": 3, "preview": 5, "preview_lan": 7, "preview_group": 7, "forget_group": 3, "try": 2, "confirm": 2, "cancel": 2, "forget": 3}[action] != size {
 		return nil, E("invalid_request")
 	}
 	if !s.profileGate.TryRLock() {
@@ -488,6 +494,12 @@ func (s *Service) pathChoiceRequest(r *http.Request, data M) (M, error) {
 	}
 	if gs(view, "blocked") != "" {
 		return nil, E(gs(view, "blocked"), 409)
+	}
+	if action == "check_client" {
+		if gs(data, "revision") != revision || policyRevision(v.lan) != policyRevision(s.lanCurrent()) {
+			return nil, E("path_changed", 409)
+		}
+		return v.checkClient(ctx, run, cfg, live, gs(data, "key"))
 	}
 	if action == "preview" || action == "preview_lan" || action == "preview_group" {
 		key, mode, ip := gs(data, "prefix"), gs(data, "mode"), gs(data, "target")

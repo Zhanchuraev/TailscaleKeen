@@ -9,15 +9,21 @@ import (
 )
 
 // One probe pair per policy, independent of how many clients share it.
-type choiceProbe struct{ prefix, device, target, mode string }
+type choiceProbe struct {
+	prefix, device, target, mode string
+	monitor                      choiceMonitor
+}
 type choiceHealth struct {
-	Primary, Backup     bool
-	Checked             int64
-	failures, recovered int
+	Primary, Backup                     bool
+	Checked                             int64
+	failures, recovered, backupFailures int
+	PrimaryMS, BackupMS, streak         int
+	stronger                            string
+	last, holdUntil                     time.Time
 }
 
 func (c choiceClient) probe(dst string) choiceProbe {
-	return choiceProbe{dst, c.Device, c.Target, c.Mode}
+	return choiceProbe{dst, c.Device, c.Target, c.Mode, c.Monitor}
 }
 
 // A probe proves reachability from the router. Verify each different forwarded
@@ -75,19 +81,12 @@ func (p *pathChoiceRuntime) checkBackups(ctx context.Context, run choiceCommand,
 		wg.Go(func() {
 			h := p.health[k]
 			paths := v.paths[k.prefix]
-			h.Primary = choicePingVia(ctx, run, k.target, paths.device(k.mode))
-			h.Backup = choicePingVia(ctx, run, k.target, paths.device(choiceAlternate(k.mode)))
+			primary := k.monitor.measure(ctx, run, k.target, paths.device(k.mode))
+			backup := k.monitor.measure(ctx, run, k.target, paths.device(choiceAlternate(k.mode)))
 			if ctx.Err() != nil {
 				return
 			}
-			h.Checked = time.Now().Unix()
-			if h.Primary {
-				h.failures = 0
-				h.recovered++
-			} else {
-				h.recovered = 0
-				h.failures++
-			}
+			h.record(k, primary, backup, time.Now())
 			results <- result{k, h}
 		})
 	}
@@ -97,20 +96,19 @@ func (p *pathChoiceRuntime) checkBackups(ctx context.Context, run choiceCommand,
 	p.health = map[choiceProbe]choiceHealth{}
 	for res := range results {
 		k, h := res.key, res.h
-		p.health[k] = h
+		switched := false
 		for _, key := range jobs[k] {
-			primary, backup := k.mode, choiceAlternate(k.mode)
 			current := choiceBase(cfg.Owned[key])
-			switch {
-			case h.Primary && (current != backup || h.recovered >= 2 || !h.Backup):
-				v.overrides[key] = primary
-			case h.Backup && (current != primary || h.failures >= 2 || v.paths[k.prefix].device(primary) == ""):
-				v.overrides[key] = backup
-			default:
-				// Do not switch to a path without a positive probe. Keep the existing
-				// selector if still safe to prevent flapping on a single lost reply.
-				v.overrides[key] = current
+			next := h.pick(k, current, v.paths[k.prefix])
+			v.overrides[key] = next
+			if current != "" && current != next {
+				switched = true
 			}
 		}
+		if switched && k.monitor.Quality {
+			h.holdUntil = h.last.Add(2 * time.Minute)
+			h.streak = 0
+		}
+		p.health[k] = h
 	}
 }

@@ -538,6 +538,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.write(w, r, jsonReply(500, M{"error": "Внутренняя ошибка панели. Подробности доступны администратору."}))
 		}
 	}()
+	if r.URL.Path == "/api/usb-replica" && (r.Header.Get("X-Drive-Rev") != "" || r.Method == "GET" && r.URL.Query().Has("drive")) {
+		a.servePrivateDrive(w, r)
+		return
+	}
 	if r.URL.Path == "/api/usb-manager" || r.URL.Path == "/api/usb-upload" || r.URL.Path == "/api/usb-download" {
 		a.serveUSBManager(w, r, usbDisks)
 		return

@@ -1601,3 +1601,144 @@ test('Starting a new network requires a fresh approved plan and a separate confi
  assert.equal(await page.isDisabled('#deploy-launch'),true);
  await clean(page);
 });
+
+async function accessFixture(t,policy,{cloud=false,width=320,devices,lang='en'}={}){
+ const app=await fixture(t,{width,lang,role:'owner'}),{page}=app;
+ app.data.devices=devices||[
+  {...sample,userId:'7',user:'user-7'},
+  {...sample,id:'88',name:'test-nas <img src=x>',ips:['100.64.2.5','fd7a:115c:a1e0::abcd:100'],tags:['tag:nas']},
+  {...sample,id:'89',name:'other',ips:['100.64.2.6'],tags:['tag:tablet']}
+ ];
+ app.guard=async(body,r,send)=>{
+  if(body.action===(cloud?'cloudRead':'getPolicy')){
+   await send({mode:'database',policy:JSON.stringify(policy),revision:'a'.repeat(32)});return true;
+  }
+  if(body.action==='checkPolicy'){await send({valid:true,ticket:'review-ticket'});return true}
+ };
+ await connect(app,cloud);await page.click(cloud?'#admin-cloud-policy':'#admin-policy');
+ await page.click('#policy-access > summary');await page.locator('#access-results').waitFor();
+ return app;
+}
+test('Access preview compares matching ACL destinations and grants for a single address family without requests',async t=>{
+ const policy={groups:{'group:office':['user-7@']},hosts:{nas:'100.64.2.5/32'},
+  acls:[{action:'accept',proto:'tcp',src:['group:office'],dst:['nas:440-443','tag:tablet:80']}]};
+ const {page,calls}=await accessFixture(t,policy);
+ await fits(page);
+ const count=calls.length;
+ const rows=page.locator('#access-results tbody tr');
+ assert.equal(await rows.count(),2);
+ assert.match(await rows.first().innerText(),/ACL №1/);
+ assert.match(await rows.last().innerText(),/No match/i);
+ await page.click('#policy-code summary');
+ const draft={grants:[{src:['100.64.1.0/24'],dst:['tag:tablet'],ip:['udp:5','tcp:443']},
+  {src:['fd7a:115c:a1e0::/48'],dst:['fd7a:115c:a1e0::abcd:0100'],ip:['*']}]};
+ await page.fill('#policy-source',JSON.stringify(draft));
+ await page.click('#policy-access > summary');
+ await page.locator('#access-results').waitFor();
+ assert.match(await rows.first().innerText(),/Match removed/);
+ assert.match(await rows.last().innerText(),/New match/);
+ await page.selectOption('#access-device','1');
+ assert.equal(await rows.count(),0);
+ await page.click('#access-form button[type=submit]');
+ assert.equal(await rows.count(),1);
+ assert.match(await rows.first().innerText(),/grants №2/);
+ await page.selectOption('#access-direction','in');
+ await page.click('#access-form button[type=submit]');
+ assert.match(await rows.first().innerText(),/No match/i);
+ assert.equal(await page.locator('#policy-access img').count(),0);
+ assert.equal(calls.length,count);await fits(page);
+});
+test('Access preview warns on stale, duplicate, contradictory and conditional rules without certifying a connection',async t=>{
+ const grant={src:['*'],dst:['tag:nas'],ip:['tcp:443']};
+ const policy={postures:{'posture:both':["node:os == 'ios'","node:os == 'linux'"]},grants:[
+  grant,grant,{...grant,via:['tag:missing']},
+  {...grant,src:['group:absent'],dst:['100.64.2.9']},
+  {...grant,dst:['tag:tablet'],srcPosture:['posture:missing']}
+ ]};
+ const {page,calls}=await accessFixture(t,policy,{width:1100});
+ const warnings=await page.innerText('#access-warnings');
+ for(const expected of ['Conflicting operating','Duplicates','Condition does not restrict','tag:missing','group:absent','100.64.2.9','posture:missing'])assert.ok(warnings.includes(expected),expected);
+ assert.match(await page.locator('#access-results tbody tr').last().innerText(),/Unknown/);
+ await page.click('#policy-code summary');
+ await page.fill('#policy-source',JSON.stringify({...policy,grants:policy.grants.slice(1)}));
+ await page.click('#policy-check');
+ await page.locator('#policy-ack').waitFor();
+ assert.match(await page.innerText('.policy-review'),/tag:missing/);
+ assert.equal(await page.isDisabled('#policy-apply'),true);
+ assert.equal(calls.at(-1).action,'checkPolicy');
+ await fits(page);
+});
+test('Access preview paginates safely, rejects invalid ports, avoids expired and incomplete permissions',async t=>{
+ const devices=Array.from({length:29},(_,i)=>({...sample,id:String(i),name:'host-'+i,ips:['100.64.3.'+(i+1)],expired:i===1,authorized:i!==2}));
+ const {page,calls}=await accessFixture(t,{grants:[{src:['*'],dst:['*'],ip:['tcp:443']}]},{devices,lang:'ru'});
+ const count=calls.length;
+ assert.equal(await page.locator('#access-results tbody tr').count(),24);
+ assert.equal(await page.locator('#access-results tbody tr').filter({hasText:'Неизвестно'}).count(),2);
+ await page.click('#access-next');
+ assert.equal(await page.locator('#access-results tbody tr').count(),4);
+ await page.fill('#access-port','65536');await page.click('#access-form button[type=submit]');
+ assert.equal(await page.locator('#access-results tbody tr').count(),0);
+ await page.fill('#access-port','80');await page.fill('#access-filter','host-15');await page.click('#access-form button[type=submit]');
+ assert.equal(await page.locator('#access-results tbody tr').count(),1);
+ assert.match(await page.innerText('#access-results'),/Нет совпадения/);
+ assert.equal(calls.length,count);await fits(page);
+});
+test('Access conditions allow multiple existing Tailscale postures and require confirmation before relaxing a grant',async t=>{
+ const grant={src:['*'],dst:['tag:nas'],ip:['tcp:443'],srcPosture:['posture:ios']};
+ const policy={postures:{'posture:ios':["node:os == 'ios'"],'posture:linux':["node:os == 'linux'"]},grants:[grant]};
+ const {page,calls}=await accessFixture(t,policy,{cloud:true});
+ const count=calls.length;
+ assert.match(await page.locator('#access-results tbody tr').first().innerText(),/Unknown/);
+ await page.selectOption('#policy-kind','grants');
+ await page.click('[data-policy-edit]');
+ await page.check('[data-required-posture][value="posture:linux"]');
+ await fits(page);
+ page.once('dialog',d=>d.dismiss());
+ await page.click('#policy-form [type=submit]');
+ assert.ok(await page.isVisible('#policy-form'));
+ assert.deepEqual(JSON.parse(await page.inputValue('#policy-source')),policy);
+ page.once('dialog',d=>d.accept());
+ await page.click('#policy-form [type=submit]');
+ assert.deepEqual(JSON.parse(await page.inputValue('#policy-source')).grants,[{...grant,srcPosture:['posture:ios','posture:linux']}]);
+ await page.click('[data-policy-edit]');
+ await page.selectOption('#policy-proto','icmp');assert.equal(await page.inputValue('#policy-ports'),'*');
+ await page.click('#policy-form [type=submit]');
+ assert.deepEqual(JSON.parse(await page.inputValue('#policy-source')).grants[0].ip,['icmp:*']);
+ assert.equal(calls.length,count);
+});
+
+test('Access preview drafts one exact directional grant and compares again without applying it',async t=>{
+ const {page,calls}=await accessFixture(t,{acls:[]});
+ const count=calls.length;
+ await page.selectOption('#access-direction','in');
+ await page.selectOption('#access-proto','udp');await page.fill('#access-port','53');
+ await page.fill('#access-filter','test-nas');await page.click('#access-form button[type=submit]');
+ await page.click('[data-access-grant]');await fits(page);
+ assert.equal(await page.inputValue('#policy-src'),'100.64.2.5');
+ assert.equal(await page.inputValue('#policy-dst'),'100.64.1.1');
+ assert.equal(await page.inputValue('#policy-proto'),'udp');
+ assert.equal(await page.inputValue('#policy-ports'),'53');
+ await page.click('#policy-form [type=submit]');
+ assert.deepEqual(JSON.parse(await page.inputValue('#policy-source')),{acls:[],grants:[{src:['100.64.2.5'],dst:['100.64.1.1'],ip:['udp:53']}]});
+ assert.match(await page.innerText('#access-results'),/New match/);
+ assert.equal(await page.locator('[data-access-grant]').count(),0);
+ assert.equal(calls.length,count);await fits(page);
+});
+test('Access preview keeps implicit, noncanonical and conditional rules unknown and text inert',async t=>{
+ const {page,calls}=await accessFixture(t,{groups:{'group:office':['user-7@']}});
+ const count=calls.length;
+ assert.match(await page.innerText('#access-results'),/Unknown/);
+ await page.click('#policy-code summary');
+ const policy={grants:[
+  {src:['*'],dst:['tag:nas'],ip:['tcp:443'],via:['tag:bad<img src=x>']},
+  {src:['*'],dst:['tag:tablet'],ip:['tcp:9000-10']}
+ ]};
+ await page.fill('#policy-source',JSON.stringify(policy));
+ await page.click('#policy-access > summary');
+ await page.locator('#access-results').waitFor();
+ assert.match(await page.innerText('#access-warnings'),/tag:bad<img src=x>/);
+ assert.match(await page.innerText('#access-warnings'),/Check port range/);
+ assert.match(await page.innerText('#access-results'),/via/);
+ assert.equal(await page.locator('#policy-access img,[data-access-grant]').count(),0);
+ assert.equal(calls.length,count);
+});

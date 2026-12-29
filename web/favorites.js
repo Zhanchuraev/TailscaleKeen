@@ -10,12 +10,88 @@ const panelFavorites = (() => {
     let hidden = new Set(), menuButton, menuDialog, filter, compact = false;
     let quick, mode, basic = false;
     const common = ['overview','monitor','exit','peers','files','routes','publish','fleet','system','diagnostics'];
+    let guide, journey, stage=0, pending='';
+    function installGuide(){
+        if(session.role==='viewer')return;
+        const t=text;
+        const flows=[
+         {name:t('Личные файлы на VPS','Private VPS files'),owner:true,steps:[
+          ['files','drive',t('Подключите службу tsk-replica 12.5. Введите HTTPS-адрес и пароль загрузки. Нажмите «Проверить и сохранить».','Connect tsk-replica 12.5 with its HTTPS address and publisher password. Choose Verify and save.')],
+          ['files','drive',t('Проверьте свободное место. Создайте папку, откройте её и нажмите «Загрузить».','Check free space. Create and open a folder, then choose Upload.')],
+          ['files','drive',t('Скачайте пробный файл и проверьте содержимое. Ссылки на личные файлы доступны только владельцу панели.','Download your test file and check its contents. Only the panel owner can access private files.')]]},
+         {name:t('Выход для устройств LAN','Exit for LAN devices'),steps:[
+          ['lan-access','',t('Выберите клиентов локальной сети. Проверьте их адреса и доступ к сети Tailscale.','Review local clients, their addresses and Tailscale access.')],
+          ['path-choice','profiles',t('Укажите отдельный компьютер Linux и назначьте группам шлюзы и Exit Node. Скачайте план и выполните проверку на Linux.','Choose a separate Linux host. Assign gateways and exit nodes, export the plan and run preflight on Linux.')],
+          ['path-choice','profiles',t('Дождитесь Ready. Укажите шлюз на одном клиенте и проверьте внешний адрес до изменения остальных клиентов.','Wait for Ready. Configure one client gateway and verify its external address before changing other clients.')]]},
+         {name:t('Резервный путь к сервису','Backup service path'),steps:[
+          ['routing','',t('Проверьте, что через обе сети доступен один и тот же узел нужной подсети.','Check that the same device is reachable via both networks.')],
+          ['path-choice','',t('Откройте подсеть и выберите клиентов. Укажите IP устройства и TCP-порт сервиса. Проверьте оба пути в предпросмотре.','Select the subnet and clients. Enter the service IP and TCP port. Preview both paths.')],
+          ['path-choice','',t('Во время пробного переключения откройте сервис с клиента. Подтвердите рабочий маршрут за 45 секунд или дождитесь возврата.','Try the service from the client. Keep the route within 45 seconds or let the trial revert.')]]},
+         {name:t('Перенос Entware','Entware migration'),owner:true,steps:[
+          ['backups','rescue',t('Подключите USB с копией и отдельный диск для распаковки. Откройте мастер переноса.','Attach the USB backup and a separate staging disk. Open the migration wizard.')],
+          ['backups','rescue',t('Выберите копию и сверьте модель, версию системы и архитектуру. Для другой модели выбирайте перенос настроек.','Compare model, system version and architecture. Use settings only for another model.')],
+          ['backups','rescue',t('Проверьте результат распаковки. Сравните список пакетов до ручного переноса в рабочую систему.','Verify the staged files. Compare packages before moving anything to the running system.')]]}
+        ].filter(f=>!f.owner||session.role==='owner');
+        guide=document.createElement('section');
+        guide.id='task-guide';
+        guide.hidden=true;
+        $('#main').before(guide);
+        function show(){
+            pending='';
+            const step=journey?.steps[stage];
+            guide.innerHTML=step?`<div class="task-summary"><strong>${journey.name}</strong><span>${stage+1} / ${journey.steps.length}</span>
+             <button type="button" class="text-link" data-end>${t('Закрыть','Close')}</button></div>
+             <p aria-live="polite">${step[2]}</p><div class="actions">
+             ${stage?`<button type="button" data-prev>${t('Назад','Back')}</button>`:''}
+             <button type="button" data-open>${t('Открыть','Open')} · ${E(pages[step[0]])}</button>
+             <button class="primary" type="button" data-next>${stage+1===journey.steps.length?t('Завершить','Finish'):t('Далее','Next')}</button></div>`:
+             `<details><summary>${t('Настроить по шагам','Guided setup')}</summary><div class="actions">${flows.map((flow,i)=>`<button type="button" data-flow="${i}">${flow.name}</button>`).join('')}</div></details>`;
+        }
+        show();
+        guide.onclick=e=>{
+            const b=e.target.closest('button');
+            if(!b)return;
+            if(b.hasAttribute('data-flow')){journey=flows[Number(b.dataset.flow)];stage=0}
+            else if(b.hasAttribute('data-open')){
+                const [target,focus]=journey.steps[stage];
+                if(page===target)focusGuide(focus);
+                else{pending=target;location.hash=target;setTimeout(()=>{if(pending===target)pending=''},2000)}
+                return;
+            }
+            else if(b.hasAttribute('data-prev'))stage--;
+            else if(b.hasAttribute('data-end')||++stage===journey.steps.length){journey=null;stage=0}
+            show();
+            $('button[data-open],summary',guide)?.focus({preventScroll:true});
+        };
+    }
+    function focusGuide(focus){
+        let el=$('#main');
+        if(focus==='drive'){
+            const usb=$('[data-file-tab="usb"]');
+            if(usb&&usb.getAttribute('aria-pressed')!=='true')usb.click();
+            const cloud=$('#usb-manager [data-storage="vps"]');
+            if(cloud&&cloud.getAttribute('aria-pressed')!=='true')cloud.click();
+            el=cloud||el;
+        }else if(focus){
+            const details=focus==='profiles'?$('#exit-profiles')?.closest('details'):$('#rescue-usb details');
+            if(details){details.open=true;el=$('summary',details)}
+        }
+        el?.focus({preventScroll:true});
+        el?.scrollIntoView({block:'nearest'});
+    }
+    function focusPending(){
+        if(pending&&pending===page&&journey&&basic){
+            pending='';
+            focusGuide(journey.steps[stage][1]);
+        }
+    }
     function installModes() {
+        installGuide();
         const label=document.createElement('label');
         label.id='navigation-mode';
-        label.append(text('Режим меню','Navigation mode'));
+        label.append(text('Режим панели','Panel mode'));
         mode=document.createElement('select');
-        mode.innerHTML='<option value="basic">'+text('Основные разделы','Essentials')+'</option><option value="expert">'+text('Экспертный','Expert')+'</option>';
+        mode.innerHTML='<option value="basic">'+text('Простой','Simple')+'</option><option value="expert">'+text('Расширенный','Advanced')+'</option>';
         mode.onchange=()=>{
             basic=mode.value==='basic';
             try {localStorage.setItem(menuKey()+':mode',mode.value)} catch {}
@@ -84,6 +160,7 @@ const panelFavorites = (() => {
     }
     function applyMenu() {
         if(mode)mode.value=basic?'basic':'expert';
+        if(guide)guide.hidden=!basic||session.role==='viewer';
         document.documentElement.classList.toggle('nav-basic',basic);
         if(quick) {
             quick.hidden=!basic||session.role==='viewer';
@@ -144,6 +221,7 @@ const panelFavorites = (() => {
     function reset() {
         quick?.remove();mode?.closest('#navigation-mode')?.remove();
         mode=quick=null;basic=false;
+        guide?.remove();guide=journey=null;pending='';stage=0;
         document.documentElement.classList.remove('nav-basic');
         $$('#nav .nav-expert').forEach(el=>el.classList.remove('nav-expert'));
         menuDialog?.remove();
@@ -271,5 +349,5 @@ const panelFavorites = (() => {
         redraw();
         if (active) (group ? $('.rail-group', group) : currentNavLink()).focus();
     });
-    return {sync, reset};
+    return {sync, reset, focusPending};
 })();

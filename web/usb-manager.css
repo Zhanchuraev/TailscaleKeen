@@ -95,3 +95,10 @@
 #usb-manager .fm-review .fm-resume input {width:18px;height:18px;flex-shrink:0}
 #usb-manager :is([data-fm=queue-url],[data-fm=resume-file]) {width:100%;max-width:100%;min-width:0}
 #usb-manager .fm-review [hidden] {display:none}
+#usb-manager .cloud-space{display:grid;min-width:0;gap:7px;flex:1 1 270px}
+#usb-manager .cloud-space progress{width:100%;height:8px;accent-color:var(--blue)}
+#usb-manager .cloud-connect{display:grid;gap:16px;max-width:510px;margin-top:24px}
+#usb-manager .cloud-connect>*{margin:0;min-width:0}
+#usb-manager .cloud-connect label{display:grid;gap:5px}
+#usb-manager .cloud-connect input{width:100%;min-width:0}
+#usb-manager [data-fm="enter"]{height:auto;white-space:normal;overflow-wrap:anywhere;text-align:start}

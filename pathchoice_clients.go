@@ -13,10 +13,11 @@ import (
 // to the same IP, bridge and MAC as the independent device-access grant.
 type choiceClient struct {
 	choicePreference
-	MAC      string `json:"mac"`
-	Target   string `json:"target"`
-	Failover bool   `json:"failover"`
-	Nested   string `json:"nested,omitempty"`
+	MAC      string        `json:"mac"`
+	Target   string        `json:"target"`
+	Failover bool          `json:"failover"`
+	Nested   string        `json:"nested,omitempty"`
+	Monitor  choiceMonitor `json:"monitor,omitzero"`
 }
 
 type choicePaths struct{ ts, zt string }
@@ -61,7 +62,7 @@ func (cfg *choiceState) clients() map[string]choiceClient {
 		if t.Next.Mode == "auto" {
 			delete(m, key)
 		} else {
-			m[key] = choiceClient{t.Next, mac, t.Target, t.Failover, t.Nested}
+			m[key] = choiceClient{t.Next, mac, t.Target, t.Failover, t.Nested, t.Monitor}
 		}
 	}
 	return m
@@ -71,7 +72,7 @@ func (cfg *choiceState) validClients() bool {
 		return false
 	}
 	if t := cfg.Trial; t != nil {
-		if len(t.Clients) > choiceMaxRules || t.Group == "" && len(t.Clients) > 16 || t.Failover && (len(t.Clients) == 0 || t.Next.Mode == "auto") {
+		if !t.Monitor.valid(t.Failover) || t.Monitor.TCP != 0 && (len(t.Clients) == 0 || t.Next.Mode == "auto") || len(t.Clients) > choiceMaxRules || t.Group == "" && len(t.Clients) > 16 || t.Failover && (len(t.Clients) == 0 || t.Next.Mode == "auto") {
 			return false
 		}
 		for k, mac := range t.Clients {
@@ -94,12 +95,12 @@ func (cfg *choiceState) validClients() bool {
 		for key, g := range cfg.groups() {
 			if g.Failover {
 				dst, _, _ := strings.Cut(key, "|")
-				probes[choiceProbe{dst, g.Device, g.Target, g.Mode}] = true
+				probes[choiceProbe{dst, g.Device, g.Target, g.Mode, g.Monitor}] = true
 			}
 		}
 		for k, c := range clients {
 			dst, _, br := choiceParts(k)
-			if br == "lo" || c.Nested != "" && !validNestedPair(dst, c.Nested) || !choiceTarget(dst, c.Target) || !choiceValidPref(c.choicePreference) || !lanMAC.MatchString(c.MAC) {
+			if !c.Monitor.valid(c.Failover) || br == "lo" || c.Nested != "" && !validNestedPair(dst, c.Nested) || !choiceTarget(dst, c.Target) || !choiceValidPref(c.choicePreference) || !lanMAC.MatchString(c.MAC) {
 				return false
 			}
 			if c.Failover {
@@ -214,7 +215,7 @@ func (cfg *choiceState) clientInfo(v *choiceScan, rt *pathChoiceRuntime, live ch
 			active = ""
 		}
 		h := rt.health[c.probe(dst)]
-		saved = append(saved, M{"key": key, "inherited": cfg.LAN[key].MAC == "", "prefix": dst, "ip": ip, "mac": c.MAC, "bridge": br, "mode": c.Mode, "active": choiceBase(active), "target": c.Target, "failover": c.Failover, "primary_up": h.Primary, "backup_up": h.Backup, "checked": h.Checked})
+		saved = append(saved, M{"key": key, "inherited": cfg.LAN[key].MAC == "", "prefix": dst, "ip": ip, "mac": c.MAC, "bridge": br, "mode": c.Mode, "active": choiceBase(active), "target": c.Target, "failover": c.Failover, "primary_up": h.Primary, "backup_up": h.Backup, "checked": h.Checked, "monitor": c.Monitor, "primary_ms": h.PrimaryMS, "backup_ms": h.BackupMS, "primary_device": v.paths[dst].device(c.Mode), "backup_device": v.paths[dst].device(choiceAlternate(c.Mode)), "advantage": h.stronger, "samples": h.streak})
 		if active == "" && cfg.LAN[key].MAC != "" && (grants[key] != c.MAC || v.routerDevice(dst) != c.Device || v.pair(dst) != c.Nested) {
 			gm(result, "inactive")[key] = c.Mode
 		}
@@ -232,16 +233,26 @@ func choiceForwardDevice(ctx context.Context, run choiceCommand, key, target str
 	}
 	return nativeWord(strings.Fields(text), "dev")
 }
-func choicePingVia(ctx context.Context, run choiceCommand, target, dev string) bool {
+func (m choiceMonitor) measure(ctx context.Context, run choiceCommand, target, dev string) int {
 	if !netTun.MatchString(dev) && (!lanZT.MatchString(dev) || len(dev) > 15) {
-		return false
+		return 0
+	}
+	start := time.Now()
+	if m.TCP != 0 {
+		if !choiceTCP(ctx, target, dev, m.TCP) {
+			return 0
+		}
+		return max(1, int(time.Since(start).Milliseconds()))
 	}
 	bin := "ping"
 	if choiceFamily(target) == "-6" {
 		bin = "ping6"
 	}
-	_, e := run(ctx, bin, "-n", "-c", "1", "-W", "1", "-I", dev, target)
-	return e == nil
+	out, e := run(ctx, bin, "-n", "-c", "1", "-W", "1", "-I", dev, target)
+	if e != nil {
+		return 0
+	}
+	return choiceLatency(out, time.Since(start))
 }
 func (t *choiceTrial) verifyClients(ctx context.Context, run choiceCommand, v *choiceScan) bool {
 	paths := v.paths[t.Prefix]
@@ -258,7 +269,7 @@ func (t *choiceTrial) verifyClients(ctx context.Context, run choiceCommand, v *c
 	if required == "" {
 		return true
 	}
-	return choicePingVia(ctx, run, t.Target, required) && (!t.Failover || choicePingVia(ctx, run, t.Target, paths.device(choiceAlternate(t.Next.Mode))))
+	return t.Monitor.measure(ctx, run, t.Target, required) > 0 && (!t.Failover || t.Monitor.measure(ctx, run, t.Target, paths.device(choiceAlternate(t.Next.Mode))) > 0)
 }
 func (p *pathChoiceRuntime) previewClients(ctx context.Context, run choiceCommand, v *choiceScan, cfg *choiceState, data M, owner string) (M, error) {
 	keys, ok := lanGroupStrings(data["clients"])
@@ -276,7 +287,11 @@ func (p *pathChoiceRuntime) previewClients(ctx context.Context, run choiceComman
 	if !ok || len(keys) == 0 || len(keys) > choiceMaxRules || group == "" && len(keys) > 16 || !bok || backup && mode == "auto" {
 		return nil, E("invalid_request")
 	}
-	trial := choiceTrial{Nested: v.pair(dst), Group: group, ID: randHex(16), Owner: owner, Target: target, Prefix: dst, Next: choicePreference{mode, v.routerDevice(dst)}, Clients: map[string]string{}, Failover: backup}
+	monitor, valid := choiceMonitorRequest(data, backup)
+	if !valid || mode == "auto" && monitor.TCP != 0 {
+		return nil, E("invalid_request")
+	}
+	trial := choiceTrial{Monitor: monitor, Nested: v.pair(dst), Group: group, ID: randHex(16), Owner: owner, Target: target, Prefix: dst, Next: choicePreference{mode, v.routerDevice(dst)}, Clients: map[string]string{}, Failover: backup}
 	trial.Prior = map[string]string{}
 	paths := v.paths[dst]
 	var routes []M
@@ -322,9 +337,19 @@ func (p *pathChoiceRuntime) previewClients(ctx context.Context, run choiceComman
 	if !test.validClients() {
 		return nil, E("path_limit", 409)
 	}
-	if mode != "auto" && !choicePingVia(ctx, run, target, paths.device(mode)) || backup && !choicePingVia(ctx, run, target, paths.device(choiceAlternate(mode))) {
+	var primaryMS, backupMS int
+	if mode != "auto" {
+		primaryMS = monitor.measure(ctx, run, target, paths.device(mode))
+	}
+	if backup {
+		backupMS = monitor.measure(ctx, run, target, paths.device(choiceAlternate(mode)))
+	}
+	if mode != "auto" && primaryMS == 0 || backup && backupMS == 0 {
+		if monitor.TCP != 0 {
+			return nil, E("path_service", 409)
+		}
 		return nil, E("path_target", 409)
 	}
 	p.plan = &choicePlan{revision: gs(data, "revision"), ticket: randHex(16), at: time.Now(), trial: trial}
-	return M{"ticket": p.plan.ticket, "routes": routes, "backup": paths.device(choiceAlternate(mode))}, nil
+	return M{"ticket": p.plan.ticket, "routes": routes, "primary_ms": primaryMS, "backup_ms": backupMS, "backup": paths.device(choiceAlternate(mode))}, nil
 }

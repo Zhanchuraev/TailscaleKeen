@@ -322,3 +322,15 @@
 #insight-log table{min-width:0;width:100%;overflow-wrap:anywhere}
 #insight-log th,#insight-log td{font-variant-numeric:tabular-nums}
 @media(max-width:540px){#insight-log :is(td,th){padding:8px 5px}#insight-history .actions{width:100%}#insight-refresh,#insight-period{flex:auto}}
+
+#exit-profiles{max-width:900px;overflow-wrap:anywhere}
+#exit-profiles [hidden]{display:none!important}
+#exit-profiles h2{margin:28px 0 16px}
+#exit-profiles .actions{flex-wrap:wrap}
+#exit-profiles [data-profile-editor],#exit-profiles [data-profile-next]:not(:empty){border-left:3px solid var(--blue);margin-top:16px;padding:4px 16px}
+#exit-profiles [data-profile-status]:not(:empty){font-weight:500;color:var(--text)}
+#exit-profiles [data-profile-next] code{overflow-wrap:anywhere;white-space:normal;user-select:all}
+#exit-profiles [data-profile-list]:not(:empty){margin-bottom:16px}
+#exit-profiles textarea{font-family:monospace}
+#exit-profiles .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:760px){#exit-profiles .form-grid{grid-template-columns:minmax(0,1fr)}}

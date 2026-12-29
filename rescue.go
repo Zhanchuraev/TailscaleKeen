@@ -63,13 +63,15 @@ func rescueCLI(args []string) error {
 		if e != nil {
 			return errRescue
 		}
-		name, e := rescueStore(vol, v, func(dst io.Writer) error {
+		// Staging can carry a different model's archive to the wizard. It
+		// must still pass the full stream check before getting a name.
+		name, e := rescueArchive(vol, v, true, func(dst io.Writer) error {
 			n, e := io.Copy(dst, io.LimitReader(os.Stdin, rescueStreamMax+1))
 			if e != nil || n > rescueStreamMax {
 				return errRescue
 			}
 			return nil
-		})
+		}, nil)
 		if e != nil {
 			return errRescue
 		}
@@ -295,13 +297,26 @@ func rescueRead(src io.Reader, v rescueInfo, parent string) (string, error) {
 }
 
 type rescueStats struct {
-	Bytes   int64
-	Items   int
-	Created int64
-	Sum     string
+	Bytes         int64
+	Items         int
+	Created       int64
+	Sum           string
+	Source        rescueInfo
+	Packages      string
+	Settings      int
+	SettingsBytes int64
+	Programs      int
 }
 
 func rescueInspect(src io.Reader, v rescueInfo, parent string, stats *rescueStats) (string, error) {
+	return rescueScan(src, v, parent, stats, rescueExact)
+}
+
+func rescueScan(src io.Reader, v rescueInfo, parent string, stats *rescueStats, mode rescueMode) (string, error) {
+	if mode < rescueExact || mode > rescuePortable || mode == rescuePreview && parent != "" {
+		return "", errRescue
+	}
+	var report rescueStats
 	var dir string
 	var root *os.Root
 	ok := false
@@ -334,12 +349,12 @@ func rescueInspect(src io.Reader, v rescueInfo, parent string, stats *rescueStat
 	tr := tar.NewReader(gz)
 	digest := sha256.New()
 	buf := make([]byte, 64<<10)
-	seen := map[string]bool{}
+	seen := map[string]byte{}
 	links := map[string]string{}
 	var total int64
 	for i := 0; i <= 60000; i++ {
 		h, e := tr.Next()
-		if e != nil || h.Size < 0 || h.Size > rescueMax-total || h.Mode < 0 || h.Mode > 0777 || seen[h.Name] {
+		if e != nil || h.Size < 0 || h.Size > rescueMax-total || h.Mode < 0 || h.Mode > 0777 || seen[h.Name] != 0 {
 			return "", errRescue
 		}
 		if h.Name == "archive.sha256" {
@@ -353,7 +368,7 @@ func rescueInspect(src io.Reader, v rescueInfo, parent string, stats *rescueStat
 			if _, e = tr.Next(); e != io.EOF {
 				return "", errRescue
 			}
-			if _, e = gz.Read(buf[:1]); e != io.EOF {
+			if n, e := gz.Read(buf[:1]); n != 0 || e != io.EOF {
 				return "", errRescue
 			}
 			if root != nil {
@@ -362,11 +377,17 @@ func rescueInspect(src io.Reader, v rescueInfo, parent string, stats *rescueStat
 						return "", errRescue
 					}
 				}
+				if report.Packages != "" {
+					if e := rescueWriteChecked(root, "entware-packages.tsv", 0600, strings.NewReader(report.Packages), buf); e != nil {
+						return "", e
+					}
+				}
 			}
 			if stats != nil {
-				stats.Items = i
-				stats.Bytes = total
-				stats.Sum = string(b)
+				report.Items = i
+				report.Bytes = total
+				report.Sum = string(b)
+				*stats = report
 			}
 			ok = true
 			return dir, nil
@@ -374,12 +395,23 @@ func rescueInspect(src io.Reader, v rescueInfo, parent string, stats *rescueStat
 		if i == 0 && (h.Name != "router.json" || h.Typeflag != tar.TypeReg || h.Size > 4096) || i == 1 && (h.Name != "startup-config.txt" || h.Typeflag != tar.TypeReg || h.Size < 32 || h.Size > 4<<20) || i >= 2 && !rescuePath(h.Name) {
 			return "", errRescue
 		}
-		seen[h.Name] = true
+		// The creator walks parent directories first. Reject conflicting
+		// trees in preview as well, including children beneath a symlink.
+		if base := path.Dir(h.Name); rescuePath(base) && seen[base] != tar.TypeDir {
+			return "", errRescue
+		}
+		seen[h.Name] = h.Typeflag
 		total += h.Size
 		if e = rescueHeaderDigest(digest, h); e != nil {
 			return "", e
 		}
-		if root != nil && path.Dir(h.Name) != "." {
+		config := rescueSetting(h)
+		if config {
+			report.Settings++
+			report.SettingsBytes += h.Size
+		}
+		write := root != nil && (mode == rescueExact || config)
+		if write && path.Dir(h.Name) != "." {
 			if e = root.MkdirAll(path.Dir(h.Name), 0700); e != nil {
 				return "", e
 			}
@@ -389,7 +421,7 @@ func rescueInspect(src io.Reader, v rescueInfo, parent string, stats *rescueStat
 			if h.Size != 0 {
 				return "", errRescue
 			}
-			if root != nil {
+			if write {
 				if e = root.Mkdir(h.Name, 0700); e != nil {
 					return "", e
 				}
@@ -399,44 +431,43 @@ func rescueInspect(src io.Reader, v rescueInfo, parent string, stats *rescueStat
 			if !valid || h.Size != 0 || target != h.Linkname {
 				return "", errRescue
 			}
-			links[h.Name] = target
+			if write {
+				links[h.Name] = target
+			}
 		case tar.TypeReg:
+			if h.Mode&0111 != 0 && (strings.HasPrefix(h.Name, "opt/bin/") || strings.HasPrefix(h.Name, "opt/sbin/")) {
+				report.Programs++
+			}
 			var dest io.Writer = digest
 			var meta bytes.Buffer
-			if i == 0 {
+			status := (h.Name == "opt/lib/opkg/status" || h.Name == "opt/var/lib/opkg/status") && h.Size <= rescueStatusLimit
+			if i == 0 || status {
 				dest = io.MultiWriter(dest, &meta)
 			}
-			var f *os.File
-			if root != nil {
-				f, e = root.OpenFile(h.Name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600|fs.FileMode(h.Mode)&0100)
-				if e != nil {
+			if write {
+				if e = rescueWriteChecked(root, h.Name, 0600|fs.FileMode(h.Mode)&0100, io.TeeReader(tr, dest), buf); e != nil {
 					return "", e
 				}
-				dest = io.MultiWriter(dest, f)
-			}
-			n, err := io.CopyBuffer(dest, tr, buf)
-			if f != nil {
-				if e = f.Close(); e != nil {
-					return "", e
-				}
-			}
-			if err != nil || n != h.Size {
+			} else if n, err := io.CopyBuffer(dest, tr, buf); err != nil || n != h.Size {
 				return "", errRescue
+			}
+			if status && (report.Packages == "" || h.Name == "opt/lib/opkg/status") {
+				if list := rescuePackages(meta.String()); list != "" {
+					report.Packages = list
+				}
 			}
 			if i == 0 {
 				var m rescueInfo
-				if json.Unmarshal(meta.Bytes(), &m) != nil || m.Format != 1 {
+				if json.Unmarshal(meta.Bytes(), &m) != nil || m.Format != 1 || !rescueMachineValid(m) {
 					return "", errRescue
 				}
-				if m.Arch != v.Arch || m.Model != v.Model || m.Firmware != v.Firmware {
+				if mode == rescueExact && !rescueMatch(m, v) {
 					if stats != nil {
 						return "", errRescueIncompatible
 					}
 					return "", errRescue
 				}
-				if stats != nil {
-					stats.Created = m.Created
-				}
+				report.Created, report.Source = m.Created, m
 			}
 		default:
 			return "", errRescue

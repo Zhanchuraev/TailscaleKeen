@@ -2339,12 +2339,30 @@ function openReplicaDialog(button){
  const independent=t('Копия доступна, даже если роутер выключен. Отзыв основной ссылки не закрывает доступ к копии.','The copy works when this router is off. Revoking the original link does not revoke the copy.');
  const request=data=>api('/api/usb-replica',data,AbortSignal.any([cancel.signal,AbortSignal.timeout(86400000)]));
  const tabs=$$('[data-tab]',box);
- let list=[];
+ let list=[],saved='';
+ function useSaved(form,source){
+  if(!saved||!form.elements.password)return;
+  const {password:field,base}=form.elements;
+  if(base&&!base.value)base.value=saved;
+  const caption=document.createElement('span');
+  caption.className='muted small';
+  field.closest('label').after(caption);
+  function refresh(){
+   const match=(base?base.value.trim():source)===saved;
+   field.required=!match;
+   field.placeholder=match?t('Используется сохранённый пароль','Using saved password'):'';
+   caption.textContent=match?t('Сохранённое подключение','Saved connection')+' · '+saved:'';
+   if(match)field.value='';
+  }
+  if(base){base.addEventListener('change',refresh);base.addEventListener('input',refresh)}
+  refresh();
+ }
  function clear(){error.textContent='';status.textContent=''}
  function showError(text){error.textContent=text;error.scrollIntoView({block:'nearest'})}
  function build(html){
   area.innerHTML=`<form autocomplete="off">${html}</form>`;
   const form=$('form',area);
+  useSaved(form);
   bindTerm(form);
   decorateFields(form);
   return form;
@@ -2364,7 +2382,10 @@ function openReplicaDialog(button){
    const expiry=params.days===0?t('\nВключить бессрочный доступ?','\nAllow access without an expiry?'):'';
    if(!window.confirm(title+'?'+expiry))return;
    params.confirm=true;
-   if(secret&&params.action!=='unsync'&&params.action!=='sync-now'&&params.action!=='schedule')params.password=secret.value;
+   if(secret&&params.action!=='unsync'&&params.action!=='sync-now'&&params.action!=='schedule'){
+    if(saved&&!secret.value&&!secret.required)params.saved=saved;
+    else params.password=secret.value;
+   }
    if(secret)secret.value='';
   }
   clear();content.inert=true;
@@ -2499,6 +2520,7 @@ function openReplicaDialog(button){
        ${action('trash',t('В корзину','Move to trash'),true)}`}
      </form>`;
     const form=$('form',target),f=form.elements;
+    useSaved(form,r.base);
     if(sync)$('[data-interval]',target).onclick=()=>{
      const minutes=Number($('[name=minutes]',target).value);
      run({action:'schedule',id:r.id,minutes},t('Изменить расписание','Change schedule')+' · '+r.file,out=>{r.minutes=minutes;r.next=out.next;show();status.textContent=t('Расписание сохранено','Schedule saved')});
@@ -2549,6 +2571,7 @@ function openReplicaDialog(button){
      <button type="button" data-cancel>${t('Отмена','Cancel')}</button></div></form>`;
     const form=$('form',target);
     decorateFields(form);
+    useSaved(form,r.base);
     if(renew)bindTerm(form);
     $('[data-cancel]',form).onclick=show;
     $('input',form).focus();
@@ -2610,7 +2633,7 @@ function openReplicaDialog(button){
    ${service}${password}<button type="submit" class="primary">${t('Проверить службу','Check service')}</button>
    <div data-health aria-live="polite"></div>`);
   const fields=form.elements,info=$('[data-health]',form);
-  fields.base.value=list[0]?.base||'';
+  fields.base.value=saved||list[0]?.base||'';
   fields.base.oninput=()=>{clear();fields.password.value='';info.textContent=''};
   form.onsubmit=e=>{
    e.preventDefault();info.textContent='';
@@ -2630,8 +2653,9 @@ function openReplicaDialog(button){
   if(key==='catalog')catalog();else if(key==='health')health();else if(key==='library')library();else copies();
  }
  for(const tab of tabs)tab.onclick=()=>navigate(tab.dataset.tab);
- if(id)create();
- else run({action:'view'},'',result=>{
+ run({action:'view'},'',result=>{
+  saved=result.base||'';
+  if(id){create();return}
   list=result.copies||[];
   copies();
   tabs[0].setAttribute('aria-pressed','true');
@@ -2654,7 +2678,7 @@ async function render(){if(!data)return;systemDashboard.cancel();if(page==='serv
  if($('#refresh'))$('#refresh').onclick=refreshOverview;
  return;
 }
- $('#main').innerHTML=renderers[page]();sectionGuide();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='topology')void topologyPanel.bind();if(page==='path-choice')void pathChoicePanel.bind();if(page==='automation')void automationPanel.bind();if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system'){panelAccounts.bind();if($('#account-form'))loadPanelSettings()}pageDirectory()}
+ $('#main').innerHTML=renderers[page]();sectionGuide();decorateFields($('#main'));bindView();panelMonitor.mount();if(page==='diagnostics'||page==='exit')bindClientTools();if(page==='serve')void bindServe();bindPanelAccess();bindLanAccess();if(!$('#connection-warning').hidden)showConnection(uiText("Нет ответа"),false);if(page==='topology')void topologyPanel.bind();if(page==='path-choice')void pathChoicePanel.bind();if(page==='automation')void automationPanel.bind();if(page==='fleet')void fleetPanel.bind();if(page==='files')bindFiles();if(page==='native'){ $('#native-check').onclick=checkNativeConnection; await checkNativeConnection(); }if(page==='exit')loadEgress();if(page==='logs')loadLogs();if(page==='backups')loadBackups();if(page==='system'){panelAccounts.bind();if($('#account-form'))loadPanelSettings()}pageDirectory();panelFavorites.focusPending()}
 async function refresh(manual=false,completedJob=null){
  if(profileJob||credentialsBusy||!session.authenticated)return;
  if(refreshBusy){

@@ -235,3 +235,13 @@
 .replica-dialog [data-library] small{display:block;color:var(--muted);margin-top:5px}
 .replica-dialog [data-edit] h3{margin-top:20px}
 .replica-dialog [data-edit] button{max-width:100%;white-space:normal;height:auto;min-height:36px}
+
+#task-guide{margin:18px clamp(14px,2.4vw,36px) 0;padding:14px 0;border-bottom:1px solid var(--line);font-size:14px;line-height:1.55;min-width:0}
+#task-guide summary{color:var(--blue);cursor:pointer}
+#task-guide .task-summary,#task-guide .actions{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+#task-guide .task-summary strong{margin-inline-end:auto}
+#task-guide .task-summary span{font-variant-numeric:tabular-nums}
+#task-guide .actions{margin-top:12px}
+#task-guide button{max-width:100%;height:auto;min-height:32px;white-space:normal;line-height:1.35;overflow-wrap:anywhere}
+.nav-basic .section-guide{display:none}
+@media (max-width:640px){#task-guide .actions button{flex:1 1 124px;min-height:42px;padding:8px}}

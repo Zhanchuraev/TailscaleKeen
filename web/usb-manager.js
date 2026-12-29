@@ -57,6 +57,7 @@ const usbManager=(()=>{
  const render=()=>`<section class="surface" id="usb-manager" aria-labelledby="fm-title">
    <div class="section-heading"><h2 id="fm-title">${t('Файловый менеджер','File manager')}</h2>
    ${button('reload',icon('refresh')+t('Обновить','Refresh'))}</div>
+   ${session.role==='owner'?`<div class="serve-tabs" role="group" aria-label="${t('Хранилище','Storage')}"><button type="button" aria-pressed="true" data-storage="usb">USB</button><button type="button" aria-pressed="false" data-storage="vps">${t('Облако VPS','VPS drive')}</button></div>`:''}
    <div role="status" data-fm="status" hidden></div>
    <div data-fm="fetch" role="status" hidden></div><div data-fm="content"></div>
    <dialog aria-labelledby="fm-action"></dialog>
@@ -85,7 +86,7 @@ const usbManager=(()=>{
    status.textContent=text;
   }
   async function load(volume='',path='',offset=0,notice=''){
-   if(!alive()||transfer)return;
+   if(!alive()||transfer||cloud)return;
    current?.abort();
    const request=current=new AbortController();
    const watching=()=>alive()&&current===request;
@@ -109,7 +110,140 @@ const usbManager=(()=>{
     report([notice,message(e)].filter(Boolean).join(' '),true);
    }finally{clearTimeout(timer)}
   }
-  get(root,'reload').onclick=()=>load(location.volume,location.path,location.offset);
+  let cloud=false,origin='',tree=null,folderID='';
+  const pickers=$$('[data-storage]',root);
+  for(const picker of pickers)picker.onclick=()=>{
+   if(!alive()||transfer||dialog.open)return;
+   const next=picker.dataset.storage==='vps';
+   if(cloud===next)return;
+   cloud=next;
+   for(const b of pickers)b.setAttribute('aria-pressed',String(b===picker));
+   current?.abort();current=null;
+   get(root,'fetch').hidden=cloud||!get(root,'fetch').childElementCount;
+   if(cloud)void openDrive();
+   else void load(location.volume,location.path,location.offset);
+  };
+  get(root,'reload').onclick=()=>cloud?openDrive():load(location.volume,location.path,location.offset);
+  const remote='/api/usb-replica';
+  const unavailable=t('Проверьте адрес HTTPS, пароль и версию tsk-replica 12.5. Обновите список перед повтором.','Check the HTTPS origin, password and tsk-replica 12.5. Refresh before retrying.');
+  function connect(){
+   box.innerHTML=`<form class="cloud-connect" autocomplete="off">
+    <h3>1. ${t('Подключение к VPS','Connect your VPS')}</h3>
+    <p>${t('Укажите HTTPS-адрес службы tsk-replica 12.5 и пароль загрузки. Используйте защищённое подключение к панели.','Enter your tsk-replica 12.5 HTTPS origin and publisher password. Use a secure connection to the panel.')}</p>
+    <label>${t('Адрес службы','Service origin')}<input name="base" required type="url" pattern="https://.+" value="${E(origin)}" placeholder="https://files.example.org"></label>
+    <label>${t('Пароль загрузки VPS','VPS publisher password')}<input name="secret" type="password" minlength="32" maxlength="128" required autocomplete="new-password"></label>
+    <p class="small muted">${t('После проверки роутер сохранит пароль в зашифрованном виде для файлового менеджера и копий. Доступ только у владельца панели.','After verification, the router stores an encrypted password for the drive and copies. Only the panel owner has access.')}</p>
+    <div class="actions"><button type="submit" class="primary">2. ${t('Проверить и сохранить','Verify and save')}</button>
+    ${origin?button('return',t('Назад','Back'))+button('unlink',t('Забыть подключение','Forget connection'),'text-link'):''}</div></form>`;
+   const form=$('form',box);decorateFields(form);
+   form.onsubmit=e=>{
+    e.preventDefault();
+    const base=form.elements.base.value.trim();
+    if(origin&&base!==origin&&!confirm(t('Заменить сохранённое подключение?','Replace the saved connection?')))return;
+    const password=form.elements.secret.value;form.elements.secret.value='';
+    void openDrive({action:'remember',base,previous:origin,password,confirm:true});
+   };
+   if(origin){
+    get(box,'return').onclick=()=>openDrive();
+    get(box,'unlink').onclick=()=>{
+     if(confirm(t('Удалить пароль подключения с роутера? Файлы VPS, публичные копии и отдельные пароли заданий синхронизации сохранятся.','Forget the router connection? VPS files, public copies and independent sync credentials will remain.')))void openDrive({action:'forget',base:origin,confirm:true});
+    };
+   }
+  }
+  async function openDrive(cmd,files){
+   if(!alive()||!cloud||transfer)return;
+   const controller=transfer=new AbortController(),signal=controller.signal;
+   box.inert=true;
+   report(t('Подключение…','Connecting…'));
+   const send=p=>api(remote,p,signal);
+   try{
+    if(!cmd&&!files){
+     const result=await send({action:'view'});
+     if(origin!==(result.base||'')){folderID='';tree=null}
+     origin=result.base||'';
+     if(!origin){report();connect();return}
+     cmd={action:'drive',op:'list',base:origin,confirm:true};
+    }
+    let result;
+    if(files){
+     for(const [i,file] of files.entries()){
+      if(!valid(file.name)||new TextEncoder().encode(file.name).length>180||tree.quota>0&&file.size>tree.quota-tree.used||tree.items.length>=512||
+       tree.items.some(it=>it.parent===folderID&&it.name.toLowerCase()===file.name.toLowerCase()))throw Error('check');
+      report(t('Загрузка','Uploading')+' '+(i+1)+' / '+files.length+' · '+file.name+' · '+bytes(file.size));
+      const response=await fetch(remote,{method:'POST',redirect:'error',mode:'same-origin',cache:'no-store',signal,
+       headers:{'X-CSRF-Token':session.csrf,'X-Drive-Rev':tree.revision,'X-Drive-Parent':folderID,'X-Drive-Origin':origin,'X-Drive-Name':encodeURIComponent(file.name)},body:file});
+      if(!response.ok)throw Error('upload');
+      result=await response.json();tree=result.drive;
+     }
+    }else result=await send(cmd);
+    if(!alive())return;
+    report();
+    if(cmd?.action==='forget'){folderID=origin='';tree=null;connect();return}
+    if(cmd?.action==='remember')folderID='';
+    origin=result.base;tree=result.drive;
+    draw();
+   }catch(e){
+    if(!alive())return;
+    if(!files&&(!cmd||['remember','forget'].includes(cmd.action)||cmd.op==='list'))connect();
+    else if(tree)draw();
+    report(files||cmd?.action==='drive'&&cmd.op!=='list'?t('Действие не подтверждено. Обновите список, проверьте свободное место и имя. Папку можно удалить только пустой.','Operation not confirmed. Refresh and check space and file name. Only empty folders can be deleted.'):unavailable,true);
+   }finally{if(transfer===controller)transfer=null;box.inert=false}
+  }
+  function draw(){
+   const items=tree.items,byID=new Map(items.map(f=>[f.id,f]));
+   if(!byID.get(folderID)?.folder)folderID='';
+   const path=id=>{const parts=[];while(id&&parts.length<26){const f=byID.get(id);parts.unshift(f.name);id=f.parent}return '/'+parts.join('/')};
+   const rows=items.filter(f=>f.parent===folderID).sort((a,b)=>Number(b.folder)-Number(a.folder)||a.name.localeCompare(b.name,panelLocale,{numeric:true}));
+   box.innerHTML=`<div class="fm-toolbar"><div class="cloud-space"><strong>${E(origin)}</strong>
+    <progress ${tree.quota?'':'hidden'} max="${Number(tree.quota)||1}" value="${Number(tree.used)}"></progress>
+    <span class="muted small">${tree.quota?t('Свободно','Free')+' '+bytes(Math.max(0,tree.quota-tree.used))+' / '+bytes(tree.quota):t('Занято','Used')+' '+bytes(tree.used)} · ${items.length} / 512</span></div>
+    <div class="actions">${button('upload-vps',t('Загрузить','Upload'),'primary')}<input type="file" multiple hidden data-fm="vps-file">
+    ${button('folder-vps',t('Создать папку','New folder'))}${button('setup',t('Подключение','Connection'),'text-link')}</div></div>
+    <div class="fm-path">${folderID?button('up-vps','↑ '+t('Назад','Back')):''}<bdi>VPS ${E(path(folderID))}</bdi></div>
+    <div class="fm-list">${rows.map(f=>`<div class="fm-row"><div class="fm-item">${icon(f.folder?'folder':'file')}<div>${f.folder?button('enter',E(f.name),'text-link'):`<bdi>${E(f.name)}</bdi><small>${bytes(f.size)}</small>`}</div></div>
+    <div class="actions">${f.folder?'':`<a class="text-link" download href="/api/usb-replica?drive=${encodeURIComponent(f.id)}&amp;rev=${encodeURIComponent(tree.revision)}">${t('Скачать','Download')}</a>`}
+    ${button('change',t('Изменить','Edit'),'text-link')}${button('remove',t('Удалить','Delete'),'text-link')}</div></div>`).join('')}</div>
+    ${rows.length?'':`<p>${t('Папка пуста.','This folder is empty.')}</p>`}
+    <p class="muted small">${t('Файлы видит только владелец панели. Публичные копии используют ту же квоту и управляются на вкладке «Публичные ссылки».','Only the panel owner can view these files. Public copies share the quota and are managed in Public links.')}</p>`;
+   const input=get(box,'vps-file');
+   get(box,'upload-vps').onclick=()=>input.click();
+   input.onchange=()=>{if(input.files?.length)void openDrive(null,Array.from(input.files))};
+   get(box,'setup').onclick=()=>{report();connect()};
+   get(box,'folder-vps').onclick=()=>edit();
+   if(folderID)get(box,'up-vps').onclick=()=>{folderID=byID.get(folderID).parent;draw()};
+   const change=(op,id='',name='',parent='')=>openDrive({action:'drive',base:origin,confirm:true,op,id,name,parent,rev:tree.revision});
+   for(const [i,row] of $$('.fm-row',box).entries()){
+    const f=rows[i];
+    if(f.folder)get(row,'enter').onclick=()=>{folderID=f.id;draw()};
+    get(row,'change').onclick=()=>edit(f);
+    const remove=get(row,'remove');
+    remove.disabled=f.folder&&items.some(v=>v.parent===f.id);
+    remove.onclick=()=>{if(confirm(t('Удалить с VPS без возможности восстановления?','Permanently delete from VPS?')+'\n'+f.name))void change('remove',f.id)};
+   }
+   function edit(f){
+    const choices=items.filter(it=>{
+     if(!it.folder)return false;
+     for(let v=it;v;v=byID.get(v.parent))if(v.id===f?.id)return false;
+     return true;
+    });
+    dialog.oncancel=null;
+    dialog.innerHTML=`<form autocomplete="off"><h2 id="fm-action">${f?t('Переименовать или переместить','Rename or move'):t('Создать папку','New folder')}</h2>
+      <label>${t('Имя','Name')}<input name="label" required maxlength="180" value="${E(f?.name||'')}" autofocus></label>
+      <label>${t('Папка назначения','Destination folder')}<select name="to"><option value="">VPS /</option>${choices.map(v=>`<option value="${E(v.id)}" ${folderID===v.id?'selected':''}>${E(path(v.id))}</option>`).join('')}</select></label>
+      <p class="error" role="alert"></p><div class="dialog-actions"><button type="submit" class="primary">${t('Сохранить','Save')}</button>${button('back',t('Отмена','Cancel'))}</div></form>`;
+    const form=$('form',dialog);decorateFields(form);
+    get(form,'back').onclick=()=>dialog.close();
+    form.onsubmit=e=>{
+     e.preventDefault();
+     const name=form.elements.label.value.trim(),parent=form.elements.to.value;
+     if(!valid(name)||new TextEncoder().encode(name).length>180||items.some(v=>v.id!==f?.id&&v.parent===parent&&v.name.toLowerCase()===name.toLowerCase())){
+      $('[role=alert]',form).textContent=t('Укажите допустимое и свободное имя до 180 байт.','Choose a valid, unused name up to 180 bytes.');return
+     }
+     dialog.close();void change(f?'edit':'mkdir',f?.id,name,parent);
+    };
+    dialog.showModal();
+   }
+  }
   function display(s,disk){
    const volume=disk?.id||'',path=s.path||'';
    drives=s.volumes;
@@ -349,7 +483,7 @@ const usbManager=(()=>{
    const turn=++fetchTurn;
    const expanded=!!get(fetchPanel,'jobs')?.open;
    fetchPanel.replaceChildren();
-   fetchPanel.hidden=!job;
+   fetchPanel.hidden=cloud||!job;
    if(!job)return;
    const titles={
     connecting:t('Подключение…','Connecting…'),running:t('Выполняется','In progress'),

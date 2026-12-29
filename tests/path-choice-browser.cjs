@@ -7,7 +7,7 @@ let browser;
 before(async()=>{browser=await chromium.launch({channel:process.env.TSK_CHROMIUM_CHANNEL})});
 after(async()=>{await browser?.close()});
 
-async function fixture(t,width,lang,config={}){
+async function fixture(t,width,lang,config={},dashboard={}){
  const p=await browser.newPage({viewport:{width,height:900},colorScheme:lang==='ru'?'dark':'light'});
  p.setDefaultTimeout(5000);
  const state={calls:[],errors:[]};
@@ -22,7 +22,7 @@ async function fixture(t,width,lang,config={}){
   switch(url.pathname){
    case '/api/session':return send({version:'1.55.0',authenticated:true,configured:true,user:'fixture',csrf:'test'});
    case '/api/dashboard':return send({panel_version:'1.55.0',config:{port:8092,tun:'opkgtun0'},system:{},devices:{},jobs:[],
-    tailscale:{monitor_epoch:'one',online:true,backend_state:'Running',prefs:{},self:{ID:'self',HostName:'Test',TailscaleIPs:[view.self]},peers:[]}});
+    tailscale:{monitor_epoch:'one',online:true,backend_state:'Running',prefs:{},self:{ID:'self',HostName:'Test',TailscaleIPs:[view.self]},peers:[]},...dashboard});
    case '/api/update-notices':return send({client:{status:'ok'},panel:{status:'ok'}});
    case '/api/monitor':return send({epoch:'one',sample:{at:1,data:{metrics:{},routing:{routes:[],complete:true}}},history:{enabled:true,alerts:[]}});
    case '/api/path-choice':{
@@ -31,13 +31,16 @@ async function fixture(t,width,lang,config={}){
     state.calls.push(req.action);
     switch(req.action){
      case 'view':return send(view);
+     case 'check_client':
+      assert.deepEqual(Object.keys(req).sort(),['action','key','revision']);
+      return send({key:req.key,ip:req.key.split('|')[1],bridge:'br0',device:'zt0',expected:'zt0',target:'10.0.0.25',monitor:{tcp:8443},ms:31,checked:1700000000});
      case 'preview_group':
       state.lan=req;
       return send({routes:[{ip:'192.168.22.1',bridge:'br0',before:'zt0',after:'opkgtun0'}],ticket:'test'});
      case 'preview_lan':
       state.lan=req;
       state.mode=req.mode;
-      return send({routes:req.clients.map(key=>({ip:key.split('|')[1],bridge:'br0',before:'zt0',after:'opkgtun0'})),backup:'zt0',ticket:'test'});
+      return send({primary_ms:21,backup_ms:42,routes:req.clients.map(key=>({ip:key.split('|')[1],bridge:'br0',before:'zt0',after:'opkgtun0'})),backup:'zt0',ticket:'test'});
      case 'preview':
       assert.equal(req.prefix,'10.0.0.0/24');
       if(req.target!=='10.0.0.1')return send({error:'path_target'},409);
@@ -257,4 +260,85 @@ test('Two gateway plan is local data only and rejects address collisions',async 
  assert.deepEqual(plan.profiles[1],{client:'192.168.10.6',gateway:'192.168.10.241',exit:'100.64.0.3'});
  assert.deepEqual(state.calls,['view']);
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+});
+
+test('One service probe and latency preference need explicit selection and preview',async t=>{
+ const key='10.0.0.0/24|192.168.22.1|br0';
+ const {p,state}=await fixture(t,320,'en',{clients:{'10.0.0.0/24':[{key,ip:'192.168.22.1',bridge:'br0',mac:'02:00:00:00:00:01'}]}});
+ await p.locator('[data-path-lan]').click();
+ const form=p.locator('#path-edit');
+ assert.equal(await form.locator('[name=quality]').isVisible(),false);
+ await form.locator('[name=failover]').check();
+ assert.equal(await form.locator('[name=quality]').isChecked(),false);
+ await form.locator('[name=quality]').check();
+ await form.locator('[name=failover]').uncheck();
+ assert.equal(await form.locator('[name=quality]').isChecked(),false);
+ await form.locator('[name=failover]').check();
+ await form.locator('[name=quality]').check();
+ await form.locator('[name=target]').fill('10.0.0.21');
+ await form.locator('[name=tcp]').fill('65536');
+ await form.locator('button[type=submit]').click();
+ assert.deepEqual(state.calls,['view']);
+ await form.locator('[name=tcp]').fill('443');
+ await form.locator('button[type=submit]').click();
+ await p.waitForSelector('[data-path-try]');
+ assert.deepEqual(state.lan.monitor,{quality:true,tcp:443});
+ assert.deepEqual(state.calls,['view','preview_lan']);
+ assert.match(await p.locator('#path-choices .rec-pane').textContent(),/TCP 443.*21 ms.*42 ms/);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+});
+
+test('Latency rule restores settings and the measured TCP path',async t=>{
+ const client={key:'10.0.0.0/24|192.168.22.1|br0',ip:'192.168.22.1',bridge:'br0',mac:'02:00:00:00:00:01'};
+ const {p}=await fixture(t,390,'ru',{clients:{'10.0.0.0/24':[client]},client_rules:[{
+  ...client,mode:'ts',active:'zt',prefix:'10.0.0.0/24',target:'10.0.0.25',monitor:{quality:true,tcp:8443},
+  failover:true,checked:1700000000,primary_up:true,backup_up:true,primary_ms:95,backup_ms:20,advantage:'zt',samples:2
+ }]});
+ const card=await p.locator('#path-choices tbody').last().textContent();
+ assert.match(card,/TCP 8443.*95 мс.*20 мс.*2\/3/s);
+ await p.locator('[data-path-check]').click();
+ await p.waitForSelector('#path-choices tbody [role=status]');
+ assert.match(await p.locator('#path-choices tbody [role=status]').textContent(),/br0 → zt0 → 10.0.0.25.*31 мс/s);
+ await p.locator('[data-path-lan]').click();
+ assert.equal(await p.locator('[name=tcp]').inputValue(),'8443');
+ assert.equal(await p.locator('[name=quality]').isChecked(),true);
+ assert.equal(await p.locator('[name=target]').inputValue(),'10.0.0.25');
+});
+
+test('Linux wizard picks approved clients and online exits, edits profiles and exports local steps',async t=>{
+ const {p,state}=await fixture(t,320,'en',{},{
+  lan_access:{devices:['192.168.10.11 aa','192.168.10.12 bb','192.168.10.13 cc'],device_modes:{'192.168.10.13 cc':'deny'}},
+  tailscale:{monitor_epoch:'one',online:true,backend_state:'Running',prefs:{},self:{ID:'self',HostName:'Test',TailscaleIPs:['100.64.1.1']},peers:[1,2,3,4].map(n=>({ID:'p'+n,TailscaleIPs:['100.64.3.'+n],HostName:'Peer '+n,Online:n!==4,ExitNodeOption:n!==3}))}
+ });
+ const form=p.locator('#exit-profiles');
+ await form.locator('..').locator('summary').click();
+ for(const [name,value] of Object.entries({parent:'eth0',lan:'192.168.10.0/24',router:'192.168.10.1'})){
+  await form.locator('[name="'+name+'"]').fill(value);
+ }
+ await form.locator('[data-profile-new]').click();
+ assert.equal(await form.locator('[data-profile-pick=members] option').count(),3);
+ assert.equal(await form.locator('[data-profile-pick=primary] option').count(),3);
+ for(const [name,value] of [['members','192.168.10.11'],['members','192.168.10.12'],['primary','100.64.3.1'],['backup','100.64.3.2']]){
+  await form.locator('[data-profile-pick='+name+']').selectOption(value,{force:true});
+ }
+ await form.locator('[name=gateway]').fill('192.168.10.11');
+ await form.locator('[data-profile-save]').click();
+ assert.match(await form.locator('[data-profile-status]').textContent(),/line 1/);
+ await form.locator('[name=gateway]').fill('192.168.10.240');
+ await form.locator('[data-profile-save]').click();
+ assert.equal(await form.locator('[name=profiles]').inputValue(),'192.168.10.11,192.168.10.12 192.168.10.240 100.64.3.1 100.64.3.2');
+ await form.locator('[data-profile-edit]').click();
+ await form.locator('[name=gateway]').fill('192.168.10.241');
+ await form.locator('[data-profile-save]').click();
+ const download=p.waitForEvent('download');
+ await form.locator('button[type=submit]').click();
+ const file=await download;
+ const plan=JSON.parse(await require('node:fs/promises').readFile(await file.path(),'utf8'));
+ assert.equal(plan.profiles[0].gateway,'192.168.10.241');
+ assert.match(await form.locator('[data-profile-next]').textContent(),/run exit-profiles.json 192\.168\.10\.241/);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await form.locator('[data-profile-drop]').click();
+ assert.equal(await form.locator('[name=profiles]').inputValue(),'');
+ assert.equal(await form.locator('[data-profile-next]').textContent(),'');
+ assert.deepEqual(state.calls,['view']);
 });

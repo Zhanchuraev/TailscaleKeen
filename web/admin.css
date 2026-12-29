@@ -201,3 +201,17 @@
 #admin-editor #care-route-options{max-height:34dvh;overflow:auto;overscroll-behavior:contain}
 #admin-editor #care-route-options bdi{overflow-wrap:anywhere}
 #admin-shell #policy-search-box .outlined-field{width:min(100%,380px);margin:0 0 12px}
+
+#policy-access{margin-block:14px 18px;border-block:1px solid var(--line)}
+#policy-access > summary,#policy-posture-options > summary{color:var(--blue);cursor:pointer;padding:12px 0}
+#policy-access-body{padding-bottom:12px}
+#access-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:end;margin-block:20px}
+#admin-shell #access-form .outlined-field{width:100%;margin:0;min-width:0}
+#access-form button{min-height:40px;justify-self:start}
+#policy-access .actions{align-items:center;margin-top:12px}
+#access-warnings ul,.policy-review .admin-diff{overflow-wrap:anywhere;padding-inline-start:20px}
+#policy-posture-options .admin-diff{margin-top:8px}
+@container admin (max-width:620px){
+ #access-form{grid-template-columns:minmax(0,1fr)}
+ #access-form button{width:100%}
+}

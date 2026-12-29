@@ -41,7 +41,7 @@ func TestChoiceNestedGroupGrant(t *testing.T) {
 	key := choiceKey(narrow, src, "br0")
 	v := &choiceScan{realm: "A", eligible: map[string]string{}, tun: "opkgtun0", lan: M{"mode": "selected", "bridges": []string{"br0"}, "device_bridges": M{row: "br0"}, "devices": []string{row}, "grants": M{row: []string{parent}}, "subnets": []string{parent}, "group_matches": M{row: "Team"}}}
 	v.collect(parent+" dev opkgtun0", narrow+" dev zt0", false)
-	c := choiceState{Realm: "A", Groups: map[string]choiceGroup{narrow + "|Team": {choicePreference{"zt", "zt0"}, "10.44.0.5", false, v.pair(narrow)}}}
+	c := choiceState{Realm: "A", Groups: map[string]choiceGroup{narrow + "|Team": {choicePreference{"zt", "zt0"}, "10.44.0.5", false, v.pair(narrow), choiceMonitor{}}}}
 	if !c.validClients() || c.desired(v)[key] != "zt" || len(c.desired(v)) != 1 {
 		t.Fatal(c.desired(v), v.clientGrants())
 	}

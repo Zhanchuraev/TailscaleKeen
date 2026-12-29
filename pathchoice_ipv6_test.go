@@ -30,7 +30,7 @@ func TestClientIPv6SelectorsStayScoped(t *testing.T) {
 	}
 	row := "192.168.1.7 " + mac
 	c := M{"mode": "selected", "bridges": []string{"br0"}, "device_bridges": M{row: "br0"}, "devices": []string{row}, "grants": M{row: []string{"192.168.5.0/24"}}}
-	cfg := choiceState{Owned: map[string]string{key: "zt"}, LAN: map[string]choiceClient{key: {choicePreference{"zt", "zt0"}, mac, "fd12:2::8", false, ""}}}
+	cfg := choiceState{Owned: map[string]string{key: "zt"}, LAN: map[string]choiceClient{key: {choicePreference{"zt", "zt0"}, mac, "fd12:2::8", false, "", choiceMonitor{}}}}
 	if len(cfg.handoffs6(c)) != 0 || len(choiceZeroTier(cfg.Owned)) != 0 {
 		t.Fatal("IPv4 grant leaked into IPv6")
 	}

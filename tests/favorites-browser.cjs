@@ -213,3 +213,18 @@ test('Essentials remembers the menu, mobile shortcuts respect visibility and sea
  await p.selectOption('#navigation-mode select','expert');
  assert.equal(await p.locator('#phone-pages').isVisible(),false);
 });
+for(const lang of ['ru','en'])test('Simple panel guide · '+lang+' · phone steps and no automatic changes',async t=>{
+ const {page:p}=await fixture(t,320,lang);
+ const guide=p.locator('#task-guide');
+ assert.equal(await guide.isVisible(),false);
+ await p.click('#theme');await p.selectOption('#navigation-mode select','basic');await p.click('#appearance-close');
+ await guide.locator('summary').click();await guide.locator('[data-flow]').first().click();
+ await guide.locator('[data-next]').click();
+ assert.match(await guide.innerText(),/2 \/ 3/);
+ await guide.locator('[data-prev]').click();
+ assert.match(await guide.innerText(),/1 \/ 3/);
+ assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await guide.locator('[data-end]').click();
+ await p.click('#theme');await p.selectOption('#navigation-mode select','expert');await p.click('#appearance-close');
+ assert.equal(await guide.isVisible(),false);
+});

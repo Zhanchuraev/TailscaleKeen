@@ -104,6 +104,16 @@ func (s *Service) replicaOperation(parent context.Context, p M, schedule bool) (
 	if schedule {
 		return nil, s.runFolderSync(parent, file, rows, now)
 	}
+	if action == "remember" || action == "forget" || action == "drive" {
+		return s.driveOperation(parent, p)
+	}
+	if _, ok := p["saved"]; ok {
+		var e error
+		p, e = s.withDrivePassword(p, rows)
+		if e != nil {
+			return nil, e
+		}
+	}
 	if action == "unsync" && len(p) == 3 && p["confirm"] == true {
 		for i, r := range rows {
 			if p["id"] == r.ID && r.Folder && r.Next != 0 {
@@ -120,7 +130,7 @@ func (s *Service) replicaOperation(parent context.Context, p M, schedule bool) (
 		for i := range rows {
 			rows[i].Sync = ""
 		}
-		return M{"copies": rows}, nil
+		return M{"copies": rows, "base": s.driveProfile().Base}, nil
 	}
 	switch action {
 	case "schedule", "cloud":

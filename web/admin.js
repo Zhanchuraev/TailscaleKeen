@@ -1356,6 +1356,292 @@ const networkAdmin=(()=>{
    show();
   }
 
+  // Match explicit network selectors only. This is a local explanation of two
+  // snapshots, never an authorization decision, connectivity probe or write.
+  const accessList=a=>Array.isArray(a)&&a.length>0&&a.every(s=>typeof s==='string'&&s.length>0);
+  function accessNetwork(input){
+   if(typeof input!=='string'||input.length>64)return;
+   const [address,prefix,...extra]=input.split('/');
+   if(extra.length||prefix!==undefined&&!/^(0|[1-9]\d{0,2})$/.test(prefix))return;
+   const v6=address.includes(':'),size=v6?128:32,bits=prefix===undefined?size:Number(prefix);
+   if(bits>size)return;
+   let hex;
+   if(v6){
+    const sides=address.split('::');
+    if(sides.length>2)return;
+    const [left,right=[]]=sides.map(s=>s?s.split(':'):[]);
+    const pad=8-left.length-right.length;
+    if(sides.length===1?pad!==0:pad<1)return;
+    const parts=left.concat(Array(pad).fill('0'),right);
+    if(!parts.every(x=>/^[a-f\d]{1,4}$/i.test(x)))return;
+    hex=parts.map(x=>x.padStart(4,'0')).join('');
+   }else{
+    const parts=address.split('.');
+    if(parts.length!==4||!parts.every(x=>/^(0|[1-9]\d{0,2})$/.test(x)&&Number(x)<=255))return;
+    hex=parts.map(x=>Number(x).toString(16).padStart(2,'0')).join('');
+   }
+   const number=BigInt('0x'+hex),shift=BigInt(size-bits);
+   if((number>>shift)<<shift!==number)return;
+   return {size,bits,number,contains:ip=>ip.size===size&&ip.number>>shift===number>>shift};
+  }
+  function accessPorts(service,proto,port){
+   if(typeof service!=='string')return null;
+   if(service==='icmp:*')return false;
+   const parsed=/^(?:(tcp|udp|sctp|6|17|132):)?(\*|[\d,-]+)$/.exec(service);
+   if(!parsed)return null;
+   if(parsed[1]&&parsed[1]!==proto&&({6:'tcp',17:'udp',132:'sctp'})[parsed[1]]!==proto)return false;
+   if(parsed[2]==='*')return !parsed[1]&&proto==='sctp'?null:true;
+   let hit=false;
+   for(const segment of parsed[2].split(',')){
+    if(!/^\d{1,5}(-\d{1,5})?$/.test(segment))return null;
+    const [lo,hi=lo]=segment.split('-').map(Number);
+    if(lo<1||hi<lo||hi>65535)return null;
+    if(lo<=port&&port<=hi)hit=true;
+   }
+   return !parsed[1]&&proto==='sctp'&&hit?null:hit;
+  }
+  const accessLogin=name=>name&&!name.includes('@')?name+'@':name;
+  const accessUnverified=d=>d.expired||d.authorized!==true||Boolean(d.expiry&&Date.parse(d.expiry)<=Date.now());
+  function accessModel(root){
+   const rules=[],warnings=new Set(),dupes=new Map(),plain=new Map();
+   const knownTags=new Set(state.devices.flatMap(d=>d.tags));
+   const knownUsers=new Set([...state.users.flatMap(u=>[u.name,u.email]),...state.devices.map(d=>d.user)].filter(Boolean).map(accessLogin));
+   const activeLists=obj=>new Set(Object.keys(obj||{}).filter(key=>accessList(obj[key])));
+   const groups=activeLists(root.groups),postures=activeLists(root.postures);
+   const disabledIPs=new Set(state.devices.filter(accessUnverified).flatMap(d=>d.ips).map(ip=>accessNetwork(ip)?.number));
+   const knownIPs=new Set(state.devices.flatMap(d=>d.ips).map(ip=>accessNetwork(ip)?.number));
+   const pools=['100.64.0.0/10','fd7a:115c:a1e0::/48'].map(accessNetwork);
+   const defaultCheck=Object.hasOwn(root,'defaultSrcPosture');
+   const miscase=Object.keys(root).some(key=>['acls','grants','defaultsrcposture','groups','hosts'].includes(key.toLowerCase())&&
+    !['acls','grants','defaultSrcPosture','groups','hosts'].includes(key));
+   let globalUnknown=miscase||!('acls' in root||'grants' in root),openRule;
+   const flag=(id,text)=>{if(warnings.size<64)warnings.add(id+' · '+text)};
+   const checkSelector=(id,s)=>{
+    if(s.includes('@')&&!s.includes(':')&&knownUsers.size&&!knownUsers.has(s))flag(id,t('В снимке нет пользователя ','User missing from snapshot ')+s);
+    if(s.startsWith('group:')&&!groups.has(s))flag(id,t('Нет участников или группы ','Empty or missing group ')+s);
+    if(s.startsWith('tag:')&&!knownTags.has(s))flag(id,t('В снимке нет устройств с тегом ','No device in the snapshot has ')+s);
+    const net=accessNetwork(root.hosts?.[s]??s);
+    if(net&&net.size===net.bits&&disabledIPs.has(net.number))flag(id,t('Устройство не подтверждено или срок истёк ','Unverified or expired device ')+s);
+    if(net&&net.size===net.bits&&pools.some(pool=>pool.contains(net))&&!knownIPs.has(net.number)){
+     flag(id,t('Адрес отсутствует в снимке ','Address missing from snapshot ')+s);
+    }
+   };
+   const checkPosture=(id,keys)=>{
+    if(!accessList(keys))return;
+    for(const key of keys)if(!postures.has(key))flag(id,t('Не найдена проверка ','Missing posture ')+key);
+   };
+   checkPosture('defaultSrcPosture',root.defaultSrcPosture);
+   for(const name of groups)for(const member of root.groups[name])checkSelector(name,member);
+   for(const [key,checks] of Object.entries(root.postures||{})){
+    if(!accessList(checks))continue;
+    const systems=checks.filter(x=>/^node:os\s*==\s*'[^']+'$/.test(x)).map(x=>x.split("'")[1]);
+    if(new Set(systems).size>1)flag(key,t('Взаимоисключающие требования к ОС','Conflicting operating system requirements'));
+   }
+   for(const kind of ['acls','grants']){
+    if(!(kind in root))continue;
+    const acl=kind==='acls',list=root[kind];
+    if(!Array.isArray(list)){globalUnknown=true;continue}
+    for(const [i,r] of list.entries()){
+     const id=(acl?'ACL':'grants')+' №'+(i+1);
+     if(!accessList(r?.src)||!accessList(r?.dst)||acl&&r.action!=='accept'){
+      globalUnknown=true;flag(id,acl&&r?.action==='deny'?t('Запрет не отменяет разрешения. Допустимо только accept.','A deny cannot override an allow rule. Only accept is valid.'):t('Проверьте действие, источник и назначение','Review action, source and destination'));continue;
+     }
+     const fields=acl?['action','proto','src','dst','srcPosture']:['src','dst','ip','via','srcPosture','app'];
+     const unsupported=Object.keys(r).some(k=>!fields.includes(k));
+     const conditional=unsupported||'via' in r||'srcPosture' in r||defaultCheck;
+     const conditions=[unsupported&&'?',('via' in r)&&'via',('srcPosture' in r||defaultCheck)&&'Device Posture'].filter(Boolean).join(', ');
+     const dst=acl?r.dst.map(s=>s.slice(0,s.lastIndexOf(':'))):r.dst;
+     const prefix=r.proto===undefined?'':typeof r.proto==='string'&&r.proto.length<=12?r.proto+':':'?';
+     const services=acl?r.dst.map(s=>prefix+s.slice(s.lastIndexOf(':')+1)):r.ip;
+     if(acl&&r.dst.some(x=>x.lastIndexOf(':')<1)||!accessList(services)){
+      if(!acl&&'app' in r&&!('ip' in r)&&!unsupported)continue;
+      globalUnknown=true;flag(id,t('Не удалось разобрать порты','Cannot interpret ports'));continue;
+     }
+     for(const s of [...r.src,...dst,...(accessList(r.via)?r.via:[])])checkSelector(id,s);
+     checkPosture(id,r.srcPosture);
+     const signature=JSON.stringify([[...r.src].sort(),acl?[...r.dst].sort():[...dst].sort(),acl?r.proto:[...services].sort(),acl]);
+     const exact=JSON.stringify([signature,r.via,r.srcPosture]);
+     if(!unsupported&&!('app' in r)){
+      if(dupes.has(exact))flag(id,t('Повтор правила ','Duplicates ')+dupes.get(exact));
+      else dupes.set(exact,id);
+      if(!conditional){
+       plain.set(signature,id);
+       if(r.src.includes('*')&&(acl?!r.proto&&r.dst.includes('*:*'):dst.includes('*')&&services.includes('*')))openRule=id;
+      }
+     }
+     for(const service of services){
+      const item=/^(?:(tcp|udp|sctp):)?[\d,-]+$/.exec(service);
+      if(item&&accessPorts(service,item[1]||'tcp',443)===null){
+       flag(id,t('Проверьте диапазон портов ','Check port range ')+service);
+      }
+     }
+     rules.push({id,acl,src:r.src,dst,services,conditional,conditions,signature,unsupported});
+    }
+   }
+   for(const rule of rules){
+    const other=plain.get(rule.signature)||openRule;
+    if(!rule.unsupported&&rule.conditional&&other)flag(rule.id,t('Условие не ограничит другой доступ по ','Condition does not restrict access already granted by ')+other);
+    else if(!rule.unsupported&&openRule&&rule.id!==openRule)flag(rule.id,t('Сетевой доступ уже покрывает ','Network access also covered by ')+openRule);
+   }
+   if(globalUnknown)flag('ACL / grants',t('Часть правил или поведение по умолчанию требует проверки на сервере','Some rules or defaults require server review'));
+   return {root,rules,globalUnknown,warnings:[...warnings]};
+  }
+  function accessWarnings(model){
+   const list=model.warnings;
+   if(!list.length)return '';
+   return `<details class="note warn" open><summary>${t('Проверьте черновик','Review draft')} · ${list.length}${list.length>=64?'+':''}</summary>
+    <ul class="admin-diff">${list.map(text=>`<li>${E(text.slice(0,320))}</li>`).join('')}</ul></details>`;
+  }
+  function accessQuery(model,proto,port){
+   const {rules,root,globalUnknown}=model;
+   // Each ACL destination carries its own port expression. Grants instead
+   // share their ip services across the entire destination list.
+   const prepared=rules.map(r=>{
+    const ports=r.services.map(s=>accessPorts(s,proto,port));
+    return {...r,ports:r.acl?ports:[ports.includes(true)?true:ports.includes(null)?null:false]};
+   });
+   const nets=new Map(),owners=new Map(state.users.map(u=>[u.id,u.name]));
+   function selector(value,node,ip,groups,member=false){
+    if(value==='*')return true;
+    if(value.startsWith('tag:'))return node.tags.includes(value);
+    if(value==='autogroup:tagged')return !!node.tags.length;
+    if(value.startsWith('group:')){
+     if(member)return null;
+     if(!groups.has(value)){
+      const members=root.groups?.[value];
+      groups.set(value,accessList(members)?any(members,node,ip,groups,true):null);
+     }
+     return groups.get(value);
+    }
+    if(value.includes('@')&&!value.includes(':')){
+     if(node.tags.length)return false;
+     const owner=login.provider==='tailscale'?node.user:owners.get(node.userId)||node.user;
+     if(!owner)return null;
+     return accessLogin(owner)===value;
+    }
+    if(!nets.has(value))nets.set(value,accessNetwork(root.hosts?.[value]??value));
+    const net=nets.get(value);
+    return net?net.contains(ip):null;
+   }
+   function any(values,node,ip,groups,member=false,ports){
+    let result=false;
+    for(const [i,value] of values.entries()){
+     const service=ports?ports[i]:true;
+     if(service===false)continue;
+     const match=selector(value,node,ip,groups,member);
+     if(match===false)continue;
+     if(match===true&&service===true)return true;
+     result=null;
+    }
+    return result;
+   }
+   return (src,dst)=>{
+    const from=accessNetwork(src.ip),to=accessNetwork(dst.ip);
+    if(!from||!to||accessUnverified(src.device)||accessUnverified(dst.device)){
+     return {match:null,reason:t('Проверьте адрес и одобрение устройства','Check address and device approval')};
+    }
+    let unknown=globalUnknown;
+    const hits=[],uncertain=[],sourceGroups=new Map(),targetGroups=new Map();
+    for(const r of prepared){
+     if(!r.acl&&r.ports[0]===false)continue;
+     const a=any(r.src,src.device,from,sourceGroups);
+     if(a===false)continue;
+     const b=any(r.dst,dst.device,to,targetGroups,false,r.acl?r.ports:undefined);
+     if(b===false)continue;
+     if(a&&b&&!r.conditional&&(r.acl||r.ports[0]))hits.push(r.id);
+     else{unknown=true;uncertain.push(r.id+(r.conditions?' · '+r.conditions:''))}
+    }
+    const match=hits.length?true:unknown?null:false;
+    const refs=hits.length?hits:uncertain;
+    return {match,reason:refs.slice(0,4).join(', ')+(refs.length>4?'…':'')};
+   };
+  }
+  function accessPanel(p){
+   const el=$('#policy-access-body');
+   if(!el||p!==policy||!$('#policy-access').open)return;
+   if(p.uncertain||stale){
+    el.textContent=t('Обновите данные сервера.','Refresh server data.');return;
+   }
+   let before,after;
+   try{
+    if(policySize(p.draft)>256*1024||policySize(p.policy)>256*1024)throw Error();
+    before=accessModel(policyTree(p.policy).root.value);
+    after=p.policy===p.draft?before:accessModel(policyTree(p.draft).root.value);
+   }catch{
+    el.textContent=t('Проверьте размер и синтаксис правил. Предпросмотр недоступен.','Check policy size and syntax. Preview unavailable.');return;
+   }
+   const pairs=state.devices.flatMap(device=>device.ips.map(ip=>({device,ip})));
+   const config=p.preview||{address:'0',direction:'out',proto:'tcp',port:'443',filter:''};
+   const names=pairs.map(({device,ip})=>deviceName(device)+' · '+ip);
+   el.innerHTML=`<p>${t('Сравнение правил ACL и grants по адресам устройств. Совпадение не гарантирует соединение. Условия via, Device Posture, неизвестные селекторы и неявные права проверяйте на сервере.','Compare ACLs and grants for device addresses. A match does not guarantee connectivity. Verify via, Device Posture, unknown selectors and implicit access on the server.')}</p>
+    <p class="muted small">${t('Снимок сети','Network snapshot')} · ${E(formatDate(snapshot))}</p>
+    <div id="access-warnings">${accessWarnings(after)}</div>
+    ${!pairs.length?`<p>${t('Нет устройств с адресами','No devices with addresses')}</p>`:`<form id="access-form" autocomplete="off">
+    <label>${t('Устройство и адрес','Device and address')}<select id="access-device">${names.map((name,i)=>`<option value="${i}">${E(name)}</option>`).join('')}</select></label>
+    <label>${t('Направление','Direction')}<select id="access-direction">
+     <option value="out">${t('Куда может подключаться','Outgoing connections')}</option>
+     <option value="in">${t('Кто может подключиться','Incoming connections')}</option></select></label>
+    <label>${t('Протокол','Protocol')}<select id="access-proto"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="sctp">SCTP</option></select></label>
+    <label>${t('Порт назначения','Destination port')}<input type="number" id="access-port" required min="1" max="65535" step="1" inputmode="numeric"></label>
+    <label>${t('Имя или адрес второго узла','Other device name or address')}<input type="search" id="access-filter" maxlength="128"></label>
+    <button class="primary" type="submit">${t('Сравнить','Compare')}</button></form>
+    <div id="access-results" aria-live="polite"></div>`}`;
+   if(!pairs.length)return;
+   const form=$('#access-form'),results=$('#access-results');
+   const address=$('#access-device'),proto=$('#access-proto'),port=$('#access-port'),direction=$('#access-direction'),filter=$('#access-filter');
+   address.value=config.address;direction.value=config.direction;proto.value=config.proto;port.value=config.port;filter.value=config.filter;
+   decorateFields(el);
+   const describe=({match,reason})=>`<strong>${match===true?t('Совпадение','Match'):match===false?t('Нет совпадения','No match'):t('Неизвестно','Unknown')}</strong>${reason?' <small>'+E(reason)+'</small>':''}`;
+   function compare(offset=0){
+    results.replaceChildren();
+    if(!form.checkValidity()||stale||policy!==p||p.uncertain)return;
+    const pivot=pairs[Number(address.value)],incoming=direction.value==='in';
+    p.preview={address:address.value,direction:direction.value,proto:proto.value,port:port.value,filter:filter.value};
+    const term=filter.value.trim().toLowerCase();
+    const others=pairs.filter(({device,ip},i)=>device.id!==pivot.device.id&&ip.includes(':')===pivot.ip.includes(':')&&names[i].toLowerCase().includes(term));
+    if(!others.length){
+     results.textContent=t('Нет других устройств с подходящим адресом этой версии IP.','No other device has a matching address of this IP version.');return;
+    }
+    const current=accessQuery(before,proto.value,Number(port.value));
+    const draft=before===after?current:accessQuery(after,proto.value,Number(port.value));
+    const end=Math.min(offset+24,others.length);
+    const drafts=[];
+    let added=0,removed=0,unknown=0;
+    const rows=others.slice(offset,end).map(other=>{
+     const src=incoming?other:pivot,dst=incoming?pivot:other;
+     const a=current(src,dst),b=draft===current?a:draft(src,dst);
+     if(a.match===null||b.match===null)unknown++;
+     else if(a.match!==b.match){if(b.match)added++;else removed++}
+     const change=a.match===null||b.match===null?t('Нужна проверка','Check required'):
+      a.match===b.match?t('Без изменений','Unchanged'):b.match?t('+ Новое совпадение','+ New match'):t('− Совпадение исчезнет','− Match removed');
+     let detail=a.match!==b.match?`<strong>${change}</strong>`:change;
+     if(b.match===false&&!p.draft.startsWith(roomHeader)&&!p.policy.startsWith(peerHeader)){
+      const index=drafts.push({src:[src.ip],dst:[dst.ip],ip:[proto.value+':'+Number(port.value)]})-1;
+      detail+=`<div><button type="button" class="text-link" data-access-grant="${index}">${t('Создать правило','Draft a grant')}</button></div>`;
+     }
+     return [E(deviceName(other.device))+`<small>${E(other.ip)}</small>`,describe(a),describe(b),detail];
+    });
+    results.innerHTML=`<p class="muted small">${t('На этой странице','This page')} · ${t('Новые','New')} +${added} · ${t('Исчезнут','Removed')} −${removed} · ${t('Нужна проверка','Check required')} ${unknown}</p>`+
+     table([incoming?t('Откуда','Source'):t('Куда','Destination'),t('На сервере','Server'),t('В черновике','Draft'),t('Изменение','Change')],rows)+
+     (others.length>24?`<div class="actions">${actionButton('access-prev',t('Назад','Back'))}<span>${offset+1}–${end} / ${others.length}</span>${actionButton('access-next',t('Далее','Next'))}</div>`:'');
+    for(const button of $$('[data-access-grant]',results)){
+     button.onclick=()=>{
+      if(policyBusy()||p!==policy||p.draft.startsWith(roomHeader)||p.policy.startsWith(peerHeader))return;
+      const picker=$('#policy-kind');
+      picker.value='grants';picker.dispatchEvent(new Event('change',{bubbles:true}));
+      if(p.doc&&!$('#policy-add').disabled)editPolicy(undefined,drafts[Number(button.dataset.accessGrant)]);
+     };
+    }
+    if(others.length>24){
+     $('#access-prev').disabled=!offset;$('#access-next').disabled=end===others.length;
+     $('#access-prev').onclick=()=>compare(offset-24);$('#access-next').onclick=()=>compare(end);
+    }
+   }
+   form.oninput=form.onchange=()=>results.replaceChildren();
+   form.onsubmit=e=>{e.preventDefault();compare()};
+   compare();
+  }
+
   function showPolicy(){
    const p=policy,el=$('#admin-results'),file=p.mode==='file';
    el.innerHTML=`<section class="admin-policy">
@@ -1370,6 +1656,7 @@ const networkAdmin=(()=>{
     ${!file&&!p.policy.trim()?`<p class="note warn">${t('На сервере пока нет правил для резервной копии. Первую политику задайте на сервере.','There is no policy to back up yet. Set the first policy on the server.')}</p>`:''}
     <p id="policy-warning" class="note warn" hidden></p>
     <div id="policy-room-summary" hidden></div>
+    <details id="policy-access"><summary>${t('Кто к кому может подключиться','Who can connect to whom')}</summary><div id="policy-access-body"></div></details>
     <p id="policy-hint" class="muted"></p><div id="policy-search-box" hidden><label>${t('Поиск по правилам','Find a rule')}<input type="search" autocomplete="off" id="policy-search"></label></div><div id="policy-list"></div>
     <details id="policy-code"><summary>${t('Редактор HuJSON','HuJSON editor')}</summary>
      <textarea id="policy-source" aria-label="HuJSON" dir="ltr" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
@@ -1389,10 +1676,12 @@ const networkAdmin=(()=>{
    kind.value=p.kind;
    decorateFields(el);source.value=p.draft;
    kind.onchange=()=>{p.kind=kind.value;policyRows()};
+   $('#policy-access').ontoggle=()=>accessPanel(p);
    $('#policy-add').onclick=()=>editPolicy();
    if($('#policy-rooms'))$('#policy-rooms').onclick=()=>void editRooms();
    if($('#peer-window'))$('#peer-window').onclick=()=>schedulePeer(p);
    source.oninput=()=>{
+    $('#policy-access').open=false;$('#policy-access-body').replaceChildren();
     p.draft=source.value;p.restore=false;
     // Discard the previous model before any more builder actions.
     p.doc=null;$('#policy-add').disabled=true;$('#policy-warning').hidden=true;
@@ -1418,6 +1707,7 @@ const networkAdmin=(()=>{
   }
   function policySummary(){
    const p=policy,changed=p.draft!==p.policy,big=policySize(p.draft)>256*1024;
+   accessPanel(p);
    $('#policy-revert').disabled=!changed||p.uncertain;
    if($('#policy-rooms'))$('#policy-rooms').disabled=p.uncertain||big||p.policy.startsWith(peerHeader);
    if($('#peer-window'))$('#peer-window').disabled=p.uncertain||big||changed||!p.policy.trim()||p.policy.startsWith(peerHeader);
@@ -1562,6 +1852,7 @@ const networkAdmin=(()=>{
     `<div class="policy-review"><p>${E(login.server)}</p>
      <p class="note warn">${t('Изменения затронут всю сеть. Можно потерять связь с роутером или открыть доступ другим устройствам. Проверьте правила и запасной способ входа.','These changes affect the entire network. You may lose access to the router or grant access to other devices. Check the rules and your backup access method.')}</p>
      ${$('#policy-warning').hidden?'':'<p class="note warn">'+E($('#policy-warning').textContent)+'</p>'}
+     ${p.doc?accessWarnings(accessModel(p.doc.root.value)):''}
      ${policyDiff(p.policy,draft)}
      ${rooms?`<p class="note warn">${roomWarning}</p>${roomSummary(rooms,true)}
       <label class="check-row"><input id="policy-room-ack" type="checkbox"><span>${t('Подтверждаю замену правил. Понимаю риск потери доступа к узлам и подсетям, а также передачи прав при повторном назначении IP.','I accept replacing the rules, losing access to devices and subnets, and the risk of transferring permissions if an IP is reassigned.')}</span></label>`:''}
@@ -1599,7 +1890,7 @@ const networkAdmin=(()=>{
   // selectors, grants and comments remain editable in the same source draft.
   const policyHelp={
    acls:t('Укажите, кто и к каким адресам может подключаться. Правила разрешения суммируются.','Choose who can connect to which destinations. Allow rules are additive.'),
-   grants:t('Разрешения Headscale для сетевого трафика. Расширенные параметры доступны в редакторе HuJSON.','Headscale network grants. Edit advanced fields in the HuJSON editor.'),
+   grants:t('Сетевые разрешения суммируются. Проверьте совпадения перед применением.','Network grants are additive. Review matches before applying.'),
    groups:t('Группы объединяют пользователей. Ссылайтесь на группу в правилах доступа и автоодобрения.','Group users together and reference them in access and auto-approval rules.'),
    hosts:t('Задайте короткое имя для IP-адреса или подсети и используйте его в правилах доступа.','Name an IP address or subnet for use in access rules.'),
    tagOwners:t('Владельцы тега могут назначать его устройствам. Здесь тег не назначается. Устройства с одним тегом можно выбрать вместе в правиле доступа.','Tag owners can assign a tag. This setting does not assign the tag to devices. Use the tag to select devices together in a rule.'),
@@ -1651,10 +1942,10 @@ const networkAdmin=(()=>{
     }
     if(!('acls' in all||'grants' in all)){
      warn.hidden=false;
-     warn.textContent=t('Без acls и grants доступ открыт. Первое ограниченное правило может отключить остальных участников.','Without acls or grants, access is open. A first restrictive rule may disconnect other members.');
+     warn.textContent=t('Секции acls и grants отсутствуют. Проверьте поведение сервера по умолчанию. Первое ограниченное правило может отключить остальных участников.','Both acls and grants are absent. Review server defaults. A first restrictive rule may disconnect other members.');
     }else if(matches.length){
      warn.hidden=false;
-     warn.textContent=t('Есть широкое разрешение для всех устройств. Добавление более узкого правила не отменит его.','A broad rule already allows all devices. Adding a narrower rule will not revoke it.')+' '+matches.slice(0,8).join(', ')+(matches.length>8?'…':'');
+     warn.textContent=t('Есть широкое разрешение. Проверьте его условия. Добавление более узкого правила не отменит его.','A broad rule exists. Review its conditions. Adding a narrower rule will not revoke it.')+' '+matches.slice(0,8).join(', ')+(matches.length>8?'…':'');
     }else if(!all.acls?.length&&!all.grants?.length){
      warn.hidden=false;
      warn.textContent=t('Списки разрешений пусты. Это может полностью закрыть связь в сети.','The allow lists are empty. This can block all traffic inside the network.');
@@ -1678,7 +1969,7 @@ const networkAdmin=(()=>{
       const values=rules?[
        summary(v.src)==='*'?t('Все источники','All sources'):summary(v.src),
        summary(v.dst)==='*:*'?t('Все адреса и порты','All addresses and ports'):summary(v.dst),
-       summary(v.ip||v.proto||t('По умолчанию','Default'))+(v.via?' · via '+summary(v.via):'')
+       summary(v.ip||v.proto||t('По умолчанию','Default'))+(v.via?' · via '+summary(v.via):'')+(v.srcPosture?' · '+summary(v.srcPosture):'')
       ]:[exit?'Exit Node':k,summary(v)];
       const controls=`<div class="actions"><button type="button" class="text-link" data-policy-edit="${index}">${t('Изменить','Edit')}</button>
        ${rules&&policyRule(v,kind==='acls')?`<button type="button" class="text-link" data-policy-copy="${index}">${t('Дублировать','Duplicate')}</button>`:''}
@@ -1740,7 +2031,7 @@ const networkAdmin=(()=>{
   }
   function policyRule(v,acl){
    if(!v)return {src:[],dst:[],proto:'tcp',ports:''};
-   const fields=acl?['action','proto','src','dst']:['src','dst','ip','via'];
+   const fields=acl?['action','proto','src','dst']:['src','dst','ip','via','srcPosture'];
    const list=a=>Array.isArray(a)&&a.length&&a.every(x=>typeof x==='string'&&!/[\s,]/.test(x));
    if(!Object.keys(v).every(k=>fields.includes(k))||!list(v.src)||!Array.isArray(v.dst)||!v.dst.length)return;
    if(acl){
@@ -1751,33 +2042,47 @@ const networkAdmin=(()=>{
     return {src:v.src,dst,proto:v.proto||'',ports};
    }
    if(!list(v.dst)||!Array.isArray(v.ip)||!v.ip.length||v.ip.length>16)return;
+   if('srcPosture' in v&&(login.provider!=='tailscale'||!list(v.srcPosture)||v.srcPosture.some(key=>!/^posture:[a-zA-Z][a-zA-Z0-9_-]*$/.test(key))))return;
    if('via' in v&&(!list(v.via)||v.via.some(x=>!/^tag:[a-zA-Z][a-zA-Z0-9-]*$/.test(x))))return;
    const ports=[];
    for(const selector of v.ip){
     const match=typeof selector==='string'&&/^(?:(tcp|udp|sctp):)?([*\d,-]+)$/.exec(selector);
+    if(selector==='icmp:*'){ports.push({proto:'icmp',ports:'*'});continue}
     if(!match)return;
     ports.push({proto:match[1]||'',ports:match[2]});
    }
-   return {src:v.src,dst:v.dst,via:v.via,...ports[0],extra:ports.slice(1)};
+   return {src:v.src,dst:v.dst,via:v.via,srcPosture:v.srcPosture,...ports[0],extra:ports.slice(1)};
   }
   function protocolRow(proto,ports,id){
    const suffix=id?'-'+id:'';
    return `<section data-policy-service="${id}">
     <div class="policy-pair"><label>${t('Протокол','Protocol')}<select id="policy-proto${suffix}">
-     ${(policy.kind==='grants'?['tcp','udp','sctp','']:['tcp','udp','']).map(v=>`<option value="${v}" ${v===proto?'selected':''}>${v.toUpperCase()||t('По умолчанию','Default')}</option>`).join('')}</select></label>
+     ${(policy.kind==='grants'?['tcp','udp','sctp','icmp','']:['tcp','udp','']).map(v=>`<option value="${v}" ${v===proto?'selected':''}>${v.toUpperCase()||t('По умолчанию','Default')}</option>`).join('')}</select></label>
      ${policyInput('ports'+suffix,t('Порты или *','Ports or *'),'80,443,8000-8010',ports)}</div>
      <div class="policy-presets">${[['SSH','tcp','22'],['HTTPS','tcp','443'],['DNS','udp','53'],['RDP','tcp','3389']].map(([label,p,n])=>`<button type="button" class="text-link" data-preset-proto="${p}" data-preset-port="${n}">${label} · ${p.toUpperCase()} ${n}</button>`).join('')}
      ${id?`<button type="button" data-remove-service class="text-link">${uiText('Удалить')}</button>`:''}</div></section>`;
   }
   function bindProtocols(){
    const list=$('#policy-services'),add=$('#policy-service-add');
+   function bindService(row){
+    const select=$('select',row),ports=$('input[id^=policy-ports]',row);
+    let previous=select.value==='icmp'?'':ports.value;
+    const update=()=>{
+     if(select.value==='icmp'){
+      if(!ports.readOnly)previous=ports.value;
+      ports.value='*';ports.readOnly=true;
+     }else if(ports.readOnly){ports.readOnly=false;ports.value=previous}
+    };
+    select.addEventListener('change',update);update();
+   }
+   for(const row of $$('[data-policy-service]',list))bindService(row);
    let next=$$('[data-policy-service]',list).length;
    if(add){
     add.disabled=next>=16;
     add.onclick=()=>{
      if($$('[data-policy-service]',list).length>=16)return;
      list.insertAdjacentHTML('beforeend',protocolRow('tcp','',next++));
-     const last=list.lastElementChild;decorateFields(last);
+     const last=list.lastElementChild;decorateFields(last);bindService(last);
      add.disabled=$$('[data-policy-service]',list).length>=16;
      $('input[id^=policy-ports]',last).focus();
     };
@@ -1811,6 +2116,16 @@ const networkAdmin=(()=>{
     if(!acl)fields+=`<details id="policy-via-block" ${r.via?'open':''}><summary>${t('Условия выбора маршрутизатора','Router conditions')}</summary>
       ${policySelectors('via',t('Через узлы с тегами (via)','Via tagged routers'),'via','tag:router',r.via||[],all)}
       <small>${t('Любой из указанных тегов. Пустое поле снимает ограничение этого правила. Другие разрешения продолжают действовать. Проверьте поддержку via на сервере.','Any listed tag matches. Leaving this blank removes the restriction on this rule. Other grants remain effective. Check via support on the server.')}</small></details>`;
+    if(!acl&&login.provider==='tailscale'){
+     const names=[...new Set([...(r.srcPosture||[]),...Object.keys(all.postures||{}).filter(key=>/^posture:[a-zA-Z][a-zA-Z0-9_-]*$/.test(key)&&accessList(all.postures[key]))])];
+     const inherited=Object.keys(all).some(key=>key.toLowerCase()==='defaultsrcposture');
+     if(names.length&&(!inherited||r.srcPosture)){
+      fields+=`<details id="policy-posture-options" ${r.srcPosture?'open':''}><summary>${t('Проверки источника','Source conditions')} · Device Posture</summary>
+       <small>${t('Достаточно одной отмеченной проверки. Внутри неё должны выполняться все требования. Дополнительная проверка расширяет выбор.','The source needs to meet every requirement of any one selected posture. Another selection offers an additional way to match.')}</small>
+       <div class="admin-diff">${names.map(key=>`<label class="check-row"><input type="checkbox" data-required-posture value="${E(key)}" ${r.srcPosture?.includes(key)?'checked':''}><span>${E(key)}</span></label>`).join('')}</div>
+       ${inherited?`<small>${t('Снятие всех отметок вернёт общую проверку сети.','Clearing all selections restores the network default.')}</small>`:''}</details>`;
+     }else if(inherited)fields+=`<p class="muted">${t('Действует общая проверка Device Posture.','The network default Device Posture applies.')}</p>`;
+    }
    }else{
     if(existing&&(host?typeof value!=='string':!Array.isArray(value)||!value.every(s=>typeof s==='string'&&!/[\s,]/.test(s)))){
      $('#policy-code').open=true;policyFeedback(t('Используйте редактор HuJSON.','Use the HuJSON editor.'),true);return;
@@ -1872,6 +2187,10 @@ const networkAdmin=(()=>{
        if(via.length>64||via.some(tag=>!/^tag:[a-zA-Z][a-zA-Z0-9-]*$/.test(tag))){
         $('#policy-via-block').open=true;error.textContent=t('Укажите до 64 тегов вида tag:router.','Enter up to 64 tags such as tag:router.');return;
        }
+       const checks=$$('[data-required-posture]:checked',dialog).map(box=>box.value);
+       if(value?.srcPosture&&(!checks.length||checks.some(key=>!value.srcPosture.includes(key)))&&
+        !window.confirm(t('Изменить проверки источника? Дополнительные устройства могут получить доступ.','Change source conditions? More devices may gain access.')))return;
+       if(checks.length)next.srcPosture=checks;
        if(via.length)next.via=via;
        else if(value?.via&&!window.confirm(t('Снять условие via? Правило может разрешить дополнительные пути.','Remove the via condition? Additional paths may become available.')))return;
       }

@@ -134,6 +134,7 @@ func (v *vault) purge() {
 	if err != nil {
 		return
 	}
+	v.sweepDrive(items)
 	for _, f := range items {
 		if !f.Type().IsRegular() {
 			continue
