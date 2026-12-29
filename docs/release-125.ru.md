@@ -1,4 +1,4 @@
-# TailscaleKeen 12.5.0
+# TailscaleKeen 12.5.1
 
 [English](release-125.md) · [Реестр функций](features.ru.md) · [Обновление](../README.ru.md)
 
