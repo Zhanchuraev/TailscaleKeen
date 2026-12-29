@@ -5,7 +5,9 @@ const {fixture,capture}=require('./serve-browser.cjs');
 const volume='a'.repeat(64),token='dummy-only-token';
 const sample={id:'a',mode:'keendns',domain:'files.router.example:8443',port:18100,bind:'127.0.0.1',peer:'',volume,path:'doc.pdf',name:'doc.pdf',expires:0,protected:false,downloads:3,url:'https://files.router.example:8443/d/'+token,active:true,available:true};
 async function panel(t,lang,links=[],dnsAccess,externalCheck,owner=false){
- const {page,lan}=await fixture(t,lang);
+ // Navigation can finish before the asynchronous session request. Supply
+ // the expected role in that response instead of modifying a stale object.
+ const {page,lan}=await fixture(t,lang,{},owner?'owner':undefined);
  const s={revision:'first',ip:lan.ip,lan:['192.168.1.1'],peers:lan.peers,suggest:18101,keendns:sample.domain,links,dnsAccess,externalCheck};
  const writes=[];
  await page.route('**/api/taildrop',route=>route.fulfill({json:{revision:'b'.repeat(64),files:[],targets:[]}}));
@@ -66,7 +68,7 @@ async function panel(t,lang,links=[],dnsAccess,externalCheck,owner=false){
   const q=route.request().postDataJSON();
   return route.fulfill({json:{volumes:[{id:volume,name:'USB',base:''}],entries:q.volume&&!q.path?[{name:'a<em>1.pdf',size:23000},{name:'edit.zip',size:47},{name:'Docs<em>',dir:true}]:[],path:q.path}});
  });
- await page.evaluate(isOwner=>{if(isOwner)session.role='owner';location.hash='files'},owner);
+ await page.evaluate(async()=>{await booting;location.hash='files'});
  await page.click('[data-file-tab=public]');
  await page.waitForSelector('[data-pl=new]');
  return {page,s,writes};

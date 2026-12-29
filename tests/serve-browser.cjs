@@ -7,7 +7,7 @@ let browser;
 before(async()=>{browser=await chromium.launch({channel:process.env.TSK_CHROMIUM_CHANNEL});});
 after(async()=>{await browser?.close();});
 
-async function fixture(t,lang='en',options={}){
+async function fixture(t,lang='en',options={},sessionRole){
  const page=await browser.newPage({viewport:{width:1440,height:910}});
  page.setDefaultTimeout(5000);
  const errors=[],plans=[],applied=[];
@@ -30,7 +30,7 @@ async function fixture(t,lang='en',options={}){
   if(p==='/')return route.fulfill({path:path.join(web,'index.html')});
   if(p.startsWith('/static/'))return route.fulfill({path:path.join(web,p.slice(8))});
   const json=obj=>route.fulfill({json:obj});
-  if(p==='/api/session')return json({configured:true,authenticated:true,csrf:'test',version:'1.10.0'});
+  if(p==='/api/session')return json({configured:true,authenticated:true,role:sessionRole,csrf:'test',version:'1.10.0'});
   if(p==='/api/update-notices')return json({client:{status:'ok'},panel:{status:'ok'}});
   if(p==='/api/dashboard')return json({panel_version:'1.10.0',config:{port:8092,tun:'opkgtun0'},system:{architecture:'aarch64',uptime:3662},jobs:[],
    tailscale:{online:true,backend_state:'Running',version:'1.106.6',health:[],self:{HostName:'Router',TailscaleIPs:['100.64.1.1']},prefs:{ControlURL:'https://controlplane.tailscale.com'},peers:[]}});

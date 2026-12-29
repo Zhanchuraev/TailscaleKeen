@@ -1,6 +1,6 @@
 # Реестр функций TailscaleKeen и ZHeadscale
 
-Срез на 29 декабря 2026 года · [Панель 12.0.0](https://github.com/Zhanchuraev/TailscaleKeen/blob/v12.0.0/README.ru.md) · [Приложение 0.29.0, сборка 43](https://github.com/Zhanchuraev/ZHeadscale/blob/e8c34aaedfaf860d3c18f86b4838762b0e2c8a94/README.md) · [Инструкция](../README.ru.md)
+Срез на 29 декабря 2026 года · [Панель 12.0.1](https://github.com/Zhanchuraev/TailscaleKeen/blob/v12.0.1/README.ru.md) · [Приложение 0.29.0, сборка 43](https://github.com/Zhanchuraev/ZHeadscale/blob/e8c34aaedfaf860d3c18f86b4838762b0e2c8a94/README.md) · [Инструкция](../README.ru.md)
 
 [Разделы](#contents) · [Что уже сделано](#reuse) · [Итоги выпуска](#changes) · [Сравнение с Tailscale](#official) · [Как обновлять реестр](#maintain)
 
@@ -8,7 +8,7 @@
 
 | Проект | Пунктов | Есть | Частично | Нет |
 | --- | --- | --- | --- | --- |
-| TailscaleKeen 12.0.0 | 193 | 181 | 12 | 0 |
+| TailscaleKeen 12.0.1 | 193 | 181 | 12 | 0 |
 | ZHeadscale 0.29.0 · 43 | 38 | 34 | 4 | 0 |
 | Всего | 231 | 215 | 16 | 0 |
 
@@ -66,9 +66,9 @@
 
 ## Итоги выпуска
 
-Изменения до TailscaleKeen 12.0.0 включительно и ZHeadscale 0.29.0, сборка 43. В таблице отмечены границы каждого сценария.
+Изменения до TailscaleKeen 12.0.1 включительно и ZHeadscale 0.29.0, сборка 43. В таблице отмечены границы каждого сценария.
 
-[Новое в 12.0.0](release-12.ru.md) · [Файлы](transfers-12.ru.md) · [Сети и диагностика](diagnostics-12.ru.md) · [Headscale](headscale-12.ru.md)
+[Новое в 12.0.1](release-12.ru.md) · [Файлы](transfers-12.ru.md) · [Сети и диагностика](diagnostics-12.ru.md) · [Headscale](headscale-12.ru.md)
 
 | Изменение | Реестр | Статус | Результат и ограничения |
 | --- | --- | --- | --- |
