@@ -218,7 +218,8 @@
   padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background:var(--bg);border-top:1px solid var(--line)
  }
- #phone-pages a:not([hidden]){display:flex;flex:1;align-items:center;justify-content:center;flex-direction:column;gap:3px;min-height:58px;font-size:12px;text-decoration:none;color:var(--muted)}
+ #phone-pages a:not([hidden]){display:flex;flex:1 1 0;min-width:0;padding:6px 1px;align-items:center;justify-content:center;flex-direction:column;gap:3px;min-height:58px;font-size:12px;text-decoration:none;color:var(--muted)}
+ #phone-pages a:not([hidden]) span{display:block;width:auto;max-width:100%;margin:0;font:inherit;line-height:16px;white-space:normal;overflow-wrap:anywhere;text-align:center}
  #phone-pages a[aria-current]{color:var(--link);box-shadow:inset 0 2px var(--blue)}
  .nav-basic #toasts{bottom:calc(70px + env(safe-area-inset-bottom))}
 }

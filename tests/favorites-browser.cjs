@@ -218,6 +218,12 @@ for(const lang of ['ru','en'])test('Simple panel guide · '+lang+' · phone step
  const guide=p.locator('#task-guide');
  assert.equal(await guide.isVisible(),false);
  await p.click('#theme');await p.selectOption('#navigation-mode select','basic');await p.click('#appearance-close');
+ await p.waitForSelector('#phone-pages:not([hidden])');
+ const nav=p.locator('#phone-pages');
+ assert(await nav.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&[...el.querySelectorAll('a:not([hidden]) span')].every(label=>{
+  const r=label.getBoundingClientRect();
+  return r.left>=0&&r.right<=innerWidth+1&&r.height<=18&&label.scrollWidth<=label.clientWidth+1;
+ })));
  await guide.locator('summary').click();await guide.locator('[data-flow]').first().click();
  await guide.locator('[data-next]').click();
  assert.match(await guide.innerText(),/2 \/ 3/);

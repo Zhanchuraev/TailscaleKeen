@@ -200,7 +200,7 @@ const usbManager=(()=>{
     <div class="actions">${button('upload-vps',t('Загрузить','Upload'),'primary')}<input type="file" multiple hidden data-fm="vps-file">
     ${button('folder-vps',t('Создать папку','New folder'))}${button('setup',t('Подключение','Connection'),'text-link')}</div></div>
     <div class="fm-path">${folderID?button('up-vps','↑ '+t('Назад','Back')):''}<bdi>VPS ${E(path(folderID))}</bdi></div>
-    <div class="fm-list">${rows.map(f=>`<div class="fm-row"><div class="fm-item">${icon(f.folder?'folder':'file')}<div>${f.folder?button('enter',E(f.name),'text-link'):`<bdi>${E(f.name)}</bdi><small>${bytes(f.size)}</small>`}</div></div>
+    <div class="fm-list">${rows.map(f=>`<div class="fm-row"><div class="fm-item">${picture(f.folder)}<div>${f.folder?button('enter',E(f.name),'text-link'):`<bdi>${E(f.name)}</bdi><small>${bytes(f.size)}</small>`}</div></div>
     <div class="actions">${f.folder?'':`<a class="text-link" download href="/api/usb-replica?drive=${encodeURIComponent(f.id)}&amp;rev=${encodeURIComponent(tree.revision)}">${t('Скачать','Download')}</a>`}
     ${button('change',t('Изменить','Edit'),'text-link')}${button('remove',t('Удалить','Delete'),'text-link')}</div></div>`).join('')}</div>
     ${rows.length?'':`<p>${t('Папка пуста.','This folder is empty.')}</p>`}
