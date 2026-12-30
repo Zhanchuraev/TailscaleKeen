@@ -90,6 +90,41 @@ func TestChoiceQualityGuardrails(t *testing.T) {
 	}
 }
 
+func TestPathCompareThresholds(t *testing.T) {
+	for _, input := range []M{{"quality": true, "gap_ms": 14}, {"quality": true, "gap_ms": 1001}, {"quality": true, "gain_percent": 19}, {"quality": false, "gap_ms": 32}, {"quality": true, "gain_percent": 91}, {"quality": true, "gap_ms": 34.5}} {
+		if _, ok := choiceMonitorRequest(M{"monitor": input}, true); ok {
+			t.Fatal(input)
+		}
+	}
+	m, ok := choiceMonitorRequest(M{"monitor": M{"quality": true, "gap_ms": 40, "gain_percent": 35, "tcp": 443}}, true)
+	if !ok || m.GapMS != 40 || m.GainPercent != 35 || m.TCP != 443 || m.faster(100, 61) || m.faster(200, 131) || !m.faster(200, 130) {
+		t.Fatal(m)
+	}
+	for _, mode := range []string{"ts", "zt"} {
+		paths := choicePaths{"opkgtun0", "zt0"}
+		k := choiceProbe{mode: mode, monitor: m}
+		h := choiceHealth{}
+		for i := range 6 {
+			h.record(k, 100, 61, time.Now())
+			if h.pick(k, mode, paths) != mode {
+				t.Fatal(i)
+			}
+		}
+		for i := range 3 {
+			h.record(k, 200, 130, time.Now())
+			if (h.pick(k, mode, paths) == mode) != (i < 2) {
+				t.Fatal(i)
+			}
+		}
+		h.holdUntil = time.Now().Add(time.Minute)
+		h.record(k, 0, 180, time.Now())
+		h.record(k, 0, 180, time.Now())
+		if h.pick(k, mode, paths) != choiceAlternate(mode) {
+			t.Fatal("threshold prevented failover")
+		}
+	}
+}
+
 func TestChoiceQualitySharedSamples(t *testing.T) {
 	const dst = "10.44.0.0/24"
 	paths := choicePaths{"opkgtun0", "zt0"}
@@ -165,6 +200,8 @@ func TestChoiceManualCheckUsesOnlyConfirmedEndpoint(t *testing.T) {
 			return "dev " + device, nil
 		case "ping -n -c 1 -W 1 -I opkgtun0 10.44.0.8":
 			return "time=18.4 ms", nil
+		case "ping -n -c 1 -W 1 -I zt0 10.44.0.8":
+			return "time=34.2 ms", nil
 		}
 		t.Errorf("unknown command: %v", args)
 		return "", fmt.Errorf("unknown")
@@ -173,13 +210,20 @@ func TestChoiceManualCheckUsesOnlyConfirmedEndpoint(t *testing.T) {
 	if e != nil || netNumber(r["ms"]) != 18 || calls != 2 {
 		t.Fatal(e, r, calls)
 	}
+	c.Failover = true
+	cfg.LAN[key] = c
+	r, e = v.checkClient(t.Context(), run, &cfg, live, key)
+	if e != nil || netNumber(gm(r, "alternate")["ms"]) != 34 || calls != 5 || cfg.Owned[key] != "ts" {
+		t.Fatal(e, r, calls)
+	}
+	calls = 0
 	device = "eth0"
 	r, e = v.checkClient(t.Context(), run, &cfg, live, key)
-	if e != nil || r["ms"] != nil || gs(r, "device") != "eth0" || calls != 3 {
+	if e != nil || r["ms"] != nil || gs(r, "device") != "eth0" || calls != 1 {
 		t.Fatal("probed unexpected path", e, r, calls)
 	}
 	delete(v.grants, key)
-	if _, e = v.checkClient(t.Context(), run, &cfg, live, key); e == nil || calls != 3 {
+	if _, e = v.checkClient(t.Context(), run, &cfg, live, key); e == nil || calls != 1 {
 		t.Fatal("revoked client was checked")
 	}
 }

@@ -370,6 +370,14 @@ function rescuePanelView(){
    <p data-r-image aria-live="polite"></p>
    <p class="muted small">${t('Это оценка места для всех разделов, включая свободное пространство. Для точной копии подключите отключённый диск к компьютеру и снимайте образ без записи на исходный диск. Панель не читает секторы и не отключает USB.','The estimate covers all partitions and unused sectors. Create the image offline on a computer with the source unmounted and read-only. This check neither reads raw sectors nor unmounts USB devices.')}</p>
   </details>
+  <details data-usb-offline><summary>${t('Образ USB и замена диска','USB image and disk replacement')}</summary>
+   <p>${t('На отдельном компьютере Linux соберите tsk-usb-image. Остановите службы и безопасно извлеките диск. Все его разделы на компьютере должны быть отключены. Образ включает ключи и свободные секторы, храните его на защищённом диске.','Build tsk-usb-image on a separate Linux computer. Stop services and safely eject the drive. Unmount every partition. Store the image securely, including keys and unused sectors.')}</p>
+   <a href="https://github.com/Zhanchuraev/TailscaleKeen/blob/v14.6.0/docs/usb-146.ru.md" target="_blank" rel="noopener noreferrer">${t('Подготовка Linux','Prepare Linux')}</a>
+   <p><code>lsblk -o NAME,TRAN,SERIAL,SIZE,LOG-SEC,MOUNTPOINTS</code></p>
+   <label>${t('Операция','Operation')}<select data-usb-mode><option value="create">${t('Создать образ','Create image')}</option><option value="plan">${t('Проверить замену диска','Plan disk replacement')}</option></select></label>
+   <label>${t('Путь к целому USB-диску на Linux','Whole USB disk path on Linux')}<input data-usb-device placeholder="/dev/sdb" autocomplete="off" dir="ltr" maxlength="10"></label>
+   <div data-usb-commands aria-live="polite"></div>
+  </details>
   <div data-r-input hidden>
    <h3>${t('2. Проверьте копию на целевом роутере','2. Check the backup on the destination router')}</h3>
    <details><summary>${t('Перенести файл .age с компьютера','Stage an .age file from a computer')}</summary>
@@ -414,6 +422,26 @@ function rescuePanelView(){
 }
 function rescuePanelBind(){
  const root=$('#rescue-usb');if(!root)return;
+ const mode=root.querySelector('[data-usb-mode]'),disk=root.querySelector('[data-usb-device]'),cmds=root.querySelector('[data-usb-commands]');
+ const guide=()=>{
+  const path=disk.value.trim(),create=mode.value==='create';
+  cmds.replaceChildren();
+  if(!/^\/dev\/sd[a-z]{1,3}$/.test(path)){
+   cmds.textContent=serveText('Укажите весь диск, без номера раздела.','Specify a whole disk without a partition number.');return;
+  }
+  const lines=create?[`sudo ./tsk-usb-image create ${path} router.img`,'sudo ./tsk-usb-image verify router.img']:['sudo ./tsk-usb-image verify router.img',`sudo ./tsk-usb-image plan router.img ${path}`];
+  for(const line of lines){const row=document.createElement('p'),code=document.createElement('code');code.textContent=line;row.append(code);cmds.append(row)}
+  const hint=document.createElement('p');hint.textContent=create?serveText('Сохраните router.img и router.img.json вместе. Сверьте SHA-256.','Keep router.img with router.img.json. Check SHA-256.'):serveText('Проверка ничего не записывает. Сверьте серийный номер и размер нового диска. Восстановление уничтожит все его данные.','Planning writes nothing. Check replacement serial number and capacity. Restoring will erase all data on that drive.');
+  cmds.append(hint);
+  if(!create){
+   const consent=document.createElement('label'),check=document.createElement('input'),line=document.createElement('code');
+   check.type='checkbox';consent.className='check-row';consent.append(check,serveText('Новый диск проверен. Показать команду стирания и восстановления','Replacement verified. Show erase and restore command'));
+   check.onchange=()=>{line.textContent=check.checked?`sudo ./tsk-usb-image restore router.img ${path} ERASE-…`:''};
+   cmds.append(consent,line);
+   const p=document.createElement('p');p.textContent=serveText('Вместо ERASE-… вставьте код из результата plan.','Replace ERASE-… with the code printed by plan.');cmds.append(p);
+  }
+ };
+ mode.onchange=disk.oninput=guide;guide();
  const t=serveText,pick=k=>root.querySelector('[data-r-'+k+']'),box=root.querySelector('details'),drive=pick('volume'),file=pick('file'),note=pick('note');
  const action=k=>root.querySelector('[data-r-action="'+k+'"]');
  const call=params=>api('/api/rescue',params,AbortSignal.timeout(15000));

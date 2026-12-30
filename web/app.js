@@ -9,6 +9,7 @@ async function api(url,body,signal){
  const opt={headers:{},credentials:'same-origin',signal:signal||AbortSignal.timeout(45000)};
  if(url==='/api/dashboard'&&body===undefined)opt.headers['X-Panel-Jobs']='summary';
  if(url==='/api/awg'||url==='/api/updates')opt.cache='no-store';
+ if(url==='/api/lan-handover'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
  if(url==='/api/home-cloud'||url==='/api/headscale-deploy'||url==='/api/usb-replica'||url==='/api/fleet-extra'||url==='/api/access'||url==='/api/login'||url==='/api/admin'||url==='/api/public-links'||url==='/api/backup-store'||url==='/api/usb-manager'){opt.redirect='error';opt.mode='same-origin';opt.cache='no-store'}
  if(body!==undefined){opt.method='POST';opt.headers={'Content-Type':'application/json','X-CSRF-Token':session.csrf||''};opt.body=JSON.stringify(body)}
  let r;try{r=await fetch(url,opt)}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw Error(uiText("Роутер не ответил вовремя. Проверьте состояние операции перед повтором."));throw Error(uiText("Нет связи с панелью. Проверьте подключение к роутеру."))}
@@ -1674,15 +1675,19 @@ function segmentTransferView(t){
   '<p data-lan-step class="muted small" role="status"></p>'+
   '<button type="button" class="quiet" data-lan-prepare>'+t('Выбрать источники для br0','Choose sources for br0')+'</button>'+
   '<p data-lan-review></p>'+
+  '<p data-lan-file-status class="muted small"></p>'+
   '<label data-lan-trust hidden><input type="checkbox" data-lan-trusted> '+t('Проверил источники, исключения и доступ к роутеру без VPN. Доверяю установленной службе.','I checked the sources, exclusions and access without VPN. I trust the installed service.')+'</label>'+
   '<div data-lan-ssh hidden><p data-lan-instructions></p><label>'+t('Команда для SSH на роутере','Command for the router SSH session')+
   '<textarea data-lan-shell rows="5" readonly spellcheck="false"></textarea></label>'+
   '<button type="button" class="quiet" data-lan-copy>'+t('Скопировать команду','Copy command')+'</button></div>'+
+  '<button type="button" data-lan-transfer hidden></button>'+
+  '<div data-lan-proposal hidden><div data-lan-summary role="status"></div>'+
+  '<button type="button" data-lan-commit></button> <button type="button" class="quiet" data-lan-discard>'+t('Отмена','Cancel')+'</button></div>'+
   '<button type="button" class="quiet" data-lan-recheck>'+t('Проверить состояние','Check status')+'</button>'+
   '<button type="button" class="quiet" data-lan-restore hidden>'+t('Подготовить возврат к службе','Prepare to return to the service')+'</button></details>';
 }
 
-// Display only. The API cannot execute the launcher or any submitted shell text.
+// Manual fallback only. The API never accepts shell text.
 // These commands use fixed paths and refuse to replace an existing launcher.
 function segmentSSH(restore){
  const checks='(set -eu; a=/opt/etc/init.d/S99tsk-home-routes; b=/opt/etc/tsk-home-routes/launcher.before-panel; d=/opt/etc/tailscale-panel; test ! -e "$d/lan-access-pending.json"; jq -e \'.mode=="off"\' "$d/lan-access.json" >/dev/null; ';
@@ -1731,6 +1736,7 @@ function segmentAutoView(state){
   '<div data-lan-candidates aria-live="polite"></div></details>';
 }
 
+const refreshAfterHandover=()=>refresh(false,{});
 function segmentAutoEditor(form,state,mode,refresh,getSegments){
  const t=(ru,en)=>panelLanguage==='en'?en:ru;
  const toggle=form.elements.segment_auto, list=$('[data-lan-source-list]',form), hint=$('[data-lan-source-hint]',form);
@@ -1780,7 +1786,9 @@ function segmentAutoEditor(form,state,mode,refresh,getSegments){
   const route=segmentNetwork(p);
   return ranges.some(value=>segmentOverlaps(value,route));
  };
- let migrating=false, handoverKey='';
+ let migrating=false, handoverKey='', proposal=null, transferring=false;
+ const transfer=$('[data-lan-transfer]',wizard),confirmTransfer=$('[data-lan-commit]',wizard),proposalBox=$('[data-lan-proposal]',wizard);
+ const fileStatus=$('[data-lan-file-status]',wizard);
  function drawTransfer(){
   const parked=report?.transition==='parked', ready=report?.transition==='ready', block=report?.previewBlock;
   wizard.hidden=!report?.transition||!!session.role&&session.role!=='owner';
@@ -1790,17 +1798,33 @@ function segmentAutoEditor(form,state,mode,refresh,getSegments){
   const step=$('[data-lan-step]',wizard), review=$('[data-lan-review]',wizard);
   const routes=(report.rows||[]).filter(row=>!row.reason&&selected.has(row.id)&&!excludedRoute(row.prefix)).map(row=>row.prefix);
   const proposed=new Set(routes), missing=(report.active||[]).filter(x=>!proposed.has(x));
-  const key=JSON.stringify([report.transition,block,[...selected],routes,missing,exclusions,preparing,off,mode.value,report.block]);
-  if(key!==handoverKey){trust.checked=false;handoverKey=key;}
-  prepare.hidden=!clean||!off||!!block||(!parked&&!ready)||mode.value!=='off';
+  const verified=report.trust==='verified',unsafe=!!report.trust&&!verified;
+  const reserves=report.reserves||[], incomplete=reserves.some(x=>!exclusions.includes(x));
+  const key=JSON.stringify([report.transition,block,[...selected],routes,report.active,missing,exclusions,preparing,off,mode.value,report.block,report.trust,reserves]);
+  if(key!==handoverKey){trust.checked=false;handoverKey=key;proposal=null;}
+  prepare.hidden=unsafe||!clean||!off||!!block||(!parked&&!ready)||mode.value!=='off';
   prepare.disabled=pending;
   restore.hidden=!(parked&&state.mode==='all'&&state.segment_sources?.length&&!state.subnets?.length&&mode.value!=='off');
   recheck.disabled=pending;
   const move=ready&&!block&&preparing&&selected.size>0&&selected.size<=64&&!invalidExclusions();
   const rollback=parked&&off&&mode.value==='off';
-  $('[data-lan-trust]',wizard).hidden=!move&&!rollback;
-  $('[data-lan-ssh]',wizard).hidden=(!move&&!rollback)||!trust.checked;
-  command.value=trust.checked&&(move||rollback)?segmentSSH(rollback):'';
+  const allowed=(move||rollback)&&!unsafe&&!(verified&&(move&&(incomplete||missing.length)||rollback&&report.block));
+  if(!trust.checked||!allowed)proposal=null;
+  trust.closest('label').hidden=!allowed;
+  const showCommand=!report.trust&&allowed&&trust.checked;
+  $('[data-lan-ssh]',wizard).hidden=!showCommand;
+  command.value=showCommand?segmentSSH(rollback):'';
+  fileStatus.hidden=!report.trust;
+  fileStatus.textContent=unsafe?t('Локальные файлы не прошли проверку. Сверьте права и контрольные суммы с владельцем роутера.','Local files failed verification. Check permissions and checksums with the owner.'):
+   move&&missing.length?t('Для переноса сохраните все действующие сети службы.','All live service routes must be retained for the migration.'):
+   preparing&&incomplete?t('Верните обязательные исключения из файла доверия.','Restore the required exclusions from the trust file.')+' '+reserves.join(', '):
+   t('Файлы службы проверены. Обязательные исключения','Service files verified. Required exclusions')+' · '+reserves.length+
+   (rollback?t('. Возврат запустит прежнюю программу вместе с её собственными правилами.','. Restoring will start the previous program with its own rules.'):'');
+  transfer.hidden=!verified||!allowed||!trust.checked||!!proposal;
+  transfer.disabled=pending||transferring;
+  transfer.textContent=rollback?t('Проверить возврат','Review restoration'):t('Проверить перенос','Review migration');
+  proposalBox.hidden=!proposal;
+  confirmTransfer.textContent=rollback?t('Вернуть и запустить службу','Restore and start service'):t('Перейти на автоприём панели','Migrate to panel auto-acceptance');
   $('[data-lan-instructions]',wizard).textContent=rollback?
    t('Для отмены переноса выполните команду по SSH. Она вернёт сохранённый файл и запустит службу.','To cancel the migration, run this command over SSH. It restores the saved launcher and starts the service.'):
    t('Выполните по SSH и проверьте состояние. Доступ через службу прервётся. Команда останавливает её и сохраняет файл запуска вне автозагрузки.','Run over SSH, then check status. This interrupts access through the service, stops it and preserves the launcher outside startup.');
@@ -1814,9 +1838,51 @@ function segmentAutoEditor(form,state,mode,refresh,getSegments){
    t('Файл запуска сохранён. Можно продолжить перенос или вернуть службу через SSH.','Launcher preserved. You can continue the migration or restore the service via SSH.')):
    (reasons[block]||(!ready?t('Нужна ручная проверка внешней службы и резервной копии.','Inspect the external service and backup manually.'):
    !clean?t('Сначала проверьте черновик. Для перехода нужны выключенные правила панели, только br0 и пустой ручной список.','Check your draft. Migration requires panel access off, only br0 and an empty manual list.'):
+   verified?t('Выберите доверенные узлы. Панель добавит исключения из файла доверия. Новые частные сети выбранных узлов также будут доступны всем клиентам br0.','Choose trusted nodes. The panel adds reserved networks from the trust file. New private subnets from these nodes will also be available to all br0 clients.'):
    t('Выберите доверенные узлы. Внесите исключения вручную, включая сети, зарезервированные во внешней программе. Учитываются будущие сети этих узлов. Проверьте список перед остановкой службы.','Choose trusted nodes. Enter exclusions manually, including networks reserved by the external program. Future subnets from these nodes will be included. Review the list before stopping the service.')));
+  if(parked&&off&&!preparing&&verified)step.textContent=t('Файл запуска сохранён. Можно продолжить перенос или вернуть службу после проверки.','Launcher preserved. Continue migration or review restoring the service.');
  }
- prepare.onclick=()=>{migrating=true;mode.value='all';toggle.checked=true;scan.open=true;refresh();load();};
+ prepare.onclick=()=>{
+  if(report.trust==='verified'&&report.reserves?.length){
+   exceptions.value=[...new Set([...exclusions,...report.reserves])].join('\n');readExclusions();
+   exceptions.closest('details').open=true;
+  }
+  migrating=true;mode.value='all';toggle.checked=true;scan.open=true;refresh();load();
+ };
+ transfer.onclick=async()=>{
+  if(transferring||pending||transfer.hidden)return;
+  const rollback=report.transition==='parked', key=handoverKey;
+  transferring=true;transfer.disabled=true;
+  try{
+   const plan=await api('/api/lan-handover',{action:'preview',direction:rollback?'restore':'migrate',
+    ...rollback?{}:{sources:[...selected],exclusions}});
+   if(key!==handoverKey||!form.isConnected||!trust.checked||!plan.ticket)return;
+   const peers=choices();
+   proposal=plan;
+   const summary=(rollback?
+    t('Панель вернёт исходный файл в автозагрузку и запустит службу.','The panel will restore the original launcher and start the service.'):
+    t('Служба остановится. Доступ временно прервётся. Все клиенты br0 получат доступ к частным сетям выбранных узлов, включая будущие.','Service stops and access will be interrupted. All br0 clients will have access to current and future private subnets from the selected nodes.')+
+    '\n'+[...selected].map(id=>label(peers,id)+' · '+id+' → '+(Array.isArray(plan.routes?.[id])?plan.routes[id].join(', '):t('нет активных маршрутов','no active routes'))).join('\n')+
+    '\n'+t('Исключения','Exclusions')+' · '+(exclusions.join(', ')||'—'))+
+    '\n'+t('Подтвердите в течение минуты.','Confirm within one minute.');
+   $('[data-lan-summary]',wizard).replaceChildren(...summary.split('\n').map(line=>{const el=document.createElement('p');el.textContent=line;return el;}));
+  }catch(e){toast(e.message,true);}
+  finally{transferring=false;if(form.isConnected)drawTransfer();}
+ };
+ $('[data-lan-discard]',wizard).onclick=()=>{trust.checked=false;drawTransfer();};
+ confirmTransfer.onclick=async()=>{
+  if(transferring||!proposal||!trust.checked)return;
+  transferring=true;form.inert=true;
+  try{
+   await api('/api/lan-handover',{action:'apply',ticket:proposal.ticket,confirm:true},AbortSignal.timeout(120000));
+   toast(t('Переход завершён. Проверьте доступ с клиента LAN.','Transition complete. Check access from a LAN client.'));
+   if(form.isConnected){lanDraft=null;await refreshAfterHandover();}
+  }catch(e){toast(e.message,true);}
+  finally{
+   transferring=false;form.inert=false;
+   if(form.isConnected){trust.checked=false;drawTransfer();load();}
+  }
+ };
  restore.onclick=()=>{mode.value='off';toggle.checked=false;refresh();$('[type="submit"]',form).focus();};
  trust.onchange=drawTransfer;
  recheck.onclick=load;
@@ -1903,7 +1969,7 @@ function segmentAutoEditor(form,state,mode,refresh,getSegments){
   if(scan.open)status();
  }
  async function load(){
-  if(pending||!form.isConnected)return;
+  if(pending||transferring||!form.isConnected)return;
   pending=true;button.disabled=true;
   try{report=await api('/api/lan-auto');}
   catch{report={block:'unknown'};}

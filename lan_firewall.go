@@ -481,6 +481,10 @@ func (n *networkRuntime) checkLANRoutes(nets []string, selected ...map[string]bo
 	return E("Tailscale не выдал маршруты: " + strings.Join(missing, ", "))
 }
 func (n *networkRuntime) changeLAN(p M) (M, error) {
+	return n.changeLANChecked(p, nil)
+}
+
+func (n *networkRuntime) changeLANChecked(p M, check func(M, M, M) error) (M, error) {
 	if e := n.pendingLAN(); e != nil {
 		return nil, e
 	}
@@ -492,6 +496,11 @@ func (n *networkRuntime) changeLAN(p M) (M, error) {
 	c, e := n.lanWanted(p, snap, old)
 	if e != nil {
 		return nil, e
+	}
+	if check != nil {
+		if e = check(old, c, snap); e != nil {
+			return nil, e
+		}
 	}
 	hook := filepath.Join(n.hookRoot, lanHook)
 	raw, e := os.ReadFile(hook)

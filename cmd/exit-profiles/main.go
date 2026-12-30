@@ -99,8 +99,9 @@ func checkPlan(c config, check func(config, profile) error) error {
 }
 
 func execute(args []string) error {
-	if !(len(args) == 2 && (args[0] == "check" || args[0] == "preflight" || args[0] == "run-all") || len(args) == 3 && args[0] == "run") {
-		return fmt.Errorf("usage: exit-profiles check FILE | exit-profiles preflight FILE | exit-profiles run FILE GATEWAY_IP | exit-profiles run-all FILE")
+	dhcp := len(args) == 3 && (args[0] == "dhcp-plan" || args[0] == "dhcp-apply" || args[0] == "dhcp-undo")
+	if !dhcp && !(len(args) == 2 && (args[0] == "check" || args[0] == "preflight" || args[0] == "run-all") || len(args) == 3 && args[0] == "run") {
+		return fmt.Errorf("usage: exit-profiles check FILE | exit-profiles preflight FILE | exit-profiles run FILE GATEWAY_IP | exit-profiles run-all FILE | exit-profiles dhcp-plan|dhcp-apply|dhcp-undo FILE CLIENTS")
 	}
 	f, e := os.Open(args[1])
 	if e != nil {
@@ -114,6 +115,26 @@ func execute(args []string) error {
 	c, e := readConfig(io.LimitReader(f, 16385))
 	if e != nil {
 		return e
+	}
+	if dhcp {
+		pairs, e := os.Open(args[2])
+		if e != nil {
+			return e
+		}
+		defer pairs.Close()
+		st, e := pairs.Stat()
+		if e != nil || !st.Mode().IsRegular() || st.Size() > 32768 {
+			return fmt.Errorf("expected a regular client list up to 32 KiB")
+		}
+		data, e := dhcpConfig(c, io.LimitReader(pairs, 32769))
+		if e != nil {
+			return e
+		}
+		if args[0] == "dhcp-plan" {
+			fmt.Print(data)
+			return nil
+		}
+		return changeDHCP(c, data, args[0] == "dhcp-undo")
 	}
 	fmt.Printf("LAN %s on %s via %s, control %s\n", c.LAN, c.Parent, c.Router, map[bool]string{true: "Tailscale", false: c.Server}[c.Server == ""])
 	for _, p := range c.Profiles {

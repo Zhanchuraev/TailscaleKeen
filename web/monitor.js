@@ -328,7 +328,7 @@ const panelMonitor=(()=>{
  }
  const periods={hour:3600,day:86400,week:604800};
  let period='hour',historyData=null,historySeq=0,historyBusy=false,historyFailed=false,historyAt=-Infinity;
- let targetDraft=null,targetBusy=false,presenceOffset=0;
+ let targetDraft=null,targetBusy=false,presenceOffset=0,summaryOffset=0;
  const visibilityLabels=()=>({appeared:t('Появилось','Appeared'),hidden:t('Исчезло из списка','Left peer list'),online:t('В сети','Online'),offline:t('Не в сети','Offline'),expired:t('Ключ истёк','Key expired'),unknown:t('Состояние неизвестно','Status unknown')});
  function presenceFrame(){
   const kinds=visibilityLabels();
@@ -345,9 +345,11 @@ const panelMonitor=(()=>{
      ${['appeared','hidden','online','offline','expired'].map(k=>`<option value="${k}">${kinds[k]}</option>`).join('')}</select>
    </div>
    <details id="presence-stats" hidden><summary></summary>
-    <p class="mon-note">${t('До 20 узлов по частоте обрывов. Время вне сети учитывает только завершённые интервалы из выборки. Исчезновение из списка не считается обрывом. JSON содержит имена и все события выборки.','Up to 20 nodes by disconnect count. Offline time includes only completed intervals in the selection. Leaving the peer list is not a disconnect. JSON includes names and all selected events.')}</p>
+    <p class="mon-note">${t('Узлы по частоте обрывов. Завершённые интервалы вне сети и текущий простой до последнего наблюдения показаны отдельно. Исчезновение из списка не считается обрывом. JSON содержит имена и все события выборки.','Nodes by disconnect count. Completed offline intervals and current downtime up to the last observation are shown separately. Leaving the peer list is not a disconnect. JSON includes names and all selected events.')}</p>
     <button id="presence-export" type="button">${t('Скачать JSON','Download JSON')}</button>
-    <div id="presence-summary"></div></details>
+    <div id="presence-summary"></div>
+    <div class="actions" id="presence-summary-nav" hidden><button type="button" id="presence-summary-prev">${t('Назад','Back')}</button>
+    <span id="presence-summary-range"></span><button type="button" id="presence-summary-next">${t('Далее','Next')}</button></div></details>
    <div id="presence-list" role="list"></div>
    <div id="presence-actions" class="actions"><button type="button" id="presence-back">${t('Назад','Back')}</button>
     <span id="presence-total"></span><button type="button" id="presence-next">${t('Далее','Next')}</button></div></section>`;
@@ -397,7 +399,11 @@ const panelMonitor=(()=>{
   for(const r of rows){
    const item=byNode.get(r.node)||{node:r.node,name:r.name,offline:0,hidden:0,observed_offline_seconds:0,events:0};
    item.events++;
-   if(r.kind==='offline')item.offline++;
+   if(r.kind==='offline'){
+    item.offline++;
+    const active=losses.get(r.node+'@'+r.at);
+    if(active?.open&&!active.recovered&&p.last>=r.at)item.current_offline_seconds=p.last-r.at;
+   }
    if(r.kind==='hidden')item.hidden++;
    if(r.before==='offline'&&r.seconds>0)item.observed_offline_seconds+=Math.min(r.seconds,r.at-from);
    byNode.set(r.node,item);
@@ -412,15 +418,22 @@ const panelMonitor=(()=>{
   };
   $('#presence-stats').hidden=!rows.length;
   $('#presence-stats summary').textContent=t('Сводка по узлам','Node summary')+' · '+totals.length;
-  replace($('#presence-summary'),totals.slice(0,20).map(v=>`<div class="mon-event">
+  summaryOffset=Math.min(summaryOffset,Math.max(0,Math.floor((totals.length-1)/size)*size));
+  $('#presence-summary-nav').hidden=totals.length<=size;
+  $('#presence-summary-prev').disabled=!summaryOffset;
+  $('#presence-summary-next').disabled=summaryOffset+size>=totals.length;
+  $('#presence-summary-prev').onclick=()=>{summaryOffset-=size;paintPresence()};
+  $('#presence-summary-next').onclick=()=>{summaryOffset+=size;paintPresence()};
+  $('#presence-summary-range').textContent=`${summaryOffset+1}–${Math.min(summaryOffset+size,totals.length)} / ${totals.length}`;
+  replace($('#presence-summary'),totals.slice(summaryOffset,summaryOffset+size).map(v=>`<div class="mon-event">
    <button type="button" class="link" data-presence-focus="${E(v.node)}"><bdi>${E(v.name||v.node)}</bdi></button><span>${t('Уходы из сети','Offline transitions')} · ${v.offline}</span>
    <span>${t('Скрытия','Hidden')} · ${v.hidden}</span>
-   <small>${v.observed_offline_seconds?elapsed(v.observed_offline_seconds):'—'}</small></div>`).join(''));
+   <small>${v.observed_offline_seconds?elapsed(v.observed_offline_seconds):'—'}${Number.isFinite(v.current_offline_seconds)?'<br>'+t('Текущий простой','Current downtime')+' · '+elapsed(v.current_offline_seconds):''}</small></div>`).join(''));
   for(const button of $$('[data-presence-focus]',section))button.onclick=()=>{
    picker.value=button.dataset.presenceFocus;
    $('#presence-kind').value=$('#presence-query').value='';
    $('#presence-stats').open=false;
-   presenceOffset=0;paintPresence();picker.focus();
+   presenceOffset=summaryOffset=0;paintPresence();picker.focus();
   };
   presenceOffset=Math.min(presenceOffset,Math.max(0,Math.floor((rows.length-1)/size)*size));
   const shown=rows.slice(presenceOffset,presenceOffset+size);
@@ -438,7 +451,7 @@ const panelMonitor=(()=>{
   $('#presence-total').textContent=`${presenceOffset+1}–${presenceOffset+shown.length} / ${rows.length}`;
   $('#presence-back').onclick=()=>{presenceOffset-=size;paintPresence()};
   $('#presence-next').onclick=()=>{presenceOffset+=size;paintPresence()};
-  $('#presence-node').onchange=$('#presence-query').oninput=$('#presence-kind').onchange=$('#presence-range').onchange=()=>{presenceOffset=0;paintPresence()};
+  $('#presence-node').onchange=$('#presence-query').oninput=$('#presence-kind').onchange=$('#presence-range').onchange=()=>{presenceOffset=summaryOffset=0;paintPresence()};
  }
  const historical=()=>page==='monitor'&&(tab==='history'||tab==='events');
  const metric=n=>Number.isFinite(n)&&n>=0;
@@ -846,7 +859,7 @@ const panelMonitor=(()=>{
    $('#mon-filter').oninput=e=>{filter=e.target.value;paint()};
    $('#mon-overlap').onchange=e=>{issuesOnly=e.target.checked;paint()};
   }else if(tab==='events'){
-   presenceOffset=0;
+   presenceOffset=summaryOffset=0;
    root.innerHTML='<p id="mon-history-state" class="mon-note" role="status"></p>'+presenceFrame()+'<div id="mon-body"></div>';
   }else if(tab==='history'){
    root.innerHTML=`${historyFrame()}<h2>${t('Проверка вручную','Manual check')}</h2>

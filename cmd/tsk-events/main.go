@@ -24,6 +24,9 @@ import (
 
 const path = "/v1/sessions"
 const maxEvents = 1024
+const longLimit = 4096
+const day = 86400
+const archive = "/run/tsk-events/month.json"
 const cache = "/run/tsk-events/events.json"
 
 type event struct {
@@ -42,6 +45,9 @@ var message = regexp.MustCompile(`^(?:[0-9T:.Z+-]+ )?(?:INF |INFO )?node (connec
 var decimalID = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 
 func parse(line []byte, now int64) (event, bool) {
+	return parseWithin(line, now, 1)
+}
+func parseWithin(line []byte, now int64, days int64) (event, bool) {
 	var v struct {
 		Unit    string `json:"_SYSTEMD_UNIT"`
 		Micros  string `json:"__REALTIME_TIMESTAMP"`
@@ -52,7 +58,7 @@ func parse(line []byte, now int64) (event, bool) {
 	}
 	t, err := strconv.ParseInt(v.Micros, 10, 64)
 	t /= 1000000
-	if err != nil || t < now-86400 || t > now {
+	if err != nil || t < now-day*days || t > now {
 		return event{}, false
 	}
 	m := message.FindStringSubmatch(ansi.ReplaceAllString(v.Message, ""))
@@ -66,15 +72,18 @@ func collect(input io.Reader, now int64) (record, error) {
 	return scanEvents(input, now, false)
 }
 func scanEvents(input io.Reader, now int64, newestFirst bool) (record, error) {
+	return scanWindow(input, now, newestFirst, 1, maxEvents)
+}
+func scanWindow(input io.Reader, now int64, newestFirst bool, days int64, maximum int) (record, error) {
 	out := record{At: now, Events: []event{}}
 	scan := bufio.NewScanner(input)
 	scan.Buffer(make([]byte, 8192), 256<<10)
 	for scan.Scan() {
-		item, ok := parse(scan.Bytes(), now)
+		item, ok := parseWithin(scan.Bytes(), now, days)
 		if !ok {
 			continue
 		}
-		if len(out.Events) == maxEvents {
+		if len(out.Events) == maximum {
 			out.Limited = true
 			if newestFirst {
 				continue
@@ -89,7 +98,7 @@ func scanEvents(input io.Reader, now int64, newestFirst bool) (record, error) {
 	return out, scan.Err()
 }
 
-func save(out record) error {
+func save(file string, out record) error {
 	f, e := os.CreateTemp("/run/tsk-events", ".new-*")
 	if e != nil {
 		return e
@@ -102,34 +111,54 @@ func save(out record) error {
 	if e != nil {
 		return e
 	}
-	return os.Rename(f.Name(), cache)
+	return os.Rename(f.Name(), file)
 }
 
 func handler(ip netip.Addr, expected []byte, read func() ([]byte, error)) http.HandlerFunc {
+	return histories(ip, expected, read, nil)
+}
+func histories(ip netip.Addr, expected []byte, read, readMonth func() ([]byte, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		days := int64(1)
+		load, limit := read, maxEvents
+		switch r.RequestURI {
+		case path:
+		case path + "/7d":
+			days, load, limit = 7, readMonth, longLimit
+		case path + "/30d":
+			days, load, limit = 30, readMonth, longLimit
+		default:
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		p, e := netip.ParseAddrPort(r.RemoteAddr)
 		auth := r.Header.Get("Authorization")
 		hash := sha256.Sum256([]byte(strings.TrimPrefix(auth, "Bearer ")))
-		if e != nil || p.Addr() != ip || r.Method != "GET" || r.RequestURI != path || r.ContentLength != 0 ||
+		if e != nil || p.Addr() != ip || r.Method != "GET" || load == nil || r.ContentLength != 0 ||
 			len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(auth, "Bearer ") || len(auth) != 71 ||
 			subtle.ConstantTimeCompare(hash[:], expected) != 1 {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		var out record
-		b, e := read()
+		b, e := load()
 		now := time.Now().Unix()
-		if e != nil || len(b) > 128<<10 || json.Unmarshal(b, &out) != nil || len(out.Events) > maxEvents ||
+		if e != nil || len(b) > 128*limit || json.Unmarshal(b, &out) != nil || len(out.Events) > limit ||
 			out.At < now-240 || out.At > now+5 || out.Events == nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		selected := out.Events[:0]
 		for _, v := range out.Events {
-			if !decimalID.MatchString(v.ID) || v.At < out.At-86400 || v.At > out.At || (v.State != "connected" && v.State != "disconnected") {
+			if !decimalID.MatchString(v.ID) || v.At < out.At-day*30 || days == 1 && v.At < out.At-day || v.At > out.At || (v.State != "connected" && v.State != "disconnected") {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
+			if v.At >= out.At-days*day {
+				selected = append(selected, v)
+			}
 		}
+		out.Events = selected
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(out)
@@ -160,7 +189,7 @@ func serve() error {
 	if e != nil || a.Port() != 18139 || !netip.MustParsePrefix("100.64.0.0/10").Contains(a.Addr()) || a.Addr() == peer {
 		return deny
 	}
-	srv := http.Server{Handler: handler(peer, sum, func() ([]byte, error) { return os.ReadFile(cache) }), ReadTimeout: 4 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096}
+	srv := http.Server{Handler: histories(peer, sum, func() ([]byte, error) { return os.ReadFile(cache) }, func() ([]byte, error) { return os.ReadFile(archive) }), ReadTimeout: 4 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096}
 	srv.SetKeepAlivesEnabled(false)
 	return srv.Serve(listener)
 }
@@ -168,7 +197,16 @@ func serve() error {
 // No output is published until the journal reader has finished. The
 // collector never passes stderr or an original MESSAGE to the network.
 func refresh() error {
-	cmd := exec.Command("/usr/bin/journalctl", "--quiet", "--no-pager", "-u", "headscale.service", "--since=-24h", "-g", "node (connected|disconnected)", "--reverse", "-n", "4096", "-o", "json", "--output-fields=MESSAGE,_SYSTEMD_UNIT")
+	// Read a month's logs only on initial collection or after a long gap.
+	now := time.Now().Unix()
+	days := int64(30)
+	var previous record
+	if b, e := os.ReadFile(archive); e == nil && len(b) <= longLimit*128 && json.Unmarshal(b, &previous) == nil && previous.At <= now && previous.At > now-day/2 && previous.Events != nil && len(previous.Events) <= longLimit {
+		days = 1
+	} else {
+		previous = record{}
+	}
+	cmd := exec.Command("/usr/bin/journalctl", "--quiet", "--no-pager", "-u", "headscale.service", fmt.Sprintf("--since=-%dh", days*24), "-g", "node (connected|disconnected)", "--reverse", "-n", "8192", "-o", "json", "--output-fields=MESSAGE,_SYSTEMD_UNIT")
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -176,7 +214,7 @@ func refresh() error {
 	if err = cmd.Start(); err != nil {
 		return err
 	}
-	result, scanErr := scanEvents(pipe, time.Now().Unix(), true)
+	result, scanErr := scanWindow(pipe, now, true, days, longLimit)
 	if scanErr != nil {
 		_ = pipe.Close()
 	}
@@ -195,9 +233,46 @@ func refresh() error {
 			return waitErr
 		}
 	}
-	return save(result)
+	month, recent := mergeWindow(previous, result)
+	if err = save(archive, month); err != nil {
+		return err
+	}
+	return save(cache, recent)
 }
 
+// Keep the overlapping part of the journal only once. If journald
+// rotated, preserve earlier filtered records until the retention cutoff.
+func mergeWindow(previous, current record) (record, record) {
+	items := make([]event, 0, len(current.Events)+len(previous.Events))
+	boundary := current.At + 1
+	if len(current.Events) > 0 {
+		boundary = current.Events[0].At
+	}
+	for _, v := range previous.Events {
+		if v.At >= current.At-30*day && v.At < boundary {
+			items = append(items, v)
+		}
+	}
+	items = append(items, current.Events...)
+	month := record{At: current.At, Events: items, Limited: current.Limited || len(items) > longLimit}
+	if month.Limited && len(items) > longLimit {
+		month.Events = items[len(items)-longLimit:]
+	}
+	if previous.Limited && len(previous.Events) > 0 && previous.Events[0].At >= current.At-30*day {
+		month.Limited = true
+	}
+	recent := record{At: current.At, Events: []event{}}
+	for _, v := range month.Events {
+		if v.At >= current.At-day {
+			recent.Events = append(recent.Events, v)
+		}
+	}
+	if len(recent.Events) > maxEvents {
+		recent.Limited = true
+		recent.Events = recent.Events[len(recent.Events)-maxEvents:]
+	}
+	return month, recent
+}
 func run() error {
 	if len(os.Args) == 2 {
 		switch os.Args[1] {

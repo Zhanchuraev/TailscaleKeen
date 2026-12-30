@@ -688,6 +688,194 @@ const networkAdmin=(()=>{
    }catch(error){if(login===identity&&connected()&&el.isConnected)status(error.message,true)}
   }
 
+  // Export only public identifiers. Authentication and the subsequent identity
+  // check run on the chosen host, without a remote command or credential API.
+  function renewalPlan(node,days){
+   const tags=[...node.tags].sort();
+   if(!(node.canRenew||node.renewCheck)||!/^[a-zA-Z0-9_-]{1,64}$/.test(node.id)||!tags.length||tags.length>32||
+      !tags.every(tag=>/^tag:[a-zA-Z][a-zA-Z0-9-]{0,62}$/.test(tag))||![1,3,7,14].includes(days))throw Error();
+   return String.raw`#!/usr/bin/env python3
+# Install as /etc/tsk-renew/renew.py on this Linux machine only.
+# Requires a dedicated OAuth client with auth_keys write for the exact tags.
+import datetime, fcntl, json, os, re, stat, subprocess, sys, time
+from pathlib import Path
+NODE = ${JSON.stringify(node.id)}
+TAGS = ${JSON.stringify(tags)}
+DAYS = ${days}
+ROOT = Path('/etc/tsk-renew')
+FILE = ROOT / 'client.oauth'
+MARK = ROOT / 'review-required'
+
+def require(ok):
+    if not ok:
+        raise ValueError()
+
+def call(*args, parse=True):
+    p = subprocess.run(['/usr/bin/tailscale', *args], check=True, timeout=100,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, env={'PATH':'/usr/bin:/bin'})
+    if parse:
+        return json.loads(p.stdout)
+
+def status():
+    data = call('status', '--json')
+    me = data['Self']
+    require(data['BackendState']=='Running' and me['ID']==NODE and me['OS'].lower()=='linux')
+    require(sorted(me['Tags'])==TAGS and not me.get('ExitNodeOption') and not me.get('Expired'))
+    require(call('lock','status','--json')['Enabled'] is False)
+    prefs = call('debug','prefs')
+    require(prefs['ControlURL'].rstrip('/') in ('https://controlplane.tailscale.com','https://login.tailscale.com'))
+    require(prefs['AdvertiseRoutes'] in (None, []) and prefs['ExitNodeID']=='' and prefs['RunSSH'] is False)
+    require(not prefs.get('AutoExitNode') and not prefs.get('ExitNodeExpression'))
+    require(me['KeyExpiry'] and not me['KeyExpiry'].startswith('0001-'))
+    expiry = datetime.datetime.fromisoformat(me['KeyExpiry'].replace('Z','+00:00'))
+    require(expiry.tzinfo and expiry.timestamp()>time.time())
+    require(me['TailscaleIPs'] and prefs['ExitNodeIP'] in (None,''))
+    return expiry.timestamp(), sorted(me['TailscaleIPs'])
+
+def secure(path, directory=False):
+    st = path.lstat()
+    require(st.st_uid==0 and not (st.st_mode & 0o077))
+    require(stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode) and st.st_nlink==1)
+
+def run(mode):
+    require(mode in ('--check','--run') and sys.platform=='linux' and os.geteuid()==0)
+    os.umask(0o077)
+    secure(ROOT,True)
+    secure(FILE)
+    with FILE.open('rb') as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(not MARK.exists())
+        # OAuth registration defaults to ephemeral. Reject a bare secret.
+        require(re.fullmatch(rb'tskey-client-[a-zA-Z0-9_-]+\?ephemeral=false&preauthorized=false\n?',f.read(4097)) and f.tell()<=4096)
+        end, addresses = status()
+        if end-time.time()>DAYS*86400 or mode=='--check':
+            print('Identity and deadline checked. No changes.')
+            return
+        # A failed or interrupted reauth needs local review, never a retry loop.
+        MARK.touch(exist_ok=False)
+        call('up','--force-reauth','--timeout=75s','--auth-key=file:'+str(FILE),
+             '--advertise-tags='+','.join(TAGS),parse=False)
+        # The control-plane map may lag the CLI success indication.
+        for _ in range(6):
+            new, current = status()
+            require(current==addresses)
+            if new>end and new-time.time()>DAYS*86400:
+                break
+            time.sleep(2)
+        else:
+            raise ValueError()
+        MARK.unlink()
+        print('Renewed. Device, addresses, tags and expiry verified.')
+
+if __name__=='__main__':
+    try:
+        run(sys.argv[1] if len(sys.argv)==2 else '--check')
+    except Exception:
+        sys.exit('Renewal unavailable or not confirmed. Inspect the device locally before retrying.')
+`;
+  }
+  function renewalGuide(area,current){
+   const eligible=state.devices.filter(n=>(n.canRenew||n.renewCheck)&&n.tags?.length&&Date.parse(n.expiry)>Date.now());
+   area.insertAdjacentHTML('beforeend',`<details id="tenant-auto"><summary>${t('Автозамена ключа устройства · Linux','Automatic device key renewal · Linux')}</summary>
+    <p>${t('Для отмеченных тегами Linux-узлов с включённым сроком ключа. Сценарий проверяет узел ежедневно при запуске из cron. Не подходит для маршрутизаторов подсетей, Exit Node, Tailnet Lock и Tailscale SSH.','For tagged Linux nodes with expiring keys. Schedule daily checks via cron. Excludes subnet routers, exit nodes, Tailnet Lock and Tailscale SSH.')}</p>
+    ${eligible.length?`<label>${uiText('Устройство')}<select id="renew-node">${eligible.map((n,i)=>`<option value="${i}">${E(deviceName(n))} · ${E(n.id)}</option>`).join('')}</select></label>
+     <label>${t('За сколько дней до истечения','Days before expiry')}<select id="renew-days">${[1,3,7,14].map(n=>`<option ${n===7?'selected':''}>${n}</option>`).join('')}</select></label>
+     <p id="renew-info"></p><p class="note warn">${t('Повторная авторизация может прервать связь. Нужен отдельный вход и выделенный OAuth-клиент этой сети с правом записи auth_keys только для указанных тегов. Файл секрета создайте на узле.','Reauthentication can interrupt access. Keep independent access. Use a dedicated same-tailnet OAuth client with auth_keys write for the exact tags. Create the credential file on the device.')}</p>
+     <ol><li>${t('На узле с Python 3.11+ создайте /etc/tsk-renew (root, 0700). Сохраните там renew.py и client.oauth (root, 0600). К секрету в client.oauth допишите','On Python 3.11+ create /etc/tsk-renew (root, 0700). Store renew.py and client.oauth there (root, 0600). Append to the secret in client.oauth')}: <code>?ephemeral=false&amp;preauthorized=false</code></li>
+     <li><code>python3 -I /etc/tsk-renew/renew.py --check</code></li>
+     <li>${t('После проверки добавьте в crontab root','After checking, add to root’s crontab')}<pre>15 4 * * * /usr/bin/python3 -I /etc/tsk-renew/renew.py --run</pre></li></ol>
+     <small>${t('При ошибке после начала замены повтор блокируется файлом review-required. Проверьте узел вручную. Для отмены удалите строку cron и отзовите выделенный OAuth-клиент.','After an unconfirmed renewal, review-required blocks retries. Inspect the machine manually. To disable, remove the cron entry and revoke the dedicated OAuth client.')}</small>
+     <label class="check-row"><input id="renew-ack" type="checkbox"><span>${t('Проверил узел, теги и запасной вход','I verified the device, tags and backup access')}</span></label>
+     ${actionButton('renew-download',t('Скачать renew.py','Download renew.py'))}`:t('Нет подходящих устройств.','No eligible devices.')}</details>`);
+   if(!eligible.length)return;
+   const device=$('#renew-node'),days=$('#renew-days'),ack=$('#renew-ack'),save=$('#renew-download'),info=$('#renew-info');
+   function change(){
+    const n=eligible[Number(device.value)];
+    ack.checked=false;save.disabled=true;
+    info.textContent=n.tags.join(', ')+' · '+formatDate(n.expiry)+' · '+(n.renewCheck?
+     t('Сервер не сообщил маршруты. Перед настройкой обязательно выполните локальную проверку.','Routes missing from server data. Run the local check before scheduling.'):
+     t('Нужна проверка на устройстве.','Device verification required.'));
+   }
+   device.onchange=days.onchange=change;change();
+   ack.onchange=()=>save.disabled=!ack.checked;
+   save.onclick=()=>{
+    if(!current()||!ack.checked||owner.role!=='owner')return;
+    try{
+     const content=renewalPlan(eligible[Number(device.value)],Number(days.value));
+     const link=document.createElement('a');
+     link.href=URL.createObjectURL(new Blob([content],{type:'text/plain'}));link.download='renew.py';link.click();
+     setTimeout(()=>URL.revokeObjectURL(link.href),2000);
+    }catch{status(t('Проверьте теги устройства.','Verify the device tags.'),true)}
+   };
+   decorateFields($('#tenant-auto'));
+  }
+
+  function lockGuide(area,reply,current){
+   const choices=reply.enabled?[
+    ['replace',t('Заменить доверенное устройство','Replace signing device')],
+    ['disable',t('Отключить Tailnet Lock','Disable Tailnet Lock')],
+    ['recover',t('Вернуть доступ','Recover access')]
+   ]:[['init',t('Включить Tailnet Lock','Enable Tailnet Lock')]];
+   const steps={
+    init:[
+     t('На всех узлах установлена Tailscale 1.46.1 или новее. В консоли выбрана сеть этого роутера.','All nodes run Tailscale 1.46.1 or later. I selected the router’s network in the console.'),
+     t('В Device management → Enable Tailnet Lock выбраны минимум два разных подписывающих устройства. Я сверил ключи на каждом через tailscale lock status и выбрал способ хранения секретов.','In Device management → Enable Tailnet Lock, I chose at least two distinct signers, checked their keys with tailscale lock status and chose recovery options.'),
+     t('Команду tailscale lock init из консоли выполнил на выбранном подписывающем узле. Однократно показанные секреты отключения сохранил вне панели.','I ran the console-generated tailscale lock init on a signing node and stored the one-time disablement secrets outside this panel.'),
+     t('На обоих узлах tailscale lock status показывает одинаковые доверенные ключи.','Both signers report the same trusted keys in tailscale lock status.')
+    ],
+    replace:[
+     t('Старое устройство не скомпрометировано. При компрометации используйте раздел отзыва в инструкции Tailscale.','The old device is not compromised. For a compromise follow the official revocation procedure.'),
+     t('На новом устройстве получил публичный tlpub через tailscale lock status. На доверенном узле выполнил tailscale lock add с полным проверенным tlpub.','I obtained the public tlpub with tailscale lock status and ran tailscale lock add with the verified full tlpub on a trusted signer.'),
+     t('Другой подписывающий узел видит новый ключ. Я проверил доступ через него и оставляю не менее двух подписывающих узлов.','Another signer sees the new key. I tested access and will keep at least two signing nodes.'),
+     t('На сохраняемом узле выполнил tailscale lock remove с полным старым tlpub и сверил повторные подписи.','I ran tailscale lock remove with the old full tlpub on a retained signer and verified re-signing.')
+    ],
+    disable:[
+     t('Понимаю, что новые узлы смогут подключаться без дополнительной подписи во всей этой сети.','I understand this removes the extra signature requirement across the tailnet.'),
+     t('В Device management → Disable Tailnet Lock ввёл один секрет отключения только в официальной консоли и подтвердил действие. Считаю использованный секрет публичным.','In Device management → Disable Tailnet Lock I entered one disablement secret only in the official console and confirmed. The used secret is now public.'),
+     t('Сверил tailscale lock status на нескольких устройствах. При новом включении сохраню новые секреты.','I checked tailscale lock status on multiple devices. Reinitialization requires fresh recovery secrets.')
+    ],
+    recover:[
+     t('Сверил tailscale lock status и tailscale lock log на оставшихся узлах. Если утеряно одно доверенное устройство, но осталось второе, сначала добавлю новое через «Заменить».','I checked tailscale lock status and tailscale lock log on surviving nodes. If a trusted signer remains, I will use Replace to add a new one.'),
+     t('Если подписывающих узлов нет, использовал сохранённый секрет в Device management → Disable Tailnet Lock. Если секрет утерян и при включении создан резерв для поддержки, обратился в Tailscale. Без секрета или резерва остановитесь.','If all signers are lost, I used my stored disablement secret in Device management → Disable Tailnet Lock or contacted support if escrow was configured. Without a secret or escrow, stop here.'),
+     t('Проверил состояние сети. Если блокировка снята, заново включу её с новыми подписывающими устройствами и сохраню новые секреты.','I verified the network state. If disabled, I will initialize with new trusted signers and save fresh secrets.')
+    ]
+   };
+   area.insertAdjacentHTML('beforeend',`<details id="lock-guide"><summary>${t('Пошаговое управление Tailnet Lock','Tailnet Lock walkthrough')}</summary>
+    <p class="note warn">${t('Сначала проверьте независимый вход. Эти действия выполняет владелец или администратор в консоли Tailscale и терминале. Секреты и вывод команд сюда не вставляйте.','Test independent access first. An owner or administrator performs these steps in the Tailscale console and terminal. Keep all secrets and command output outside this panel.')}</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://tailscale.com/docs/features/tailnet-lock">${t('Официальная инструкция','Official guide')}</a> ·
+    <a target="_blank" rel="noopener noreferrer" href="https://console.tailscale.com/admin/settings/device-management">Device management</a>
+    <label>${t('Задача','Task')}<select id="lock-operation">${choices.map(([v,label])=>`<option value="${v}">${label}</option>`).join('')}</select></label>
+    <div id="lock-steps"></div>${actionButton('lock-verify',t('Сверить с роутером','Verify router state'))}<p role="status"></p></details>`);
+   const guide=$('#lock-guide'),select=$('#lock-operation'),stepsBox=$('#lock-steps'),verify=$('#lock-verify'),note=$('[role=status]',guide);
+   const update=()=>{
+    note.textContent='';verify.disabled=true;
+    stepsBox.innerHTML=[t('У меня есть независимый вход и права администратора этой сети.','I have independent access and administrator permissions for this tailnet.'),...steps[select.value]].map((label,i)=>
+     `<label class="check-row" ${i?'hidden':''}><input type="checkbox"><span>${i+1}. ${label}</span></label>`).join('');
+    const fields=$$('input',stepsBox);
+    stepsBox.onchange=()=>{
+     let done=true;
+     fields.forEach(box=>{box.parentNode.hidden=!done;if(!done)box.checked=false;done=done&&box.checked});
+     verify.disabled=!done;note.textContent='';
+    };
+   };
+   decorateFields(guide);select.onchange=update;update();
+   verify.onclick=async()=>{
+    if(!current()||flight||verify.disabled)return;
+    const task=select.value;
+    verify.disabled=select.disabled=true;stepsBox.inert=true;
+    try{
+     const fresh=await send('tailLockView',{});
+     if(!current()||!guide.isConnected)return;
+     const ok=fresh.router===reply.router&&(
+      task==='disable'?!fresh.enabled:
+      task==='recover'?(!fresh.enabled||fresh.signed&&fresh.trusted>=2):
+      fresh.enabled&&fresh.signed&&fresh.trusted>=2&&(task!=='replace'||fresh.revision!==reply.revision));
+     note.textContent=(ok?t('Проверено на роутере.','Router verified.'):t('Результат не подтверждён.','Result not confirmed.'))+' '+(fresh.enabled?t('Включено','Enabled'):t('Отключено','Disabled'))+' · '+t('Доверенных ключей','Trusted keys')+' '+fresh.trusted+'. '+t('Обновите статус и сверьте полные ключи на устройствах.','Refresh status and compare the full keys on each device.');
+    }catch{note.textContent=t('Не удалось перечитать статус.','Could not refresh state.')}
+    finally{verify.disabled=select.disabled=stepsBox.inert=false}
+   };
+  }
   function tenantTools(){
    const pane=$('#admin-results'),identity=login,valid=()=>connected()&&login===identity&&section==='tenant'&&pane.isConnected;
    if(stale||!valid())return;
@@ -857,6 +1045,7 @@ const networkAdmin=(()=>{
       };
       $('#tenant-key-scope').onchange=showKeys;$('#tenant-key-find').oninput=showKeys;showKeys();
       button('tenant-key-new',issue,()=>create());
+      renewalGuide(area,current);
      }else if(view==='postureView'){
       const rows=reply.rows.sort((a,b)=>a.attribute.localeCompare(b.attribute));
       area.innerHTML=`<p>${t('Проверка фактических атрибутов устройства. Окончательный доступ определяют правила сети.','Check actual device attributes. Tailnet policy determines effective access.')}</p>`;
@@ -881,6 +1070,7 @@ const networkAdmin=(()=>{
         reply.changes.length?'<ol>'+reply.changes.map(k=>'<li>'+E(labels.get(k)||t('Другая операция','Other operation'))+'</li>').join('')+'</ol>':t('Нет записей','No entries'):
         t('Клиент не вернул журнал в поддерживаемом формате.','This client did not return a supported log.')}</details>`);
       }
+      lockGuide(area,reply,current);
       if(!reply.pending.length)return;
       area.insertAdjacentHTML('beforeend',table([t('Без подписи','Filtered peers'),t('Конец ключа','Key suffix')],reply.pending.map(v=>[E(v.name),E(v.suffix)])));
       if(!reply.canSign){area.append(t('Для подписи нужен доверенный роутер.','A trusted router is required to sign.'));return}
@@ -1815,7 +2005,12 @@ const networkAdmin=(()=>{
      <small>${t('Обновления через App Store и Google Play этому условию не соответствуют.','Updates through the App Store and Google Play do not meet this condition.')}</small>
      <label class="check-row"><input id="posture-encrypted" type="checkbox"><span>${t('Требовать шифрование данных клиента на диске','Require encrypted Tailscale state at rest')}</span></label>
     </details>
+    <details id="posture-advanced"><summary>${t('Дополнительные условия','Additional conditions')}</summary>
+     <p class="muted small">${t('Все строки обязательны. Для IN и NOT IN разделяйте значения запятыми. Страна и внешний адрес зависят от тарифа. Устройства вне этой сети и за маршрутизаторами подсетей могут не проходить проверку атрибутов.','Every row must match. For IN and NOT IN separate values with commas. Geolocation depends on the plan. External and subnet-routed clients may not be subject to posture checks.')}</p>
+     <div id="posture-extras"></div>${actionButton('posture-plus',t('Добавить условие','Add condition'))}
+    </details>
     <label class="check-row"><input id="posture-alert" type="checkbox"><span>${t('Предупреждать в Tailscale, если устройство не прошло проверку','Show a Tailscale warning when the check fails')}</span></label>
+    <label class="check-row"><input id="posture-badge" type="checkbox"><span>${t('Показывать отметку в консоли Tailscale','Show a badge in the Tailscale console')}</span></label>
     <label id="posture-notice" hidden>${t('Сообщение пользователю (необязательно)','Message to the user (optional)')}<input id="posture-message" maxlength="256"></label>
     <label>${t('Добавить условие к разрешению','Require posture on grant')}<select id="posture-grant"><option value="">${t('Только определение','Definition only')}</option>${options}</select></label>
     <small>${t('Доступны только grants без проверки и без общей defaultSrcPosture. Диагностика устройства доступна в разделе управления Tailscale.','Only grants without a check or a defaultSrcPosture are available. See Tailscale management for device diagnostics.')}</small>
@@ -1827,18 +2022,111 @@ const networkAdmin=(()=>{
    const ver=/^\d{1,5}\.\d{1,5}(?:\.\d{1,5})?$/;
    const osVersion=$('#posture-os-version'),updates=$('#posture-autoupdate'),encrypted=$('#posture-encrypted');
    const osVer=/^\d{1,5}(?:\.\d{1,5}){0,3}$/;
+   const extras=$('#posture-extras'),plus=$('#posture-plus');
+   const extraKinds=[
+    ['ip:country',t('Страна','Country'),'US, GB'],
+    ['ip:publicAddress',t('Внешний IP или сеть','Public IP or subnet'),'192.0.2.0/24, 2001:db8::/32'],
+    ['node:osVersion',t('Версия ОС','OS version'),'14.4'],
+    ['node:tsVersion',t('Версия Tailscale','Tailscale version'),'1.98.0'],
+    ['text',t('Свой атрибут · текст','Custom · text'),'office'],
+    ['number',t('Свой атрибут · число','Custom · number'),'80'],
+    ['bool',t('Свой атрибут · да/нет','Custom · boolean'),'true']
+   ];
+   const operators=kind=>[
+    ...(['ip:country','ip:publicAddress','text'].includes(kind)?['IN','NOT IN']:[]),
+    '==','!=',...(['number','node:osVersion','node:tsVersion'].includes(kind)?['>=','>','<=','<']:[]),
+    ...(!kind.startsWith('ip:')?['IS SET','NOT SET']:[])
+   ];
+   const address=value=>{
+    const [ip,bits,extra]=value.split('/'),v6=ip.includes(':');
+    if(extra!==undefined||bits!==undefined&&(!/^(0|[1-9]\d{0,2})$/.test(bits)||Number(bits)>(v6?128:32)))return false;
+    if(v6){
+     if(!/^[a-fA-F0-9:]+$/.test(ip))return false;
+     try{new URL('http://['+ip+']/');return true}catch{return false}
+    }
+    const parts=ip.split('.');
+    return parts.length===4&&parts.every(n=>/^(0|[1-9]\d{0,2})$/.test(n)&&Number(n)<=255);
+   };
+   function formatExtra(kind,key,op,value){
+    const builtin=kind.includes(':'),attr=builtin?kind:'custom:'+key;
+    if(!operators(kind).includes(op)||!builtin&&!/^[a-zA-Z][a-zA-Z0-9_-]{0,62}$/.test(key))return '';
+    if(op.endsWith('SET'))return attr+' '+op;
+    const multi=op.endsWith('IN'),list=value.split(',').map(s=>s.trim());
+    if(!value||value.length>1024||list.length>(multi?64:1)||list.some(v=>!v)||new Set(list).size!==list.length)return '';
+    const ok=list.every(v=>{
+     switch(kind){
+      case 'ip:country':return /^[A-Z]{2}$/.test(v);
+      case 'ip:publicAddress':return address(v);
+      case 'node:osVersion':return osVer.test(v);
+      case 'node:tsVersion':return ver.test(v);
+      case 'bool':return /^(true|false)$/.test(v);
+      case 'number':return /^-?(?:0|[1-9]\d{0,11})(?:\.\d{1,6})?$/.test(v);
+      case 'text':return /^[a-zA-Z0-9_@.+ -]{1,100}$/.test(v);
+      default:return false;
+     }
+    });
+    if(!ok)return '';
+    const encoded=list.map(v=>['number','bool'].includes(kind)?v:"'"+v+"'");
+    return attr+' '+op+' '+(multi?'['+encoded.join(', ')+']':encoded[0]);
+   }
+   function extraLine(row){
+    const field=key=>$('[data-'+key+']',row).value;
+    return formatExtra(field('attr'),field('key'),field('op'),field('val'));
+   }
+   function addExtra(expr=''){
+    if(extras.children.length>=24)return false;
+    let [kind,key,op,value]=['ip:country','','IN',''];
+    if(expr){
+     const m=expr.match(/^([a-z]+:[A-Za-z0-9_-]+) (NOT IN|IN|IS SET|NOT SET|==|!=|>=|<=|>|<)(?: (.+))?$/);
+     if(!m)return false;
+     kind=m[1];op=m[2];value=m[3]||'';
+     if(kind.startsWith('custom:')){
+      key=kind.slice(7);
+      kind=/^(true|false)$/.test(value)?'bool':/^-?\d/.test(value)?'number':'text';
+     }
+     if(!extraKinds.some(([k])=>k===kind))return false;
+     if(op.endsWith('IN'))value=value.slice(1,-1);
+     value=value.replaceAll("'","");
+     // Preserve arbitrary or differently quoted expressions in source mode.
+     if(formatExtra(kind,key,op,value)!==expr)return false;
+    }
+    const row=document.createElement('div');row.className='admin-care';
+    row.innerHTML=`<label>${t('Атрибут','Attribute')}<select data-attr>${extraKinds.map(([v,label])=>`<option value="${v}">${label}</option>`).join('')}</select></label>
+     <label data-key-field>custom:<input data-key maxlength="63" placeholder="managed"></label>
+     <label>${t('Условие','Operator')}<select data-op></select></label>
+     <label data-val-field>${t('Значение','Value')}<input data-val maxlength="1024" dir="ltr"></label>
+     <button type="button" class="text-link">${t('Убрать условие','Remove condition')}</button>`;
+    const attr=$('[data-attr]',row),operator=$('[data-op]',row),input=$('[data-val]',row);
+    const toggle=()=>{
+     $('[data-val-field]',row).hidden=input.disabled=operator.value.endsWith('SET');
+     input.required=!input.disabled;
+    };
+    const sync=()=>{
+     $('[data-key-field]',row).hidden=attr.value.includes(':');
+     input.placeholder=extraKinds.find(([v])=>v===attr.value)[2];
+     operator.innerHTML=operators(attr.value).map(v=>`<option>${E(v)}</option>`).join('');
+     toggle();
+    };
+    attr.value=kind;sync();operator.value=op;toggle();
+    $('[data-key]',row).value=key;input.value=value;
+    attr.onchange=()=>{input.value='';sync()};
+    operator.onchange=toggle;
+    $('button',row).onclick=()=>{row.remove();refresh()};
+    extras.append(row);decorateFields(row);return true;
+   }
+   plus.onclick=()=>{if(!plus.disabled&&addExtra())refresh()};
    let encryptedCheck;
-   const additional=$$('[data-posture-os]',form),alert=$('#posture-alert'),message=$('#posture-message');
+   const additional=$$('[data-posture-os]',form),alert=$('#posture-alert'),badge=$('#posture-badge'),message=$('#posture-message');
    const assertions=()=>{
     const allowed=[...new Set([os.value,...additional.filter(f=>f.checked).map(f=>f.value)].filter(Boolean))];
     const system=allowed.length>1?`node:os IN ['${allowed.join("', '")}']`:allowed.length?`node:os == '${allowed[0]}'`:'';
     return [system,version.value&&`node:tsVersion >= '${version.value}'`,stable.checked&&"node:tsReleaseTrack == 'stable'",
      osVersion.value&&`node:osVersion == '${osVersion.value}'`,updates.checked&&'node:tsAutoUpdate == true',
-     encrypted.checked&&encryptedCheck].filter(Boolean);
+     encrypted.checked&&encryptedCheck].filter(Boolean).concat([...extras.children].map(extraLine));
    };
    const definition=()=>{
     const rows=assertions();
-    if(alert.checked)return {assertions:rows,onFailure:{showAlerts:['warn-in-client'],...(message.value?{endUserMessage:message.value}:{})}};
+    if(alert.checked||badge.checked)return {assertions:rows,onFailure:{showAlerts:[badge.checked&&'badge-in-console',alert.checked&&'warn-in-client'].filter(Boolean),...(message.value?{endUserMessage:message.value}:{})}};
     return Array.isArray(checks[selected()])?rows:{assertions:rows};
    };
    const refresh=()=>{
@@ -1849,15 +2137,18 @@ const networkAdmin=(()=>{
      if(!os.value)field.checked=false;
     }
     $('#posture-alternatives').hidden=!os.value;
-    $('#posture-notice').hidden=!alert.checked;
-    message.disabled=blocked||!alert.checked;
-    preview.textContent=blocked?'':JSON.stringify(definition(),null,2);
+    $('#posture-notice').hidden=!alert.checked&&!badge.checked;
+    message.disabled=blocked||!alert.checked&&!badge.checked;
+    extras.inert=blocked;
+    plus.disabled=blocked||extras.children.length>=24;
+    preview.textContent=blocked?'':assertions().includes('')?t('Заполните все дополнительные условия.','Complete every additional condition.'):JSON.stringify(definition(),null,2);
    };
    const referenced=(obj,key)=>typeof obj==='string'?obj.toLowerCase()===key.toLowerCase():!!obj&&typeof obj==='object'&&Object.values(obj).some(v=>referenced(v,key));
    const change=()=>{
     const k=selected();
+    extras.replaceChildren();
     name.readOnly=!!k;name.value=k.slice(8);os.value='';version.value='';stable.checked=false;grant.value='';
-    alert.checked=false;message.value='';for(const field of additional)field.checked=false;
+    badge.checked=alert.checked=false;message.value='';for(const field of additional)field.checked=false;
     osVersion.value='';updates.checked=false;encrypted.checked=false;encryptedCheck="node:tsStateEncrypted == 'true'";
     let valid=true;
     if(k){
@@ -1867,10 +2158,10 @@ const networkAdmin=(()=>{
       valid=Object.keys(item).every(f=>['assertions','onFailure'].includes(f));
       if(valid&&Object.hasOwn(item,'onFailure')){
        const failure=item.onFailure,text=failure?.endUserMessage;
-       valid=Array.isArray(failure?.showAlerts)&&failure.showAlerts.length===1&&failure.showAlerts[0]==='warn-in-client'&&
+       valid=Array.isArray(failure?.showAlerts)&&failure.showAlerts.length>0&&new Set(failure.showAlerts).size===failure.showAlerts.length&&failure.showAlerts.every(a=>['warn-in-client','badge-in-console'].includes(a))&&
         Object.keys(failure).every(f=>['showAlerts','endUserMessage'].includes(f))&&
         (text===undefined||typeof text==='string'&&text.length<=256&&!/[\r\n]/.test(text));
-       if(valid){alert.checked=true;message.value=text||''}
+       if(valid){alert.checked=failure.showAlerts.includes('warn-in-client');badge.checked=failure.showAlerts.includes('badge-in-console');message.value=text||''}
       }
      }
      if(valid)for(const assertion of rows){
@@ -1886,11 +2177,12 @@ const networkAdmin=(()=>{
       else if(m&&m[1]==='osVersion =='&&osVer.test(m[2])&&!osVersion.value)osVersion.value=m[2];
       else if(assertion==='node:tsAutoUpdate == true'&&!updates.checked)updates.checked=true;
       else if([encryptedCheck,'node:tsStateEncrypted == true'].includes(assertion)&&!encrypted.checked){encrypted.checked=true;encryptedCheck=assertion}
-      else {valid=false;break}
+      else if(!addExtra(assertion)){valid=false;break}
      }
     }
+    $('#posture-advanced').open=extras.children.length>0;
     error.textContent=valid?'':unsupported;
-    for(const input of [os,version,stable,osVersion,updates,encrypted,alert,grant,$('#posture-save')])input.disabled=!valid;
+    for(const input of [os,version,stable,osVersion,updates,encrypted,alert,badge,grant,$('#posture-save')])input.disabled=!valid;
     $('#posture-alternatives').open=additional.some(f=>f.checked);
     $('#posture-security').open=Boolean(osVersion.value||updates.checked||encrypted.checked);
     remove.hidden=!k||!valid||referenced(root,k);
@@ -1903,6 +2195,7 @@ const networkAdmin=(()=>{
     const k=selected()||'posture:'+name.value;
     if(!selected()&&(deleting||has(checks,k))){error.textContent=t('Это имя уже занято.','This name is in use.');return}
     if(deleting&&(!selected()||referenced(root,k)))return;
+    if(!deleting&&assertions().includes('')){error.textContent=t('Проверьте значения и типы дополнительных условий.','Verify the values and types of additional conditions.');$('#posture-advanced').open=true;return}
     if(!deleting&&osVersion.value&&!osVer.test(osVersion.value)){error.textContent=t('Введите версию ОС в числовом формате, например 13.4.0.','Enter a numeric OS version, such as 13.4.0.');return}
     if(!deleting&&(!assertions().length||version.value&&!ver.test(version.value))){error.textContent=t('Задайте хотя бы одно условие. Пример версии — 1.98.0.','Set at least one assertion. Use a version such as 1.98.0.');return}
     try{
@@ -2687,7 +2980,7 @@ const networkAdmin=(()=>{
    const windowed=job.kind==='window';
    return `<p class="muted small">${E(login.server)}</p><h3>${E(job.name)}${windowed?'':' · ID '+E(job.id)}</h3>
     ${windowed?`<p>${E(careTime(job.start))} — ${E(careTime(job.end))}</p>`:
-     `<details open><summary>${t('Публичные адреса','Public addresses')} · ${job.removed.length}</summary><div class="care-routes" dir="ltr">${careRoutes(job)}</div></details>`}`;
+     `<details open><summary>${job.subnets?t('Публичные подсети','Public subnets'):t('Публичные адреса','Public addresses')} · ${job.removed.length}</summary><div class="care-routes" dir="ltr">${careRoutes(job)}</div></details>`}`;
   }
   function careStatus(job){
    if(Array.isArray(job.jobs))return careHome(job);
@@ -2696,6 +2989,8 @@ const networkAdmin=(()=>{
    if(!job.kind){
     const choices=state.devices.filter(d=>d.online&&d.authorized&&!d.expired&&!d.routesUnavailable&&
      d.approved?.some(s=>(s.endsWith('/32')||s.endsWith('/128'))&&!d.advertised?.includes(s)));
+    const prefixDevices=state.devices.filter(d=>d.online&&d.authorized&&!d.expired&&!d.routesUnavailable&&
+     d.approved?.some(s=>!d.advertised?.includes(s)&&!s.endsWith('/0')&&!s.endsWith(s.includes(':')?'/128':'/32')));
     openEditor(careTitle,`<div class="admin-care"><h3>${t('Очистка одобрений','Approval cleanup')}</h3>
      <p>${t('Панель проверяет выбранный узел каждый час. Через 7 дней она сохранит копию и снимет одобрения с выбранных адресов, если узел по-прежнему их не объявляет. Каждая следующая партия проверяется ещё 7 дней.','Checks run hourly for 7 days before each cleanup. The panel backs up and removes approvals for the selected public host addresses if the selected device never advertises them during checks.')}</p>
      <p class="muted small">${t('Подсети, Exit Node, адреса с автоодобрением и пересечения с другими узлами исключены. При изменениях или пропуске проверок задание отменяется.','Subnets, exit routes, automatic approvals and overlaps with other nodes are excluded. Changes or missed checks cancel this task.')}</p>
@@ -2706,6 +3001,11 @@ const networkAdmin=(()=>{
        <label class="check-row"><input id="care-v6" type="checkbox"><span>${t('Помимо IPv4 /32 проверить публичные IPv6 /128','Include public IPv6 /128 alongside IPv4 /32')}</span></label>
        <label>${t('Расписание','Schedule')}<select id="care-weeks"><option value="0">${t('Один раз через 7 дней','Once after 7 days')}</option>${[2,4,8].map(n=>`<option value="${n}">${t('Раз в неделю, число этапов','Weekly, total batches')} · ${n}</option>`).join('')}</select></label>
        ${actionButton('care-preview',t('Проверить адреса','Check addresses'),'primary')}`:`<p class="muted">${t('Нет подключённых устройств с лишними одобрениями /32 или /128.','No online devices with unused /32 or /128 approvals.')}</p>`}
+     ${prefixDevices.length?`<details><summary>${t('Проверить целые подсети','Review whole subnets')}</summary>
+      <p>${t('Выберите один узел и отметьте сети IPv4 /14–/31 вручную. Локальные сети, Exit Node, автоодобрения и пересечения защищены. Срок проверки — 7 дней. Возврат требует повторного объявления сети.','Select one device, then select IPv4 /14–/31 subnets individually. LAN, exit routes, automatic approvals and overlaps are protected. Checks take 7 days. Restore requires re-advertisement.')}</p>
+      <label>${t('Устройство','Device')}<select id="care-subnet-id">${prefixDevices.map(d=>`<option value="${E(d.id)}">${E(deviceName(d))} · ID ${E(d.id)}</option>`).join('')}</select></label>
+      <label class="check-row"><input id="care-subnet-v6" type="checkbox"><span>${t('Также проверить публичные IPv6 /32–/127','Include public IPv6 /32–/127')}</span></label>
+      ${actionButton('care-subnet-preview',t('Проверить подсети','Check subnets'))}</details>`:''}
      <h3>${t('Временный доступ','Temporary access')}</h3>
      <p>${t('Откройте «Правила доступа». В сохранённых изолированных группах выберите направление и время доступа.','Open Access rules to schedule a one-way connection between saved, isolated groups.')}</p></div>`);
     if($('#care-id')){
@@ -2717,6 +3017,13 @@ const networkAdmin=(()=>{
      };
      primary.onchange=sync;for(const field of extras)field.onchange=sync;sync();
     }
+    if($('#care-subnet-preview'))$('#care-subnet-preview').onclick=()=>{
+     const args={id:$('#care-subnet-id').value,careSubnets:true,includeIPv6:$('#care-subnet-v6').checked};
+     void careRequest('carePreview',args,j=>{
+      if(!j.subnets||!j.removed?.length)throw Error(t('Не удалось проверить подсети.','Could not verify subnets.'));
+      selectCareRoutes(j,args);
+     });
+    };
     if($('#care-preview'))$('#care-preview').onclick=()=>{
      const args={id:$('#care-id').value,...(Number($('#care-weeks').value)?{careWeeks:Number($('#care-weeks').value)}:{}),...($('#care-v6').checked?{includeIPv6:true}:{})};
      const extra=$$('[data-care-extra]:checked',dialog).map(f=>f.value);
@@ -3591,6 +3898,185 @@ volumes:
    cmd+' down'
   ]};
  }
+ // A standalone program for an operator at the Docker host. It cannot
+ // access the admin API, install ACLs or send credentials to this panel.
+ function localInstaller(plan){
+  const recorder=!plan.spec,project=plan.filename.slice(0,-5);
+  if(!/^tsk-(?:rec|hs)-[a-z0-9-]+$/.test(project))throw Error();
+  // Never inherit a registration key on normal startups.
+  const yaml=plan.yaml.replace('    environment:\n      - TS_AUTHKEY\n','');
+  return String.raw`#!/usr/bin/env python3
+# Generated by TailscaleKeen. Run on a trusted Linux Docker host with python3 -I.
+# --check is read-only. Only --install creates a project. No ACL or firewall edits.
+import getpass, os, re, secrets, signal, socket, stat, subprocess, sys, time, warnings
+from pathlib import Path
+PROJECT = ${JSON.stringify(project)}
+SERVICE = ${recorder?'"recorder"':'"headscale"'}
+CONFIG = ${JSON.stringify(yaml)}
+PORT = ${plan.spec?.port||0}
+HOME = Path('/opt') / PROJECT
+FILE = HOME / 'compose.yaml'
+BOOT = PROJECT+'-enroll'
+ENV = {'PATH':'/usr/bin:/bin','HOME':'/root','COMPOSE_DISABLE_ENV_FILE':'1'}
+DOCKER = ['/usr/bin/docker','--host=unix:///var/run/docker.sock']
+COMPOSE = ['compose','--env-file','/dev/null','-p',PROJECT,'-f']
+phase = 'preflight'
+
+def require(ok):
+    if not ok:
+        raise ValueError()
+
+def docker(*args, payload=b'', env=None, timeout=60):
+    proc = subprocess.run(DOCKER+list(args), input=payload, cwd='/', timeout=timeout,
+        env=env or ENV, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+    return proc.stdout.decode().strip()
+
+def compose(*args, **kwargs):
+    return docker(*COMPOSE, str(FILE), *args, **kwargs)
+
+def common():
+    require(sys.platform=='linux' and os.geteuid()==0 and sys.version_info>=(3,9))
+    os.umask(0o077)
+    st = HOME.parent.lstat()
+    require(stat.S_ISDIR(st.st_mode) and not st.st_mode & 0o022 and st.st_uid==0)
+    docker('version','--format','{{.Server.Version}}')
+    version = docker('compose','version','--short')
+    m = re.match(r'^v?(\d+)\.(\d+)\.(\d+)', version)
+    require(m and tuple(map(int,m.groups()))>=(2,23,1))
+    docker(*COMPOSE, '-', 'config','--quiet',payload=CONFIG.encode())
+
+def preflight():
+    require(not os.path.lexists(HOME))
+    require(not docker('ps','-aq','--filter','label=com.docker.compose.project='+PROJECT))
+    require(not docker('ps','-aq','--filter','name=^/'+BOOT+'$'))
+    for resource, suffix in (('volume',${recorder?'"archive"':'"state"'}),('network',${recorder?'"recording"':'"control"'})):
+        require(not docker(resource,'ls','-q','--filter','name=^'+PROJECT+'_'+suffix+'$'))
+    if PORT:
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', PORT))
+
+def existing():
+    for path in (HOME,FILE):
+        st = path.lstat()
+        require(st.st_uid==0 and not st.st_mode & 0o077)
+        require(stat.S_ISDIR(st.st_mode) if path==HOME else stat.S_ISREG(st.st_mode))
+    require(FILE.read_bytes()==CONFIG.encode())
+
+def running(cid):
+    require(re.fullmatch('[a-f0-9]{64}',cid))
+    require(docker('inspect','--format','{{.State.Running}} {{.RestartCount}}',cid)=='true 0')
+
+def inspect_service():
+    cid = compose('ps','-q',SERVICE)
+    running(cid)
+    if PORT:
+        require(docker('inspect','--format','{{.State.Health.Status}}',cid)=='healthy')
+    return cid
+
+def confirm(message):
+    require(sys.stdin.isatty() and sys.stderr.isatty())
+    require(input(message+' Type '+PROJECT+' to confirm: ')==PROJECT)
+
+${recorder?String.raw`def enroll():
+    # The short-lived bootstrap container alone receives the one-time key.
+    # Trusted Docker administrators can inspect its environment until removal.
+    warnings.simplefilter('error',getpass.GetPassWarning)
+    key = getpass.getpass('Single-use tagged recorder auth key (hidden): ')
+    require(re.fullmatch(r'tskey-auth-[A-Za-z0-9_-]{10,512}',key))
+    # Match the exact one-shot job even when interrupted before receiving
+    # the container ID. Never stop an unrelated resource by project name.
+    label = 'io.tailscalekeen.job='+secrets.token_hex(16)
+    cid = ''
+    try:
+        cid = compose('run','--rm','--no-deps','-d','--name',BOOT,'--label',label,'-e','TS_AUTHKEY',
+                      SERVICE,env=dict(ENV,TS_AUTHKEY=key))
+        del key
+        time.sleep(4)
+        running(cid)
+        confirm('Verify this device and its recorder tag are online in the Tailscale console.')
+        running(cid)
+    finally:
+        if not re.fullmatch('[a-f0-9]{64}',cid):
+            cid = docker('ps','-aq','--no-trunc','--filter','label='+label)
+        if cid:
+            require(re.fullmatch('[a-f0-9]{64}',cid))
+            docker('stop','-t','10',cid)
+            for _ in range(10):
+                if not docker('ps','-aq','--filter','id='+cid):
+                    break
+                time.sleep(0.5)
+            else:
+                raise ValueError()
+`:''}
+def install():
+    global phase
+    preflight()
+    confirm(${recorder?'"Existing eligible tailnet only. Notify participants before recording. Install recorder?"':'"Verify separate DNS, subnet, backups and port availability. Install new Headscale?"'})
+    preflight()
+    HOME.mkdir(mode=0o700)
+    with FILE.open('x') as out:
+        out.write(CONFIG)
+    existing()
+    phase = 'pulling pinned image'
+    compose('pull',SERVICE,timeout=600)
+    phase = '${recorder?'enrollment, verify the temporary container was removed':'Headscale configuration validation'}'
+    ${recorder?'enroll()':"compose('run','--rm','--no-deps',SERVICE,"+(plan.spec.version==='beta'?"'check','config'":"'configtest'")+")"}
+    phase = 'startup'
+    try:
+        compose('up','--no-build','--no-recreate','-d','--wait','--wait-timeout','90',SERVICE,timeout=120)
+        first = inspect_service()
+        time.sleep(5)
+        require(first==inspect_service())
+        ${recorder?"confirm('Verify the same recorder is online without a key after restart. Do not enable recording yet.')":"print('Local health check passed. Configure HTTPS and policy before adding users.')"}
+    except BaseException:
+        compose('stop',SERVICE)
+        raise
+    print('Running:',PROJECT,'in',HOME)
+
+def main(mode):
+    global phase
+    common()
+    if mode=='--check':
+        preflight()
+        print('Project available. Images and enrollment are checked only during installation.')
+    elif mode=='--install':
+        install()
+    elif mode in ('--stop','--status'):
+        phase = 'checking existing project'
+        existing()
+        if mode=='--status':
+            inspect_service()
+            print('Container running. Verify reachability separately.')
+        else:
+            confirm('Stop this project? Restore any SSH recording rules or proxy configuration first.')
+            compose('stop',SERVICE)
+            print('Stopped. Data retained.')
+    else:
+        raise ValueError()
+
+if __name__=='__main__':
+    signal.signal(signal.SIGTERM,lambda *_:sys.exit(1))
+    try:
+        main(sys.argv[1] if len(sys.argv)==2 else '--check')
+    except (Exception, KeyboardInterrupt):
+        sys.exit('Not confirmed during '+phase+'. Inspect '+PROJECT+' and its volumes locally. No automatic deletion.')
+`;
+ }
+ function installerGuide(plan,out,save){
+  const name=plan.filename.replace('.yaml','.py'),rec=!plan.spec;
+  const guide=document.createElement('details');
+  guide.id='deploy-local';
+  guide.innerHTML=`<summary>${t('Готовый установщик для VPS','Standalone VPS installer')}</summary>
+   <p>${t('Нужны Linux, root, Python 3.9+ и Docker Compose 2.23.1+. Манифест уже внутри файла. Используйте один способ установки. Мастер не включает внешние порты, HTTPS или правила доступа.','Requires Linux, root, Python 3.9+ and Docker Compose 2.23.1+. Compose is embedded. Choose one deployment method. The installer does not publish ports, HTTPS or access rules.')}</p>
+   <p>${rec?t('Только для прежних пользователей tsrecorder. Введите одноразовый ключ с тегом только в терминале VPS. Пока работает временный контейнер, его окружение доступно администраторам Docker. Подтвердите узел и тег в Tailscale до и после запуска без ключа.','Existing tsrecorder customers only. Enter a tagged one-time key only in the VPS terminal. Docker administrators can inspect the temporary container environment. Verify the node and tag in Tailscale before and after the keyless restart.'):
+    t('Проверьте порт и сеть, затем подключите домен через Caddy. Не используйте tsk-deployer для повторного создания того же проекта.','Verify the port and address plan, then connect the domain with Caddy. Do not recreate this project with tsk-deployer.')}</p>
+   <button id="deploy-installer" type="button">${t('Скачать установщик','Download installer')}</button>
+   <ol>${[['--check',t('Проверить без установки','Check without installing')],['--install',t('Установить с подтверждением имени проекта','Install and confirm project name')],['--status',t('Проверить контейнер','Check the container')],['--stop',t('Только для отката. Данные сохранятся','Rollback only. Data retained')]].map(([option,caption])=>`<li>${caption}<pre>python3 -I ${E(name)} ${option}</pre></li>`).join('')}</ol>
+   <p>${rec?t('После проверки добавьте запись в одно правило SSH, проведите согласованный тест и проверьте файл в томе archive. Если установка прервалась, проверьте временный контейнер и отзовите неиспользованный ключ.','After verification, update one SSH rule, perform a consented test and verify the file in the archive volume. If interrupted check the bootstrap container and revoke any unused key.'):
+    t('Файлы проекта находятся в /opt под именем проекта. Внешнее подключение проверьте отдельно.','The project is stored under its own name in /opt. Verify external connectivity separately.')}</p>`;
+  out.prepend(guide);
+  $('#deploy-installer',guide).onclick=()=>{if(authorized()&&guide.isConnected)save(localInstaller(plan),name,'text/plain')};
+ }
  function clearOutput(){
   $('#deploy-error').textContent='';
   $('#deploy-out').replaceChildren();
@@ -3724,6 +4210,7 @@ volumes:
      out.innerHTML=`<h3>${E(plan.summary)}</h3>`;
      deployOnVPS(out,plan,save);return;
     }
+    installerGuide(plan,out,save);
     if(plan.spec){
      $('#deploy-caddy').onclick=()=>save(`${plan.spec.domain} {
     reverse_proxy 127.0.0.1:${plan.spec.port} {

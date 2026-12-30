@@ -7,14 +7,27 @@ import (
 	"time"
 )
 
-// Both fields default to zero for legacy ICMP failure-only policies.
+// Fields default to zero for legacy ICMP failure-only policies.
 // TCP measures a handshake to one service without sending application data.
 type choiceMonitor struct {
-	Quality bool   `json:"quality,omitempty"`
-	TCP     uint16 `json:"tcp,omitempty"`
+	Quality     bool   `json:"quality,omitempty"`
+	TCP         uint16 `json:"tcp,omitempty"`
+	GapMS       uint16 `json:"gap_ms,omitempty"`
+	GainPercent uint8  `json:"gain_percent,omitempty"`
 }
 
-func (m choiceMonitor) valid(failover bool) bool { return !m.Quality || failover }
+// Zero means the original thresholds. Overrides can make switching more
+// conservative but never relax the previous 15 ms AND 20 percent floors.
+func (m choiceMonitor) valid(failover bool) bool {
+	if !m.Quality {
+		return m.GapMS == 0 && m.GainPercent == 0
+	}
+	return failover && (m.GapMS == 0 || m.GapMS >= 15 && m.GapMS <= 1000) && (m.GainPercent == 0 || m.GainPercent >= 20 && m.GainPercent <= 90)
+}
+
+func (m choiceMonitor) faster(slow, fast int) bool {
+	return slow-fast >= max(15, int(m.GapMS)) && fast*100 <= slow*(100-max(20, int(m.GainPercent)))
+}
 
 func choiceMonitorRequest(data M, failover bool) (choiceMonitor, bool) {
 	if _, set := data["monitor"]; !set {
@@ -26,14 +39,18 @@ func choiceMonitorRequest(data M, failover bool) (choiceMonitor, bool) {
 		return choiceMonitor{}, false
 	}
 	m := choiceMonitor{Quality: q}
-	if val, hasPort := raw["tcp"]; hasPort {
-		port := netNumber(val)
-		if len(raw) != 2 || port < 1 || port > 65535 {
+	for field, val := range raw {
+		switch n := netNumber(val); {
+		case field == "quality":
+		case field == "tcp" && n >= 1 && n <= 65535:
+			m.TCP = uint16(n)
+		case field == "gap_ms" && n >= 15 && n <= 1000:
+			m.GapMS = uint16(n)
+		case field == "gain_percent" && n >= 20 && n <= 90:
+			m.GainPercent = uint8(n)
+		default:
 			return choiceMonitor{}, false
 		}
-		m.TCP = uint16(port)
-	} else if len(raw) != 1 {
-		return choiceMonitor{}, false
 	}
 	return m, m.valid(failover)
 }
@@ -72,11 +89,10 @@ func (h *choiceHealth) record(k choiceProbe, primary, backup int, now time.Time)
 	}
 	faster := ""
 	if k.monitor.Quality && h.Primary && h.Backup {
-		// Require both an absolute margin of 15 ms and a 20% improvement.
-		if primary-backup >= 15 && backup*5 <= primary*4 {
+		if k.monitor.faster(primary, backup) {
 			faster = choiceAlternate(k.mode)
 		}
-		if backup-primary >= 15 && primary*5 <= backup*4 {
+		if k.monitor.faster(backup, primary) {
 			faster = k.mode
 		}
 	}
@@ -133,6 +149,15 @@ func (v *choiceScan) checkClient(ctx context.Context, run choiceCommand, cfg *ch
 	result := M{"key": key, "ip": ip, "bridge": bridge, "device": dev, "expected": expected, "target": c.Target, "monitor": c.Monitor, "checked": time.Now().Unix()}
 	if dev == expected {
 		result["ms"] = c.Monitor.measure(ctx, run, c.Target, dev)
+		// Probe a second path only for confirmed failover rules. The
+		// measurement never counts towards the automatic switching streak.
+		other := choiceAlternate(choiceBase(selected))
+		if alt := v.paths[dst].device(other); c.Failover && alt != "" && alt != dev && ctx.Err() == nil {
+			delay := c.Monitor.measure(ctx, run, c.Target, alt)
+			if ctx.Err() == nil {
+				result["alternate"] = M{"mode": other, "device": alt, "ms": delay}
+			}
+		}
 	}
 	return result, nil
 }

@@ -53,3 +53,52 @@ func TestControllerEventFiltering(t *testing.T) {
 		}
 	}
 }
+
+func TestControllerPeriodVisibility(t *testing.T) {
+	snap := M{"self": M{"ID": "14"}, "peers": []M{{"ID": "3"}}}
+	line := `{"at":3100000,"events":[{"at":1000000,"id":"3","state":"disconnected"},{"at":998400,"id":"4","state":"connected"}]}`
+	for _, period := range []string{"day", "week", "month", "", "30d", "/v1/sessions"} {
+		out, e := decodeControllerWindow(strings.NewReader(line), 3100001, snap, period)
+		if period == "month" {
+			if e != nil || len(out.Events) != 1 || out.Events[0].ID != "3" {
+				t.Fatal(e, out)
+			}
+		} else if e == nil {
+			t.Fatal(period)
+		}
+	}
+	if _, e := decodeControllerWindow(strings.NewReader(strings.Repeat(" ", 512*1024)+line), 3100001, snap, "month"); e == nil {
+		t.Fatal("oversize")
+	}
+}
+
+func TestControllerLocalPathWindowsNotShared(t *testing.T) {
+	const now int64 = 1800000000
+	snap := M{"self": M{"ID": "self"}, "peers": []M{{"ID": "peer"}, {"ID": "reader"}}}
+	var svc Service
+	h := &svc.monitor.history
+	h.realm = monitorRealm(snap)
+	h.presence.last = now
+	h.presence.base = now - 31*86400
+	for _, d := range []int64{31, 21, 4, 0} {
+		h.presence.paths.add(pathTransition{now - d*86400 - 60, "peer", "direct", "derp"})
+	}
+	for days, n := range map[int64]int{1: 1, 7: 2, 30: 3} {
+		wire := svc.pathWindow(snap, "self", now, true, days)
+		m, e := decodePathWindow(jsonBytes(wire), snap, "self", now, days)
+		if e != nil || len(nativeMaps(m["rows"])) != n {
+			t.Fatal(days, m, e)
+		}
+		if days > 1 {
+			if len(svc.pathWindow(snap, "reader", now, true, days).Rows) != 0 {
+				t.Fatal("remote window")
+			}
+			if _, e = decodePathWindow(jsonBytes(wire), snap, "peer", now, days); e == nil {
+				t.Fatal("remote window accepted")
+			}
+			if _, e = decodePathHistory(jsonBytes(wire), snap, "self", now); e == nil {
+				t.Fatal("wide window in daily mode")
+			}
+		}
+	}
+}

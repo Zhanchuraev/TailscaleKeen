@@ -21,6 +21,7 @@ import (
 type adminRequest struct {
 	WarningDays   int                 `json:"warningDays"`
 	CareSelection map[string][]string `json:"careSelection"`
+	CareSubnets   bool                `json:"careSubnets"`
 	CareRoutes    []string            `json:"careRoutes"`
 	CareNodes     []string            `json:"careNodes"`
 	ReplacementID string              `json:"replacementId"`
@@ -83,6 +84,8 @@ type adminDevice struct {
 	LastSeen          string   `json:"lastSeen"`
 	Created           string   `json:"created"`
 	Expiry            string   `json:"expiry"`
+	CanRenew          bool     `json:"canRenew,omitempty"`
+	RenewCheck        bool     `json:"renewCheck,omitempty"`
 	Expired           bool     `json:"expired,omitempty"`
 	OverlapApprovals  []int    `json:"overlapApprovals,omitempty"`
 	Tags              []string `json:"tags"`
@@ -147,7 +150,7 @@ func (r adminRouteFields) public() adminRoutes {
 // Headscale /api/headscale/v0 and Tailscale /api/v2 share the route fields.
 // Headscale v0 name is the editable label. hostname remains device-reported.
 type adminNode struct {
-	ID, NodeID, Name, Hostname, User             string
+	ID, NodeID, Name, Hostname, User, OS         string
 	LastSeen, Created, Expiry, Expires, Revision string
 	ConnectedToControl, KeyExpiryDisabled        bool
 	Expired                                      bool
@@ -173,6 +176,22 @@ func (n adminNode) public(cloud bool) adminDevice {
 		d.User, d.Authorized = n.User, n.Authorized
 		if !n.KeyExpiryDisabled {
 			d.Expiry = n.Expires
+			// A plan is bound to the stable ID and exact advertised tags.
+			// Unsupported clients must not get a reauthentication recipe.
+			end, err := time.Parse(time.RFC3339, n.Expires)
+			d.CanRenew = strings.EqualFold(n.OS, "linux") && !n.Expired && adminCloudID.MatchString(n.NodeID) && n.Authorized != nil && *n.Authorized &&
+				len(n.Tags) > 0 && len(n.Tags) <= 32 && len(n.Advertised) == 0 && err == nil && end.After(time.Now())
+			for _, tag := range n.Tags {
+				if !adminTagName.MatchString(tag) {
+					d.CanRenew = false
+					break
+				}
+			}
+			// Device listings can omit routes. Offer a preflight only and
+			// require the device to read its own live preferences in either case.
+			if d.CanRenew && n.Advertised == nil {
+				d.CanRenew, d.RenewCheck = false, true
+			}
 		}
 		d.Tags = append([]string{}, n.Tags...)
 	} else {

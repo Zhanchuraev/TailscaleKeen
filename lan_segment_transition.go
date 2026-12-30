@@ -7,8 +7,7 @@ import (
 	"strings"
 )
 
-// The external service is never invoked by the HTTP server. The owner can
-// preserve its launcher outside init.d via SSH and put it back unchanged.
+// Without a local trust file only the manual SSH procedure is available.
 const segmentSavedLauncher = "/opt/etc/tsk-home-routes/launcher.before-panel"
 const segmentProgram = "/opt/etc/tsk-home-routes/home-routes"
 

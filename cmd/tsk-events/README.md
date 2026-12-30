@@ -53,6 +53,27 @@ systemctl enable --now tsk-events-collect.timer tsk-events.socket
 3. Check `systemctl status tsk-events-collect.timer tsk-events.socket`. Check that `ss -lnt 'sport = :18139'` shows only the VPS Tailscale address, bound to tailscale0. A request without the pairing key from the paired IP should return 403. Do not forward the socket or expose it via a reverse proxy. Connections use the encrypted Tailscale tunnel and a separate reader credential. The panel binds to the tunnel and verifies the peer identity with the local Tailscale service. It never follows redirects.
 4. Sign in as owner, open **Network map**, and compare disconnections with the VPS option selected. Only events for known nodes from the same current profile are included. The comparison uses a two-minute window. A session ending is not proof of logout or a WAN failure. Controller records older than the local cache freshness threshold are rejected. The panel does not store or relay the imported journal.
 
+## Upgrade an existing collector
+
+The original `GET /v1/sessions` remains available. Version 14.6 adds `GET /v1/sessions/7d` and `GET /v1/sessions/30d` with the same reader and credentials. Both use a shared window of up to 4096 records per VPS. The one-day endpoint retains the previous 1024 limit. Recent records are filtered in memory. The first run reads up to 8192 matching journal lines from the past 30 days, then the timer refreshes the last day and keeps earlier records in `/run/tsk-events/month.json`. Restarting the VPS rebuilds the window from the available journal. No disk archive or journal retention changes are needed.
+
+Compile the verified release as above. With the new binary in your current directory, run the following as root on the VPS. Preserve a copy of the old binary for rollback. Do not rerun initial pairing.
+
+```sh
+set -eu
+binary=/usr/local/libexec/tsk-events
+test -x "$binary"
+test ! -e "$binary.before-146"
+cp -p "$binary" "$binary.before-146"
+install -m 0755 ./tsk-events "$binary.next"
+mv "$binary.next" "$binary"
+systemctl start tsk-events-collect.service
+systemctl try-restart tsk-events.service
+systemctl is-active tsk-events.socket tsk-events-collect.timer
+```
+
+Verify the three periods from the paired owner account. A fresh snapshot can still be incomplete after journal rotation. To roll back, restore the previous executable via the same atomic replacement, rerun the collection service and restart the active reader. The original socket, systemd timer and reader credentials are unchanged.
+
 ## Stop or revoke
 
 Disable `tsk-events.socket` and `tsk-events-collect.timer` with `systemctl disable --now`, stop `tsk-events.service` and `tsk-events-collect.service`, and remove the paired reader file from the router. No restart of Headscale is needed. To rotate the pairing credentials, replace both files and restart the reader service. To change the reader IP, regenerate the socket as well. A server log or panel backup is not a substitute for the original pairing secret.

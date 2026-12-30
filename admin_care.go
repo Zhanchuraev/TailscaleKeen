@@ -24,6 +24,7 @@ var errCareEmpty = errors.New("Нет подходящих одобрений. �
 // A scheduled operation can only shrink its original scope (in fact we abort
 // the whole batch when it changes). Keep a write-ahead copy for manual undo.
 type adminCare struct {
+	Subnets                                                 bool           `json:",omitempty"`
 	Selected                                                bool           `json:",omitempty"`
 	Audit                                                   *adminKeyAudit `json:",omitempty"`
 	Weeks                                                   int            `json:",omitempty"`
@@ -42,7 +43,7 @@ type adminCare struct {
 
 func careStore(state string) adminPolicyStore { return adminPolicyStore{state, "maintenance-v1"} }
 func (c adminCare) view() M {
-	return M{"audit": c.Audit, "selected": c.Selected, "weeks": c.Weeks, "completed": c.Completed, "includeIPv6": c.IncludeIPv6, "slot": c.Slot, "archives": c.archiveList(), "kind": c.Kind, "phase": c.Phase, "id": c.ID, "name": c.Name, "removed": c.Removed, "start": c.Start, "end": c.End, "last": c.Last, "expect": policyRevision(M{"record": c})}
+	return M{"subnets": c.Subnets, "audit": c.Audit, "selected": c.Selected, "weeks": c.Weeks, "completed": c.Completed, "includeIPv6": c.IncludeIPv6, "slot": c.Slot, "archives": c.archiveList(), "kind": c.Kind, "phase": c.Phase, "id": c.ID, "name": c.Name, "removed": c.Removed, "start": c.Start, "end": c.End, "last": c.Last, "expect": policyRevision(M{"record": c})}
 }
 
 func (a *adminAPI) invitation(q adminRequest) (any, error) {
@@ -201,11 +202,14 @@ func careIdentity(d adminDevice) string {
 	return policyRevision(M{"id": d.ID, "name": d.Name, "owner": d.UserID, "tags": d.Tags, "created": d.Created, "ips": d.IPs})
 }
 func (a *adminAPI) careSnapshot(id string, includeIPv6 bool) (adminCare, adminDevice, error) {
+	return a.careSnapshotKind(id, includeIPv6, false)
+}
+func (a *adminAPI) careSnapshotKind(id string, includeIPv6, subnets bool) (adminCare, adminDevice, error) {
 	inv, err := a.careInventory([]string{id})
 	if err != nil {
 		return adminCare{}, adminDevice{}, err
 	}
-	return inv.plan(id, includeIPv6)
+	return inv.planKind(id, includeIPv6, subnets)
 }
 
 // Read a single policy and set of nodes for every plan in this preview.
@@ -270,6 +274,9 @@ func (a *adminAPI) careInventory(ids []string) (careInventory, error) {
 }
 
 func (inv careInventory) plan(id string, includeIPv6 bool) (adminCare, adminDevice, error) {
+	return inv.planKind(id, includeIPv6, false)
+}
+func (inv careInventory) planKind(id string, includeIPv6, subnets bool) (adminCare, adminDevice, error) {
 	var c adminCare
 	d := inv.targets[id]
 	protected := slices.Clone(inv.protected)
@@ -293,13 +300,14 @@ func (inv careInventory) plan(id string, includeIPv6 bool) (adminCare, adminDevi
 	if !d.Online || d.Authorized == nil || !*d.Authorized || d.Expired || d.Created == "" || d.Name == "" || d.Revision == "" || len(d.IPs) == 0 {
 		return c, d, errCareEmpty
 	}
-	c = adminCare{ID: id, IncludeIPv6: includeIPv6, Name: d.Name, Kind: "cleanup", Identity: careIdentity(d), Policy: inv.policy, Before: sortedAdminRoutes(d.Approved), After: []string{}}
+	c = adminCare{Subnets: subnets, ID: id, IncludeIPv6: includeIPv6, Name: d.Name, Kind: "cleanup", Identity: careIdentity(d), Policy: inv.policy, Before: sortedAdminRoutes(d.Approved), After: []string{}}
 	// Bound route comparisons even for unusually large or hostile replies.
 	if len(c.Before) > 4096 || len(protected) > 8192 {
 		return c, d, errAdminSize
 	}
-	// Exclude every non-host approval on the source as well. A duplicated
-	// candidate is ambiguous even if both copies would be removed.
+	// Host jobs also protect whole networks on this node. Subnet jobs
+	// reject all overlaps on this node (including nested host approvals).
+	// Duplicate candidates are ambiguous even if both would be removed.
 	prefixes := make([]netip.Prefix, len(c.Before))
 	for i, s := range c.Before {
 		p, e := netip.ParsePrefix(s)
@@ -307,14 +315,35 @@ func (inv careInventory) plan(id string, includeIPv6 bool) (adminCare, adminDevi
 			return c, d, errAdminInvalid
 		}
 		prefixes[i] = p
-		if p.Bits() > 0 && !p.IsSingleIP() {
+		if !subnets && p.Bits() > 0 && !p.IsSingleIP() {
 			protected = append(protected, p)
 		}
 	}
 	overlaps := routeOverlapCheck(protected)
+	ambiguous := map[string]bool{}
+	if subnets {
+		// A nested approval protects its parent and vice versa. A /0 is a
+		// separate Exit Node decision, never a candidate or a covering prefix.
+		seen := make(map[netip.Prefix]bool, len(prefixes))
+		for _, p := range prefixes {
+			seen[p] = true
+		}
+		for _, p := range prefixes {
+			for n := p.Bits() - 1; n > 0; n-- {
+				ancestor := netip.PrefixFrom(p.Addr(), n).Masked()
+				if seen[ancestor] {
+					ambiguous[ancestor.String()] = true
+					ambiguous[p.String()] = true
+				}
+			}
+		}
+	}
 	for i, s := range c.Before {
 		p := prefixes[i]
 		can := (p.Addr().Is4() || includeIPv6) && p.IsSingleIP() && adminPublic(p.Addr()) && !overlaps(p)
+		if subnets {
+			can = !p.IsSingleIP() && !ambiguous[s] && (listPrefix(p) || includeIPv6 && publicV6Prefix(p)) && !overlaps(p)
+		}
 		if can {
 			c.Removed = append(c.Removed, s)
 		} else {
@@ -395,6 +424,11 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 			}
 		}
 		view = append(view, entry.view())
+	}
+	// Full prefixes require an explicit single-node selection and a fresh
+	// second preview. Never let a batch or a weekly plan expand its scope.
+	if q.CareSubnets && (q.CareNodes != nil || q.CareSelection != nil || q.CareWeeks != 0 || (q.Action == "careEnable" && len(q.CareRoutes) == 0)) {
+		return nil, errAdminRequest
 	}
 	if q.CareNodes != nil || q.CareSelection != nil {
 		return a.careBatch(q, entries, credential, now)
@@ -480,7 +514,7 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 		if !slices.Contains([]int{0, 2, 4, 8}, q.CareWeeks) || q.CareConsent != (q.Action == "careEnable" && q.CareWeeks > 0) {
 			return nil, errAdminRequest
 		}
-		c, _, err = a.careSnapshot(q.ID, q.IncludeIPv6)
+		c, _, err = a.careSnapshotKind(q.ID, q.IncludeIPv6, q.CareSubnets)
 		if err == nil && q.CareRoutes != nil {
 			err = c.selectApprovals(q.CareRoutes)
 		}
@@ -725,7 +759,7 @@ func (a *adminAPI) advanceCare(ctx adminPolicyContext, b adminPolicyStore, c adm
 	if !c.cleanup() || c.Phase != "waiting" {
 		return
 	}
-	fresh, d, e := a.careSnapshot(c.ID, c.IncludeIPv6)
+	fresh, d, e := a.careSnapshotKind(c.ID, c.IncludeIPv6, c.Subnets)
 	if e != nil || now.Sub(c.Last) > 2*time.Hour || !c.matchesCleanup(fresh) {
 		c = c.stopCleanup()
 	} else if !now.Before(c.End) {
@@ -749,7 +783,7 @@ func (a *adminAPI) advanceCare(ctx adminPolicyContext, b adminPolicyStore, c adm
 				c.End = now.Add(careDelay)
 				// The guarded PUT already checked the target. Recheck the
 				// entire scope before retaining the credential for another week.
-				check, _, e := a.careSnapshot(c.ID, c.IncludeIPv6)
+				check, _, e := a.careSnapshotKind(c.ID, c.IncludeIPv6, c.Subnets)
 				if e != nil || !c.matchesCleanup(check) || a.sessionValid != nil && !a.sessionValid() {
 					c = c.stopCleanup()
 				}
@@ -782,6 +816,9 @@ func (c adminCare) matchesCleanup(fresh adminCare) bool {
 		return false
 	}
 	offset := c.progress(c.Completed)
+	if fresh.Subnets != c.Subnets || c.Subnets && (!c.Selected || c.Kind != "cleanup") {
+		return false
+	}
 	if c.Selected && fresh.selectApprovals(c.Removed[offset:]) != nil {
 		return false
 	}

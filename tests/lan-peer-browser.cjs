@@ -310,6 +310,51 @@ test('migration requires explicit trust and a parked launcher before the panel p
  const got=await plan();
  assert.deepEqual(got,{mode:'all',bridges:['br0'],devices:[],subnets:[],segment_sources:[peer.ID],segment_exclusions:['10.0.0.0/8']});
 });
+test('local trust pins reserves, preview needs a separate confirmation and edits invalidate it',async t=>{
+ const scan={transition:'ready',block:'adapter',active:[],trust:'verified',reserves:['10.0.0.0/8'],rows:[{id:peer.ID,prefix:'192.168.10.0/24',reason:'peer-offline'}]};
+ const {page}=await fixture(t,{mode:'off',bridge:'br0',subnets:[],devices:[]},'ru',scan);
+ const requests=[];
+ await page.route('**/api/lan-handover',route=>{
+  requests.push(route.request().postDataJSON());
+  return route.fulfill({json:{ticket:'abc',routes:{}}});
+ });
+ await page.locator('[data-lan-scan] summary').click();
+ await page.locator('[data-lan-handover] summary').click();
+ await page.locator('[data-lan-prepare]').click();
+ const x=page.locator('[data-lan-exclusions]');
+ assert.equal(await x.inputValue(),'10.0.0.0/8');
+ await page.locator('[data-lan-source-list] input[value="client-1"]').check();
+ await page.locator('[data-lan-trusted]').check();
+ assert.ok(await page.locator('[data-lan-ssh]').isHidden());
+ await page.locator('[data-lan-transfer]').click();
+ await page.locator('[data-lan-commit]').waitFor();
+ assert.deepEqual(requests,[{action:'preview',direction:'migrate',sources:[peer.ID],exclusions:['10.0.0.0/8']}]);
+ await x.fill('');
+ assert.ok(await page.locator('[data-lan-trust]').isHidden());
+ assert.ok(await page.locator('[data-lan-commit]').isHidden());
+ await x.fill('10.0.0.0/8');
+ await page.locator('[data-lan-trusted]').check();
+ await page.locator('[data-lan-transfer]').click();
+ await Promise.all([page.waitForResponse('**/api/dashboard'),page.locator('[data-lan-commit]').click()]);
+ assert.deepEqual(requests[2],{action:'apply',ticket:'abc',confirm:true});
+});
+test('a verified parked launcher restores only after an explicit review',async t=>{
+ const {page}=await fixture(t,{mode:'off',bridge:'br0',subnets:[],devices:[]},'en',{transition:'parked',trust:'verified',rows:[]});
+ const requests=[];
+ await page.route('**/api/lan-handover',route=>{
+  requests.push(route.request().postDataJSON());
+  return route.fulfill({json:{ticket:'abc'}});
+ });
+ await page.locator('[data-lan-scan] summary').click();
+ await page.locator('[data-lan-handover] summary').click();
+ await page.locator('[data-lan-trusted]').check();
+ await page.locator('[data-lan-transfer]').click();
+ await page.locator('[data-lan-commit]').waitFor();
+ assert.match(await page.locator('[data-lan-commit]').innerText(),/Restore and start/);
+ await page.locator('[data-lan-discard]').click();
+ assert.ok(await page.locator('[data-lan-commit]').isHidden());
+ assert.deepEqual(requests,[{action:'preview',direction:'restore'}]);
+});
 test('a saved launcher only offers restoration with panel access off',async t=>{
  const {page}=await fixture(t,{mode:'off',bridge:'br0',subnets:[],devices:[]},'en',{transition:'parked',rows:[]});
  await page.locator('[data-lan-scan] summary').click();
@@ -321,7 +366,7 @@ test('a saved launcher only offers restoration with panel access off',async t=>{
 });
 
 test('migration blocks partial adapter priorities and unsafe launchers', async t=>{
- for(const scan of [{transition:'manual'},{transition:'ready',previewBlock:'busy'}]){
+ for(const scan of [{transition:'manual'},{transition:'ready',previewBlock:'busy'},{transition:'manual',trust:'blocked'}]){
   const {page}=await fixture(t,{mode:'off',bridge:'br0',subnets:[],devices:[]},'en',{block:'adapter',...scan});
   await page.locator('[data-lan-scan] summary').click();
   await page.locator('[data-lan-handover] summary').click();

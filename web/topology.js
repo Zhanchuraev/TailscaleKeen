@@ -8,10 +8,11 @@ const topologyPanel=(()=>{
  let epoch='',samples=new Map(),request=null,selected='',offset=0,measurement='',root=null;
  const activeSources=new Set();
  let remoteRequest=null,remoteTimer,remoteRealm='',remoteData=null,remoteOffset=0;
- let probeMembers=null;
+ let probeMembers=null,agentRequest=null,agentTimer;
  const probeLimit=8;
  const pathTypes={direct:'Direct',derp:'DERP',relay:'Peer Relay'};
  function reset(){
+  clearAgent();
   clearTimeline();
   clearRemote();
   request?.abort();request=null;root=null;samples.clear();epoch=selected=measurement='';offset=0;
@@ -41,9 +42,12 @@ const topologyPanel=(()=>{
    </div>
    <section id="topo-journal">
     <h2>${t('Обрывы и смена пути','Disconnects and path changes')}</h2>
-    <p class="small muted">${t('За последние 24 часа. Сравнение использует наблюдения этого роутера и доступных панелей с правом «Связи на карте». Активные проверки не запускаются.','Last 24 hours. Compare existing observations from this router and panels with Map connections permission. No active probes.')}</p>
+    <p class="small muted">${t('Выберите период для событий этого роутера и подключённого VPS. Удалённые панели с разрешением «Связи на карте» показывают последние сутки. Активные проверки не запускаются.','Choose the period for this router and its paired VPS. Other panels with Map connections permission share only the last day. No active probes.')}</p>
+    <div class="topo-filters"><select id="topo-period" aria-label="${t('Период журнала','History period')}">
+     <option value="day">${t('Сутки','Day')}</option><option value="week">${t('7 дней','7 days')}</option><option value="month">${t('30 дней','30 days')}</option>
+    </select></div>
     ${networkAdmin.canCompare()?`<label class="ha-checkbox"><input type="checkbox" id="topo-headscale">${t('Сверить с Headscale по сохранённому ключу. Показать текущий статус и последнюю связь с сервером.','Check Headscale with the saved key. Show current status and last contact.')}</label>`:''}
-    ${session.role==='owner'&&data.controller_history===true?`<label class="ha-checkbox"><input type="checkbox" id="topo-vps" checked>${t('Включать события Headscale с подключённого VPS за сутки','Include the paired VPS’s Headscale sessions for the last day')}</label>`:''}
+    ${session.role==='owner'&&data.controller_history===true?`<label class="ha-checkbox"><input type="checkbox" id="topo-vps" checked>${t('Включать события Headscale с подключённого VPS','Include the paired VPS’s Headscale sessions')}</label>`:''}
     <button id="topo-history" type="button">${session.role==='viewer'?t('Показать журнал','Show history'):t('Сопоставить обрывы','Compare disconnects')}</button>
     <p id="topo-history-status" role="status"></p><div id="topo-history-body"></div>
    </section>
@@ -77,6 +81,14 @@ const topologyPanel=(()=>{
       <button type="button" id="topo-cancel" hidden>${t('Остановить','Stop')}</button></div>
      <p id="topo-probe-status" role="status"></p><div id="topo-probe-map"></div>
     </details>
+    ${session.role==='owner'?`<details id="topo-agent">
+     <summary>${t('Проверка с устройства Linux без панели','Test from a Linux device without the panel')}</summary>
+     <p class="muted small">${t('Выберите подписанный файл JSON от tsk-path-agent, созданный в последние 15 минут. Для проверки нужна разрешённая пара устройств и открытый ключ агента на этом роутере.','Select a signed JSON file from tsk-path-agent created in the last 15 minutes. A permitted device pair and the agent’s public key must be configured on this router.')}</p>
+     <div class="actions"><button type="button" id="topo-agent-pick">${t('Открыть отчёт','Open report')}</button>
+      <input id="topo-agent-file" hidden type="file" accept=".json,application/json">
+      <a href="https://github.com/Zhanchuraev/TailscaleKeen/blob/main/docs/map-146.ru.md" target="_blank" rel="noopener noreferrer">${t('Как подключить агент','Set up the agent')}</a></div>
+     <p id="topo-agent-result" role="status"></p>
+    </details>`:''}
     <div id="topo-observed" hidden>
      <input id="topo-query" class="search" type="search" maxlength="160" placeholder="${t('Имя или IP-адрес','Name or IP address')}" aria-label="${uiText('Поиск')}">
      <div id="topo-links"></div>
@@ -350,13 +362,40 @@ const topologyPanel=(()=>{
   if(remoteData)markDirections($('#topo-links'),remoteData.from);
  }
  // Aggregate only observed, directed edges. Arrival counts do not measure time on a path.
+ function clearAgent(){
+  clearTimeout(agentTimer);agentRequest?.abort();agentRequest=null;
+  if(root?.isConnected&&$('#topo-agent-result'))$('#topo-agent-result').textContent='';
+ }
+ async function readAgent(file){
+  clearAgent();
+  if(!file||session.role!=='owner'||!epoch||!data.tailscale.online)return;
+  const output=$('#topo-agent-result'),ctrl=agentRequest=new AbortController(),stamp=epoch;
+  const valid=()=>ctrl===agentRequest&&output.isConnected&&stamp===epoch&&session.role==='owner';
+  try{
+   if(!file.size||file.size>2048)throw Error();
+   const raw=await file.text();
+   if(!valid())return;
+   const obj=JSON.parse(raw);
+   if(!obj?.sample||typeof obj.signature!=='string')throw Error();
+   output.textContent=t('Проверяю подпись…','Verifying signature…');
+   const res=await api('/api/monitor/controller-history',{epoch:stamp,agent_report:raw},ctrl.signal);
+   if(!valid())return;
+   const v=res.sample,from=remotePeer(v?.source),to=adjacent(v?.target);
+   if(res.epoch!==stamp||!from||!to||!Number.isSafeInteger(v.at)||!Number.isSafeInteger(v.us)||from===to)throw Error();
+   const label=v.path==='timeout'?t('Время ожидания TSMP истекло','TSMP timed out'):
+    (Object.hasOwn(pathTypes,v.path)?pathTypes[v.path]:t('Тип пути неизвестен','Unknown path'))+' · '+(v.us/1000).toLocaleString(panelLocale)+t(' мс',' ms');
+   output.textContent=title(from)+' → '+title(to)+' · '+label+' · '+new Date(v.at*1000).toLocaleString(panelLocale)+' · '+t('Подпись проверена','Signature verified');
+   agentTimer=setTimeout(clearAgent,60000);
+  }catch{if(valid())output.textContent=t('Отчёт не принят. Проверьте файл, время, ключ и разрешённые устройства.','Report rejected. Check the file, timestamp, public key and permitted devices.')}
+  finally{if(valid())agentRequest=null}
+ }
  function renderPathSummary(reports,area,nodes){
   const edges=[];
   for(const report of reports){
    if(!nodes.has(report.from))continue;
-   const targets=new Map(),warnings=new Map();
+   const targets=new Map(),warnings=new Map(),days=report.days||1;
    for(const r of report.rows){
-    if(!nodes.has(r.id)||r.id===report.from||!Number.isSafeInteger(r.at)||r.at>report.at||r.at<report.at-86400)continue;
+    if(!nodes.has(r.id)||r.id===report.from||!Number.isSafeInteger(r.at)||r.at>report.at||r.at<report.at-days*86400)continue;
     const lost=r.before==='online'&&r.after==='offline';
     if(!lost&&(!Object.hasOwn(pathTypes,r.before)||!Object.hasOwn(pathTypes,r.after)||r.before===r.after))continue;
     if(!targets.has(r.id))targets.set(r.id,{from:report.from,id:r.id,losses:0,changes:0,events:[],counts:{direct:0,derp:0,relay:0}});
@@ -368,7 +407,7 @@ const topologyPanel=(()=>{
    for(const edge of targets.values()){
     edge.events.sort((a,b)=>b.at-a.at);
     edge.attention=edge.losses>=2||edge.changes>=3;
-    if(edge.attention)warnings.set(edge.id,t('За сутки · обрывы ','24 h · disconnects ')+edge.losses+t(' · смены пути ',' · path changes ')+edge.changes);
+    if(edge.attention)warnings.set(edge.id,(days===1?t('За сутки · обрывы ','24 h · disconnects '):days+t(' дн. · обрывы ',' d · disconnects '))+edge.losses+t(' · смены пути ',' · path changes ')+edge.changes);
     edges.push(edge);
    }
    if(warnings.size)routeWarnings.set(report.from,warnings);
@@ -379,7 +418,7 @@ const topologyPanel=(()=>{
   const block=document.createElement('details');
   block.id='topo-directions';
   block.innerHTML=`<summary>${t('История по направлениям','History by direction')} · ${edges.length}</summary>
-   <p class="small muted">${t('Показаны переходы на каждый тип связи за сутки. Откройте строку для просмотра последних восьми событий. Промежуточный узел сам по себе не означает сбой.','Counts show transitions to each path type over 24 hours. Open a row for its latest eight events. A relay alone does not indicate a fault.')}</p>
+   <p class="small muted">${t('Показано число переходов на каждый тип связи. Чтобы увидеть все доступные события направления, раскройте строку. Промежуточный узел сам по себе не означает сбой.','Counts show transitions to each path type. Open a row to browse its available events. A relay alone does not indicate a fault.')}</p>
    <div data-edges></div><div class="actions" data-edge-nav><button type="button" data-edge-prev>${t('Назад','Back')}</button>
     <span data-edge-range></span><button type="button" data-edge-next>${t('Далее','Next')}</button></div>`;
   const who=id=>`<bdi>${E(title(nodes.get(id)))}</bdi>`;
@@ -389,8 +428,24 @@ const topologyPanel=(()=>{
    $('[data-edges]',block).innerHTML=shown.map(edge=>`<details class="topo-direction${edge.attention?' topo-review':''}">
     <summary><span>${who(edge.from)} → ${who(edge.id)}${edge.attention?`<span class="topo-issue"> · ${edge.losses>=2?t('Повторные обрывы','Repeated disconnects'):t('Частая смена пути','Frequent changes')}</span>`:''}</span>
      <small>${Object.entries(pathTypes).map(([k,label])=>label+' '+edge.counts[k]).join(' · ')} · ${t('Обрывы','Disconnects')} ${edge.losses}</small></summary>
-    ${edge.events.slice(0,size).map(r=>`<div>${new Date(r.at*1000).toLocaleString(panelLocale)} · ${r.after==='offline'?t('Потеря связи','Disconnect'):pathTypes[r.before]+' → '+pathTypes[r.after]}</div>`).join('')}
+    <div data-edge-items></div>
+    <div class="actions" data-items-nav hidden><button type="button" data-items-prev>${t('Назад','Back')}</button>
+     <span data-items-range></span><button type="button" data-items-next>${t('Далее','Next')}</button></div>
    </details>`).join('');
+   $$('.topo-direction',block).forEach((el,i)=>{
+    const events=shown[i].events;
+    let pos=0;
+    const show=()=>{
+     $('[data-edge-items]',el).innerHTML=events.slice(pos,pos+size).map(r=>`<div>${new Date(r.at*1000).toLocaleString(panelLocale)} · ${r.after==='offline'?t('Потеря связи','Disconnect'):pathTypes[r.before]+' → '+pathTypes[r.after]}</div>`).join('');
+     $('[data-items-prev]',el).disabled=!pos;
+     $('[data-items-next]',el).disabled=pos+size>=events.length;
+     $('[data-items-range]',el).textContent=`${pos+1}–${Math.min(pos+size,events.length)} / ${events.length}`;
+     $('[data-items-nav]',el).hidden=events.length<=size;
+    };
+    $('[data-items-prev]',el).onclick=()=>{pos-=size;show()};
+    $('[data-items-next]',el).onclick=()=>{pos+=size;show()};
+    show();
+   });
    $('[data-edge-range]',block).textContent=`${start+1}–${start+shown.length} / ${edges.length}`;
    $('[data-edge-prev]',block).disabled=!start;
    $('[data-edge-next]',block).disabled=start+size>=edges.length;
@@ -453,14 +508,17 @@ const topologyPanel=(()=>{
    }
   }
   rows.sort((a,b)=>a.at-b.at);
-  const recent=new Map(),local=[],stats=new Map();
+  const recent=new Map(),local=[],stats=new Map(),paths=new Map();
   for(const r of rows){
    if(!stats.has(r.id))stats.set(r.id,{losses:0,paths:new Map()});
    const s=stats.get(r.id);
    if(!r.loss){
+    paths.set(r.observer+'@'+r.id,r.at);
     s.paths.set(r.observer,(s.paths.get(r.observer)||0)+1);
     continue;
    }
+   const previousPath=paths.get(r.observer+'@'+r.id);
+   if(previousPath&&r.at-previousPath<=120)r.afterChange=true;
    let group=recent.get(r.id);
    if(!group||r.at-group.at>120||group.by.has(r.observer)){
     group={at:r.at,by:new Set()};recent.set(r.id,group);s.losses++;
@@ -501,7 +559,7 @@ const topologyPanel=(()=>{
   // Events are paired only inside this report and for a single stable ID.
   const sourceRows=[],down=new Map(),unpaired=new Map();
   for(const entry of [...(journal?.events||[])].sort((a,b)=>a.at-b.at)){
-   if(!nodes.has(entry.id)||!Number.isSafeInteger(entry.at)||entry.at<=at-86400||entry.at>at+30||
+   if(!nodes.has(entry.id)||!Number.isSafeInteger(entry.at)||entry.at<=at-86400*journal.days||entry.at>at+30||
       !['connected','disconnected'].includes(entry.state))continue;
    const id=entry.id,off=entry.state==='disconnected',open=unpaired.get(id);
    const item={id,at:entry.at,observer:'@vps',kind:'vps',change:off?t('Сеанс Headscale прерван','Headscale session ended'):t('Сеанс Headscale открыт','Headscale session opened')};
@@ -529,7 +587,8 @@ const topologyPanel=(()=>{
   const who=id=>`<bdi>${E(title(nodes.get(id)))}</bdi>`;
   const feedback=$('#topo-history-status');
   feedback.textContent=[t('Получено отчётов','Reports')+' · '+reports.length,missing?t('Часть панелей недоступна.','Some panels unavailable.'):'',
-   reports.some(v=>v.partial)?t('Журнал за сутки неполный.','Incomplete 24-hour history.'):'',
+   reports.some(v=>v.partial)?t('Журнал за выбранный период неполный.','Incomplete history for this period.'):'',
+   localReport?.days>1?t('Расширенная история маршрутов использует память этого роутера. На диске сохраняется не более суток.','Extended path history uses this router’s memory. Disk history is limited to one day.'):'',
    localReport?.saved?(localReport.fault?t('Ошибка архива карты','Map archive error'):t('Восстановлено на этом роутере','Restored locally')+' · '+Number(localReport.restored||0)):
     localReport?.saved===false?t('Чтобы сохранить журнал после перезагрузки, откройте «Состояние сети» → «История».','Enable persistence in Network health → History to keep events across restarts.'):''].filter(Boolean).join(' · ');
   const vpsReport=journal===null?`<p role="status">${t('Журнал VPS недоступен. Проверьте часы, связь и службу сбора. Наблюдения роутеров сохранены.','VPS history unavailable. Check clocks, connection and collector. Router reports are still shown.')}</p>`:
@@ -545,6 +604,7 @@ const topologyPanel=(()=>{
    r.seconds?t('Длительность','Duration')+' · '+Math.floor(r.seconds/60)+t(' мин ',' min ')+r.seconds%60+t(' с',' s'):'',
    r.mismatch?t('Статус сервера и роутера различается. Проверьте время обновления и подключение к серверу.','Router and controller disagree. Check update times and the controller connection.'):'',
    cause(r)?t('Где проверить в первую очередь','Check first')+' · '+cause(r):'',
+   r.afterChange?t('Перед обрывом этот же наблюдатель видел смену пути в пределах двух минут','The same observer saw a path change within two minutes before the disconnect'):'',
    r.sessionEnd?t('В пределах двух минут VPS зафиксировал разрыв сеанса этого узла','VPS observed a session drop for this node within two minutes'):'',
    r.witness?.size>1?t('Заметили несколько роутеров','Seen by multiple routers')+' · '+r.witness.size:'',
    r.concurrent?t('В это время отключался и другой роутер','Another router disconnected around the same time'):''
@@ -576,7 +636,7 @@ const topologyPanel=(()=>{
    $('[data-log]',area).innerHTML=visible.map(r=>`<div class="topo-event">
     <div><strong>${r.prefix?E(r.prefix):who(r.id)}</strong><small>${t('Наблюдение','Observed by')} · ${r.observer==='@control'?'Headscale':r.observer==='@vps'?'Headscale · VPS':who(r.observer)}</small></div>
     <div>${r.change}<small>${new Date(r.at*1000).toLocaleString(panelLocale)}</small></div>
-    ${notices(r)?`<div class="topo-match">${notices(r)}</div>`:''}</div>`).join('');
+    ${notices(r)?`<div class="topo-match">${notices(r)}</div>`:r.loss?`<small>${t('Недостаточно данных для определения причины','Insufficient evidence to infer a cause')}</small>`:''}</div>`).join('');
    if(!visible.length)$('[data-log]',area).textContent=t('Нет подходящих событий','No matching events');
    $('[data-range]',area).textContent=`${start+1}–${start+visible.length} / ${matches.length}`;
    $('[data-nav]',area).hidden=matches.length<=size;
@@ -590,19 +650,20 @@ const topologyPanel=(()=>{
   const ctrl=timelineRequest=new AbortController(),signal=AbortSignal.any([ctrl.signal,AbortSignal.timeout(60000)]);
   const self=key(data.tailscale.self),active=()=>timelineRequest===ctrl&&root?.isConnected&&data.tailscale.monitor_epoch===epoch;
   const reports=[],feedback=$('#topo-history-status');
+  const period=$('#topo-period').value,days=period==='month'?30:period==='week'?7:1;
   let missing=false,control,journal;
   const includeVPS=session.role==='owner'&&data.controller_history===true&&$('#topo-vps')?.checked;
   const compare=$('#topo-headscale')?.checked;
   $('#topo-history').disabled=true;
-  feedback.textContent=t('Собираю записи за сутки…','Reading the last 24 hours…');
+  feedback.textContent=t('Собираю события…','Loading events…');
   const collect=async (source,version)=>{
    try{
     const [major,minor]=/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version)?version.split('.').map(Number):[];
     const action=major>13||major===13&&minor>=8?'history-v2':'history';
-    const report=await (source===self?api('/api/monitor/history?period=paths',undefined,signal):
+    const report=await (source===self?api('/api/monitor/history?period=paths'+(days===1?'':'-'+period),undefined,signal):
      api('/api/fleet-extra',{source,realm:fleet.realm,kind:'topology',params:{action}},signal));
     if(report.epoch!==epoch||report.from!==source||!Array.isArray(report.rows)||source!==self&&!remotePeer(source))throw Error();
-    reports.push(report);
+    reports.push({...report,days:source===self?days:1});
    }catch{missing=true}
   };
   let fleet,sites=[];
@@ -611,9 +672,9 @@ const topologyPanel=(()=>{
    if(!active())return;
    if(includeVPS){
     try{
-     const v=await api('/api/monitor/controller-history',{epoch},signal);
-     if(v.epoch!==epoch||!Number.isSafeInteger(v.report?.at)||!Array.isArray(v.report.events)||v.report.events.length>1024)throw Error();
-     journal=v.report;
+     const v=await api('/api/monitor/controller-history',days===1?{epoch}:{epoch,period},signal);
+     if(v.epoch!==epoch||!Number.isSafeInteger(v.report?.at)||!Array.isArray(v.report.events)||v.report.events.length>(days===1?1024:4096))throw Error();
+     journal={...v.report,days};
     }catch{journal=null}
     if(!active()||session.role!=='owner')return;
    }
@@ -647,6 +708,7 @@ const topologyPanel=(()=>{
   if(!root?.isConnected)return;
   const ts=data.tailscale,now=performance.now();
   if(epoch!==ts.monitor_epoch||!ts.online){
+   clearAgent();
    if(epoch!==ts.monitor_epoch)clearTimeline();
    select('');samples.clear();epoch=ts.monitor_epoch;offset=0;
    clearRemote();
@@ -725,6 +787,14 @@ const topologyPanel=(()=>{
  function bind(){
   root=$('#topo');
   $('#topo-history').onclick=loadTimeline;
+  $('#topo-period').onchange=clearTimeline;
+  if($('#topo-vps'))$('#topo-vps').onchange=clearTimeline;
+  if($('#topo-agent')){
+   const file=$('#topo-agent-file');
+   $('#topo-agent-pick').onclick=()=>file.click();
+   file.onchange=()=>{const item=file.files?.[0];file.value='';readAgent(item)};
+   $('#topo-agent').ontoggle=()=>{if(!$('#topo-agent')?.open)clearAgent()};
+  }
   if($('#topo-remote')){
    $('#topo-find').onclick=()=>readRemote(true);
    $('#topo-read').onclick=()=>readRemote(false);

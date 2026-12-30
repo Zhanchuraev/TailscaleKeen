@@ -63,15 +63,35 @@ type controllerLog struct {
 }
 
 func decodeControllerLog(reader io.Reader, now int64, snap M) (controllerLog, error) {
+	return decodeControllerWindow(reader, now, snap, "day")
+}
+
+func controllerLimits(period string) (string, int64, int) {
+	switch period {
+	case "day":
+		return "/v1/sessions", 1, 1024
+	case "week":
+		return "/v1/sessions/7d", 7, 4096
+	case "month":
+		return "/v1/sessions/30d", 30, 4096
+	}
+	return "", 0, 0
+}
+
+func decodeControllerWindow(reader io.Reader, now int64, snap M, period string) (controllerLog, error) {
+	_, days, limit := controllerLimits(period)
 	var result controllerLog
 	fail := E(controlHistoryUnavailable, 502)
-	b, e := io.ReadAll(io.LimitReader(reader, 128*1024+1))
-	if e != nil || len(b) > 128*1024 {
+	if days == 0 {
+		return result, fail
+	}
+	b, e := io.ReadAll(io.LimitReader(reader, int64(128*limit+1)))
+	if e != nil || len(b) > 128*limit {
 		return controllerLog{}, fail
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&result) != nil || dec.Decode(new(any)) != io.EOF || result.At < now-300 || result.At > now+30 || result.Events == nil || len(result.Events) > 1024 {
+	if dec.Decode(&result) != nil || dec.Decode(new(any)) != io.EOF || result.At < now-300 || result.At > now+30 || result.Events == nil || len(result.Events) > limit {
 		return controllerLog{}, fail
 	}
 	allowed := map[string]bool{idOf(gm(snap, "self")): true}
@@ -80,10 +100,10 @@ func decodeControllerLog(reader io.Reader, now int64, snap M) (controllerLog, er
 	}
 	keep := result.Events[:0]
 	for _, r := range result.Events {
-		if r.At < result.At-86400 || r.At > result.At || !lanPeerID.MatchString(r.ID) || (r.State != "connected" && r.State != "disconnected") {
+		if r.At < result.At-days*86400 || r.At > result.At || !lanPeerID.MatchString(r.ID) || (r.State != "connected" && r.State != "disconnected") {
 			return controllerLog{}, fail
 		}
-		if allowed[r.ID] && r.At > now-86400 {
+		if allowed[r.ID] && r.At > now-days*86400 {
 			keep = append(keep, r)
 		}
 	}
@@ -91,7 +111,11 @@ func decodeControllerLog(reader io.Reader, now int64, snap M) (controllerLog, er
 	return result, nil
 }
 
-func (s *Service) controllerHistory(parent context.Context, epoch string) (any, error) {
+func (s *Service) controllerHistory(parent context.Context, epoch, period string) (any, error) {
+	endpoint, days, _ := controllerLimits(period)
+	if days == 0 {
+		return nil, E(controlHistoryUnavailable, 400)
+	}
 	fail := E(controlHistoryUnavailable, 502)
 	if !s.controllerLogMu.TryLock() {
 		return nil, E(fleetBusy, 409)
@@ -129,7 +153,7 @@ func (s *Service) controllerHistory(parent context.Context, epoch string) (any, 
 			return conn, nil
 		}}
 	defer transport.CloseIdleConnections()
-	req, e := http.NewRequestWithContext(ctx, "GET", "http://"+host+"/v1/sessions", nil)
+	req, e := http.NewRequestWithContext(ctx, "GET", "http://"+host+endpoint, nil)
 	if e != nil {
 		return nil, fail
 	}
@@ -151,7 +175,7 @@ func (s *Service) controllerHistory(parent context.Context, epoch string) (any, 
 	if !ok || fresh != pair {
 		return nil, fail
 	}
-	result, e := decodeControllerLog(resp.Body, time.Now().Unix(), after)
+	result, e := decodeControllerWindow(resp.Body, time.Now().Unix(), after, period)
 	if e != nil {
 		return nil, fail
 	}

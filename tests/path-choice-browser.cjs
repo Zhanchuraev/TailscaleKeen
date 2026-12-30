@@ -253,6 +253,16 @@ test('Two gateway plan is local data only and rejects address collisions',async 
  await submit.click();
  const file=await download;
  assert.equal(file.suggestedFilename(),'exit-profiles.json');
+ await form.locator('[data-dhcp-guide] summary').click();
+ const macs=form.locator('[data-dhcp-client]');
+ await macs.nth(0).fill('02:00:00:00:00:01');await macs.nth(1).fill('02:00:00:00:00:01');
+ await form.locator('[data-dhcp-save]').click();
+ assert.match(await form.locator('[data-dhcp-note]').innerText(),/duplicates/);
+ await macs.nth(1).fill('02:00:00:00:00:02');
+ const bindings=p.waitForEvent('download');await form.locator('[data-dhcp-save]').click();
+ const out=await bindings;assert.equal(out.suggestedFilename(),'clients.txt');
+ assert.equal(await require('node:fs/promises').readFile(await out.path(),'utf8'),'192.168.10.5 02:00:00:00:00:01\n192.168.10.6 02:00:00:00:00:02\n');
+ await form.locator('[data-dhcp-guide] summary').click();
  const plan=JSON.parse(await require('node:fs/promises').readFile(await file.path(),'utf8'));
  assert.equal(plan.interface,'eth0');
  assert.equal(plan.server,'https://test.example');
@@ -288,10 +298,31 @@ test('One service probe and latency preference need explicit selection and previ
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
 });
 
+test('Client thresholds stay optional, enforce the safety floor and reach review',async t=>{
+ const key='10.0.0.0/24|192.168.22.1|br0';
+ const {p,state}=await fixture(t,320,'en',{clients:{'10.0.0.0/24':[{key,ip:'192.168.22.1',bridge:'br0',mac:'02:00:00:00:00:01'}]}});
+ await p.locator('[data-path-lan]').click();
+ const f=p.locator('#path-edit');
+ await f.locator('[name=target]').fill('10.0.0.21');
+ await f.locator('[name=failover]').check();
+ assert.ok(await f.locator('[name=gap]').isDisabled());
+ await f.locator('[name=quality]').check();
+ await f.locator('[name=gap]').fill('14');
+ await f.locator('[name=gain]').fill('35');
+ await f.locator('button[type=submit]').click();
+ assert.deepEqual(state.calls,['view']);
+ await f.locator('[name=gap]').fill('42');
+ await f.locator('button[type=submit]').click();
+ await p.waitForSelector('[data-path-try]');
+ assert.deepEqual(state.lan.monitor,{quality:true,gap_ms:42,gain_percent:35});
+ assert.match(await p.locator('#path-choices .rec-pane').textContent(),/42 ms and 35%/);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+});
+
 test('Latency rule restores settings and the measured TCP path',async t=>{
  const client={key:'10.0.0.0/24|192.168.22.1|br0',ip:'192.168.22.1',bridge:'br0',mac:'02:00:00:00:00:01'};
  const {p}=await fixture(t,390,'ru',{clients:{'10.0.0.0/24':[client]},client_rules:[{
-  ...client,mode:'ts',active:'zt',prefix:'10.0.0.0/24',target:'10.0.0.25',monitor:{quality:true,tcp:8443},
+  ...client,mode:'ts',active:'zt',prefix:'10.0.0.0/24',target:'10.0.0.25',monitor:{quality:true,tcp:8443,gap_ms:35,gain_percent:40},
   failover:true,checked:1700000000,primary_up:true,backup_up:true,primary_ms:95,backup_ms:20,advantage:'zt',samples:2
  }]});
  const card=await p.locator('#path-choices tbody').last().textContent();
@@ -301,6 +332,8 @@ test('Latency rule restores settings and the measured TCP path',async t=>{
  assert.match(await p.locator('#path-choices tbody [role=status]').textContent(),/br0 → zt0 → 10.0.0.25.*31 мс/s);
  await p.locator('[data-path-lan]').click();
  assert.equal(await p.locator('[name=tcp]').inputValue(),'8443');
+ assert.equal(await p.locator('[name=gap]').inputValue(),'35');
+ assert.equal(await p.locator('[name=gain]').inputValue(),'40');
  assert.equal(await p.locator('[name=quality]').isChecked(),true);
  assert.equal(await p.locator('[name=target]').inputValue(),'10.0.0.25');
 });

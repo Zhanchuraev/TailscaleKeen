@@ -150,6 +150,7 @@ const pathChoicePanel=(()=>{
    status.textContent='';next.replaceChildren();add.disabled=rows.length>=16;
   }
   f.oninput=e=>{
+   if(next.contains(e.target))return;
    resetReview();
    status.textContent='';
    if(e.target===entries)preview();
@@ -227,7 +228,34 @@ const pathChoicePanel=(()=>{
     <code>sudo ./exit-profiles run-all exit-profiles.json</code>
     <p>${t('Или запустите только нужный профиль','Or start an individual profile')}</p>
     ${plan.profiles.map(p=>`<div class="change-row"><strong>${E([p.client,...(p.members||[])].join(', '))} → ${E(p.gateway)}</strong><code>sudo ./exit-profiles run exit-profiles.json ${E(p.gateway)}</code></div>`).join('')}
+    <details data-dhcp-guide><summary>${t('Назначить шлюзы через dnsmasq','Assign gateways with dnsmasq')}</summary>
+     <p>${t('Только для Linux со штатным DHCP-сервером dnsmasq в этой LAN. Второй сервер запускать нельзя. Сверьте постоянные MAC и свободные адреса.','Only for Linux already serving this LAN via dnsmasq DHCP. Do not start a second server. Verify stable MAC and available IP addresses.')}</p>
+     ${plan.profiles.flatMap(p=>[p.client,...(p.members||[])].map(client=>`<label>${E(client)} → ${E(p.gateway)}<input data-dhcp-client="${E(client)}" autocomplete="off" maxlength="17" placeholder="02:00:00:00:00:01" dir="ltr"></label>`)).join('')}
+     <button class="secondary" type="button" data-dhcp-save>${t('Скачать привязки MAC','Download MAC bindings')}</button>
+     <p data-dhcp-note role="status"></p>
+     <code>./exit-profiles dhcp-plan exit-profiles.json clients.txt</code>
+     <p>${t('Проверьте план. После Ready для всех профилей применение перезапустит dnsmasq. Обновите аренды DHCP и проверьте шлюзы на клиентах.','Review the plan. Apply after every profile is Ready. This restarts dnsmasq. Renew DHCP leases and check client gateways.')}</p>
+     <code>sudo ./exit-profiles dhcp-apply exit-profiles.json clients.txt</code>
+     <p>${t('Для отмены используйте исходные файлы и обновите аренды перед остановкой шлюзов.','Undo with the original files and renew leases before stopping the gateways.')}</p>
+     <code>sudo ./exit-profiles dhcp-undo exit-profiles.json clients.txt</code>
+    </details>
     <p class="muted">${t('DNS и IPv6 остаются прежними. Для отмены сначала верните прежние шлюзы на клиентах, затем остановите процессы с помощью Ctrl+C.','DNS and IPv6 stay unchanged. Restore original client gateways before stopping the processes with Ctrl+C.')}</p>`;
+   $('[data-dhcp-save]',next).onclick=()=>{
+    const seen=new Set(),pairs=[],note=$('[data-dhcp-note]',next);
+    if(JSON.stringify(buildPlan(entries.value.trim()))!==JSON.stringify(plan)){
+     note.textContent=t('Сначала скачайте обновлённый план.','Download the updated plan first.');return;
+    }
+    for(const input of next.querySelectorAll('[data-dhcp-client]')){
+     const mac=input.value.toLowerCase().replaceAll('-',':');
+     if(!/^[a-f0-9][02468ace](:[a-f0-9]{2}){5}$/.test(mac)||mac==='00:00:00:00:00:00'||seen.has(mac)){
+      note.textContent=t('Проверьте MAC и повторы.','Check MAC addresses and duplicates.');input.focus();return;
+     }
+     seen.add(mac);pairs.push(input.dataset.dhcpClient+' '+mac);
+    }
+    const a=document.createElement('a'),url=URL.createObjectURL(new Blob([pairs.join('\n')+'\n'],{type:'text/plain'}));
+    a.href=url;a.download='clients.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+    note.textContent=t('Перенесите оба файла на Linux.','Copy both files to Linux.');
+   };
    status.textContent=t('План сформирован. Сеть не изменена.','Plan generated. Network unchanged.');
   };
  }
@@ -300,7 +328,7 @@ const pathChoicePanel=(()=>{
     ${p.group?`<p>${p.mode==='auto'?t('Отключить наследование','Stop inheritance'):t('Наследование для текущих и будущих участников','Inherit for current and future members')} · <strong>${E(p.group)}</strong></p>`:''}
    ${p.routes?p.routes.map(r=>`<p>${E(r.ip)} (${E(r.bridge)}) → <strong>${E(r.after||auto)}</strong> → ${E(p.target)}<br><span class="small muted">${t('Сейчас','Currently')} · ${E(r.before)}${p.failover?' · '+t('Резерв','Standby')+' · '+E(p.backup):''}</span></p>`).join(''):`<p>${E(p.target)} · ${E(p.before)} → ${E(p.after||auto)}</p>`}
     ${p.primary_ms?`<p><strong>${probeName(p.monitor)}</strong> · ${label(p.mode)} ${measure(p.primary_ms)}${p.backup_ms?' · '+label(p.mode==='ts'?'zt':'ts')+' '+measure(p.backup_ms):''}</p>`:''}
-    ${p.monitor?.quality?`<p>${t('После подтверждения панель будет сравнивать время отклика двух сетей.','After confirmation the panel will compare both networks by response time.')}</p>`:''}
+    ${p.monitor?.quality?`<p>${t('Для смены пути нужны три выигрыша подряд как минимум на','Three consecutive wins required by at least')} ${E(p.monitor.gap_ms||15)} ${t('мс и','ms and')} ${E(p.monitor.gain_percent||20)}%.</p>`:''}
     ${p.routes?`<p class="muted">${t('Проверка идёт с роутера. Для ZeroTier нужны работающий доступ из LAN и обратный маршрут или NAT.','Checks run on the router. ZeroTier needs working LAN forwarding and a return route or NAT.')}</p>`:''}
     <p>${t('Если узел перестанет отвечать или вы не подтвердите выбор за 45 секунд, панель вернёт прежний приоритет.','The panel restores the previous preference if the host stops replying or you do not confirm within 45 seconds.')}</p>
     <div class="actions"><button data-path-try>${t('Проверить на роутере','Try on router')}</button>${back}</div></div>`;
@@ -311,7 +339,11 @@ const pathChoicePanel=(()=>{
    ${s.lan?`<label class="check-row"><input type="checkbox" name="failover" ${s.failover?'checked':''}>${t('Переключаться на вторую сеть при сбое','Switch to the other network on failure')}</label>
    <div data-path-quality ${s.failover?'':'hidden'}>
     <label class="check-row"><input type="checkbox" name="quality" ${s.quality?'checked':''}>${t('Выбирать сеть с меньшей задержкой','Prefer the faster network')}</label>
-    <p class="muted small">${t('Проверки каждые 30 с. Для смены сети нужны 3 выигрыша подряд минимум на 15 мс и 20%. После смены — пауза 2 минуты. При двух сбоях подряд пауза не действует.','Every 30 seconds. Switching needs three consecutive wins by at least 15 ms and 20%. Two consecutive failures override the two-minute hold.')}</p>
+    <div data-path-thresholds class="form-grid" hidden>
+     <label>${t('Минимальная разница, мс','Minimum difference, ms')}<input name="gap" type="number" min="15" max="1000" required inputmode="numeric" value="${E(s.gap||15)}"></label>
+     <label>${t('Минимальный выигрыш, %','Minimum improvement, %')}<input name="gain" type="number" min="20" max="90" required inputmode="numeric" value="${E(s.gain||20)}"></label>
+    </div>
+    <p class="muted small" data-path-margin hidden>${t('Оба порога должны выполняться три проверки подряд с интервалом 30 с. После смены пути действует пауза 2 минуты. Два сбоя подряд отменяют паузу.','Both thresholds must be met three times in a row at 30-second intervals. Two consecutive failures override the two-minute hold after switching.')}</p>
    </div>`:''}
    <label>${row.ts.includes(':')?t('IPv6 узла проверки','Test host IPv6'):t('IPv4 узла проверки','Test host IPv4')}<input name="target" required maxlength="39" autocomplete="off" value="${E(s.ip)}"></label>
    ${s.lan?`<div data-path-port><label>${t('Порт службы TCP','TCP service port')}<input name="tcp" type="number" min="1" max="65535" step="1" inputmode="numeric" placeholder="${t('Без порта — ping','Leave empty for ping')}" value="${E(s.tcp||'')}"></label>
@@ -336,7 +368,8 @@ const pathChoicePanel=(()=>{
    if(!m||m.key!==r.key)return '';
    const state=m.device===m.expected?measure(m.ms):t('Ожидался ','Expected ')+E(m.expected)+t('. Проверка службы пропущена.','. Service check skipped.');
    return `<div class="small" role="status">${t('Путь по таблице','Kernel path')} · ${E(m.ip)} → ${E(m.bridge)} → ${E(m.device)} → ${E(m.target)}
-    <br>${probeName(m.monitor)} · ${state} · ${E(new Date(m.checked*1000).toLocaleTimeString(panelLocale))}</div>`;
+    <br>${probeName(m.monitor)} · ${state} · ${E(new Date(m.checked*1000).toLocaleTimeString(panelLocale))}
+    ${m.alternate?`<br>${t('Другой путь с роутера','Other path from router')} · ${label(m.alternate.mode)} (${E(m.alternate.device)}) · ${measure(m.alternate.ms)}`:''}</div>`;
   };
   const rules=v.client_rules||[];
   const timing=(r,primary)=>{
@@ -400,6 +433,7 @@ const pathChoicePanel=(()=>{
    s.selected=s.clients.length===1?[s.clients[0].key]:[];
    const current=s.saved[s.selected[0]];
    s.ip=current?.target||'';s.mode=current?.mode||'ts';s.failover=current?.failover||false;s.quality=!!current?.monitor?.quality;s.tcp=current?.monitor?.tcp;
+   s.gap=current?.monitor?.gap_ms;s.gain=current?.monitor?.gain_percent;
    render(s);$('#path-edit input',root).focus();
   });
   click('drop',b=>{
@@ -412,6 +446,7 @@ const pathChoicePanel=(()=>{
    if(!row||!v.clients?.[g.prefix]?.length)return;
    s.edit=row.scope?{...row,ts:row.scope}:row;
    s.group=g.group;s.selected=[];s.lan=true;s.clients=v.clients[g.prefix];s.saved=Object.fromEntries((v.client_rules||[]).map(r=>[r.key,r]));
+   s.gap=g.monitor?.gap_ms;s.gain=g.monitor?.gain_percent;
    s.ip=g.target;s.mode=g.mode;s.failover=g.failover;s.quality=!!g.monitor?.quality;s.tcp=g.monitor?.tcp;render(s);$('#path-edit',root).scrollIntoView();
   });
   click('group',b=>{
@@ -439,6 +474,9 @@ const pathChoicePanel=(()=>{
     const fallback=f.elements.failover.checked;
     f.elements.quality.disabled=!fallback;
     if(!fallback)f.elements.quality.checked=false;
+    const disabled=!f.elements.quality.checked;
+    f.elements.gap.disabled=f.elements.gain.disabled=disabled;
+    $('[data-path-thresholds]',f).hidden=$('[data-path-margin]',f).hidden=disabled;
     $('[data-path-quality]',f).hidden=!fallback;
     f.elements.tcp.disabled=auto;
     $('[data-path-port]',f).hidden=auto;
@@ -455,6 +493,7 @@ const pathChoicePanel=(()=>{
     inherit.addEventListener('change',select);select();
    }
    f.elements.failover.addEventListener('change',sync);
+   f.elements.quality.addEventListener('change',sync);
    f.elements.mode.addEventListener('change',sync);sync();
   }
   if(f)f.onsubmit=e=>{
@@ -465,6 +504,9 @@ const pathChoicePanel=(()=>{
     s.quality=s.failover&&f.elements.quality.checked;
     s.tcp=s.mode==='auto'?0:Number(f.elements.tcp.value);
     if(s.quality||s.tcp)body.monitor={quality:s.quality,...(s.tcp?{tcp:s.tcp}:{})};
+    s.gap=Number(f.elements.gap.value);s.gain=Number(f.elements.gain.value);
+    if(s.quality&&s.gap!==15)body.monitor.gap_ms=s.gap;
+    if(s.quality&&s.gain!==20)body.monitor.gain_percent=s.gain;
     if(s.group){
      if(!s.selected.length||s.mode==='auto'&&!(v.groups||[]).some(g=>g.prefix===body.prefix&&g.group===s.group)){
       $('[data-path-error]',root).textContent=t('Нет подходящих участников или группового правила для сброса.','No eligible members or group rule to reset.');return;

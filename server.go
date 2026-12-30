@@ -772,6 +772,9 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.devices.list(nil)
 	case path == "/api/lan-auto":
 		data, err = svc.segmentReport()
+		if view, ok := data.(segmentChecks); err == nil && ok && current.role == "owner" && view.Transition != "" {
+			data = segmentOnHost().withTrust(view)
+		}
 	case path == "/api/native", path == "/api/egress", path == "/api/lan-segments", path == "/api/lan-devices", path == "/api/updates", path == "/api/uninstall-plan":
 		bridges := query["bridge"]
 		if len(bridges) == 0 {
@@ -964,10 +967,22 @@ func (a *App) doPost(r *http.Request) (response reply) {
 	case path == "/api/backup-schedule":
 		result, err = svc.backupSchedule(r.Context(), data)
 	case path == "/api/monitor/controller-history":
-		if session.role != "owner" || r.URL.RawQuery != "" || len(data) != 1 || len(gs(data, "epoch")) != 24 {
+		if session.role != "owner" || r.URL.RawQuery != "" || len(gs(data, "epoch")) != 24 || len(data) > 2 || r.ContentLength > 8192 {
 			return errReply(E(fleetDenied, 403), generic)
 		}
-		result, err = svc.controllerHistory(r.Context(), gs(data, "epoch"))
+		if report, ok := data["agent_report"].(string); ok {
+			result, err = svc.verifyPathAgent(gs(data, "epoch"), report)
+		} else {
+			period := "day"
+			if len(data) == 2 {
+				name, ok := data["period"].(string)
+				if !ok {
+					return errReply(E(fleetDenied, 403), generic)
+				}
+				period = name
+			}
+			result, err = svc.controllerHistory(r.Context(), gs(data, "epoch"), period)
+		}
 		if a.session(token) != session {
 			return errReply(E(fleetDenied, 403), generic)
 		}
@@ -1089,6 +1104,13 @@ func (a *App) doPost(r *http.Request) (response reply) {
 		case path == "/api/monitor/subnet-ha":
 			result, err = svc.subnetHAView(r.Context(), data)
 		}
+	case path == "/api/lan-handover":
+		if session.role != "owner" || r.URL.RawQuery != "" || r.ContentLength < 1 || r.ContentLength > 16384 {
+			return errReply(E(fleetDenied, 403), generic)
+		}
+		result, err = svc.segmentHandover(data, policyRevision(M{"session": session.csrf}), func() bool {
+			return r.Context().Err() == nil && a.session(token) == session
+		})
 	case path == "/api/path-choice":
 		result, err = svc.pathChoiceRequest(r, data)
 	case path == "/api/automation":

@@ -47,7 +47,7 @@ jobs:
           go-version-file: scripts/go-version
           cache: false
       - name: Check concurrent sessions, HTTP load, rollback and network state
-        run: go test -mod=vendor -race -run '^Test(Eight|Seven|Six|FleetLAN|FleetLocal|ReleaseFive|PublicationTTL|FleetProbe|Care|USB|PublicLinkRequest|AdminSession|AdminRooms|AdminPrune|PathChoice|Automation|Audit|Store|MonitorDevice|MonitorIPv6|PeerRelay|SubnetHA|ExitStale|ExitSmart|NetworkInsights|RuleTimeline|PublicDownload|RouteSync|BackupSchedule)' .
+        run: go test -mod=vendor -race -run '^Test(SubnetJob|DeviceRenewal|SegmentHandover|ControllerHistory|PathCompare|Eight|Seven|Six|FleetLAN|FleetLocal|ReleaseFive|PublicationTTL|FleetProbe|Care|USB|PublicLinkRequest|AdminSession|AdminRooms|AdminPrune|PathChoice|Automation|Audit|Store|MonitorDevice|MonitorIPv6|PeerRelay|SubnetHA|ExitStale|ExitSmart|NetworkInsights|RuleTimeline|PublicDownload|RouteSync|BackupSchedule)' .
   verify-arm64:
     runs-on: ubuntu-24.04-arm
     steps:

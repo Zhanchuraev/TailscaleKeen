@@ -461,6 +461,7 @@ for(const [width,lang] of [[320,'ru'],[390,'en']])test('Visibility log separates
  const at=Math.floor(Date.now()/1000)-245;
  state.events=[{at,kind:'rss_growth',subject:'tailscaled',state:'problem',duration:245}];
  state.archive={enabled:true,events:true};
+ state.availability={losses:[{node:'abc-2',at:at-120,open:true,recovered:0}],subnets:[]};
  state.presence={state:'incomplete',start:at-3600,last:at,gaps:1,omitted:2,rows:Array.from({length:24},(_,i)=>({
   at:i===4?at-10*86400:at-60*i,kind:i===1?'hidden':'offline',node:'abc-'+i,name:i===4?'':'Node <img> '+i,before:'online',after:i===1?'absent':'offline',seconds:120
  }))};
@@ -473,9 +474,15 @@ for(const [width,lang] of [[320,'ru'],[390,'en']])test('Visibility log separates
  await page.click('#presence-stats summary');
  assert.equal(await page.locator('#presence-summary .mon-event').count(),20);
  assert.equal(await page.locator('#presence-summary img').count(),0);
+ assert.match(await page.innerText('#presence-summary'),lang==='ru'?/Текущий простой/:/Current downtime/);
+ await page.click('#presence-summary-next');
+ assert.equal(await page.locator('#presence-summary .mon-event').count(),4);
+ assert.match(await page.innerText('#presence-summary-range'),/21–24 \/ 24/);
+ await page.click('#presence-summary-prev');
  const [file]=await Promise.all([page.waitForEvent('download'),page.click('#presence-export')]);
  const summary=JSON.parse(require('node:fs').readFileSync(await file.path()));
  assert.equal(summary.totals.length,24);
+ assert.equal(summary.totals.find(t=>t.node==='abc-2').current_offline_seconds,120);
  assert.equal(summary.totals.find(t=>t.node==='abc-1').offline,0);
  await page.locator('[data-presence-focus]').first().click();
  assert.ok(await page.inputValue('#presence-node'));

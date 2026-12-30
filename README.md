@@ -6,6 +6,16 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 14.6.0
+
+- [Transfer approved LAN routes and tune Tailscale/ZeroTier switching](docs/lan-146.ru.md).
+- [Review whole subnet approvals and distribute group gateways via dnsmasq](docs/routing-146.ru.md).
+- [Compare path history and signed Linux observations](docs/map-146.ru.md). The optional [VPS collector](docs/controller-history.ru.md) needs upgrading for 7 and 30 day history.
+- [Linux key renewal, Tailnet Lock guide, posture rules and deployment tools](docs/admin-146.ru.md).
+- [Offline USB image and replacement workflow](docs/usb-146.ru.md).
+
+All new actions are opt-in. The upgrade preserves the current client, routing and service configuration. The linked operational guides are in Russian.
+
 ## TailscaleKeen 14.0.0
 
 - In **Device access**, check an IP address and preview migration from the standalone LAN route adapter. Stop or restore the external adapter over SSH. Upgrading the panel retains the existing setup.

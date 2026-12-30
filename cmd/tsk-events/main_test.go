@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"net/netip"
@@ -72,5 +73,41 @@ func TestNewestEntriesSurviveReverseJournal(t *testing.T) {
 	out, e := scanEvents(strings.NewReader(buf.String()), 1731000000, true)
 	if e != nil || len(out.Events) != maxEvents || !out.Limited || out.Events[0].At != 1731000000-maxEvents+1 || out.Events[maxEvents-1].At != 1731000000 {
 		t.Fatal("newest entries were truncated")
+	}
+}
+
+func TestRecentAndLongWindows(t *testing.T) {
+	now := time.Now().Unix()
+	old := record{At: now - 60, Events: []event{{now - 30*day - 1, "1", "connected"}, {now - 20*day, "2", "connected"}, {now - day*3, "3", "connected"}, {now - 100, "4", "disconnected"}}}
+	latest := record{At: now, Events: []event{{now - 100, "4", "disconnected"}, {now - 2, "4", "connected"}}}
+	month, recent := mergeWindow(old, latest)
+	if len(month.Events) != 4 || len(recent.Events) != 2 || month.Events[0].ID != "2" {
+		t.Fatalf("invalid merge: %+v", month)
+	}
+	key := strings.Repeat("f", 64)
+	hash := sha256.Sum256([]byte(key))
+	h := histories(netip.MustParseAddr("100.64.1.1"), hash[:], func() ([]byte, error) { return json.Marshal(recent) }, func() ([]byte, error) { return json.Marshal(month) })
+	for endpoint, want := range map[string]int{path: 2, path + "/7d": 3, path + "/30d": 4, path + "/31d": 0, path + "/30d?all": 0} {
+		r := httptest.NewRequest("GET", endpoint, nil)
+		r.RemoteAddr = "100.64.1.1:123"
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		h(w, r)
+		var out record
+		if want == 0 {
+			if w.Code != 403 {
+				t.Fatal(w.Code)
+			}
+		} else if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || len(out.Events) != want {
+			t.Fatal(endpoint, w.Code, len(out.Events))
+		}
+	}
+	lots := record{At: now, Events: make([]event, longLimit+5)}
+	for i := range lots.Events {
+		lots.Events[i] = event{now - int64(len(lots.Events)-i), "5", "connected"}
+	}
+	m, d := mergeWindow(record{}, lots)
+	if !m.Limited || !d.Limited || len(m.Events) != longLimit || len(d.Events) != maxEvents || m.Events[0].At != now-longLimit {
+		t.Fatal("truncation")
 	}
 }

@@ -69,6 +69,15 @@ type pathHistoryReport struct {
 }
 
 func (s *Service) localPathHistory() (M, error) {
+	return s.localPathWindow(1)
+}
+
+// The wider window reads already sampled in-memory events. Never extend
+// disk retention or the existing 24-hour permission for a remote observer.
+func (s *Service) localPathWindow(days int64) (M, error) {
+	if days != 1 && days != 7 && days != 30 {
+		return nil, E(fleetDenied, 403)
+	}
 	if !s.profileGate.TryRLock() {
 		return nil, E(fleetBusy, 409)
 	}
@@ -87,8 +96,8 @@ func (s *Service) localPathHistory() (M, error) {
 	m.historyMu.Unlock()
 	now := time.Now().Unix()
 	self := idOf(gm(snap, "self"))
-	report := s.pathHistoryWithRecovery(snap, self, now, true)
-	data, err := decodePathHistory(jsonBytes(report), snap, self, now)
+	report := s.pathWindow(snap, self, now, true, days)
+	data, err := decodePathWindow(jsonBytes(report), snap, self, now, days)
 	if err != nil {
 		return nil, err
 	}
@@ -98,6 +107,7 @@ func (s *Service) localPathHistory() (M, error) {
 	defer m.historyMu.Unlock()
 	h := &m.history
 	if realm != "" && realm == h.realm {
+		data["days"] = days
 		data["sites"] = h.siteComparison(peersOf(snap), now)
 		data["subnets"] = h.presence.subnetView(now-86400, now)
 		data["saved"] = h.archive.PathID != ""
@@ -117,7 +127,13 @@ func (s *Service) pathHistory(snap M, reader string, now int64) pathHistoryRepor
 }
 
 func (s *Service) pathHistoryWithRecovery(snap M, reader string, now int64, details bool) pathHistoryReport {
+	return s.pathWindow(snap, reader, now, details, 1)
+}
+func (s *Service) pathWindow(snap M, reader string, now int64, details bool, days int64) pathHistoryReport {
 	result := pathHistoryReport{At: now, Partial: true, Rows: []pathHistoryRow{}}
+	if days != 1 && (reader != idOf(gm(snap, "self")) || days != 7 && days != 30) {
+		return result
+	}
 	self := idOf(gm(snap, "self"))
 	peers, ok := snap["peers"].([]M)
 	if !ok || len(peers) > monitorRoutePeerLimit || !lanPeerID.MatchString(reader) || !lanPeerID.MatchString(self) {
@@ -134,7 +150,7 @@ func (s *Service) pathHistoryWithRecovery(snap M, reader string, now int64, deta
 	if reader != self && !visible[reader] {
 		return result
 	}
-	start := now - 86400
+	start := now - days*86400
 	realm := monitorRealm(snap)
 	if realm == "" {
 		return result
@@ -190,11 +206,14 @@ func (s *Service) pathHistoryWithRecovery(snap M, reader string, now int64, deta
 }
 
 func decodePathHistory(raw []byte, snap M, source string, now int64) (M, error) {
+	return decodePathWindow(raw, snap, source, now, 1)
+}
+func decodePathWindow(raw []byte, snap M, source string, now, days int64) (M, error) {
 	var v pathHistoryReport
 	fail := E(fleetControlUnknown, 502)
 	self := idOf(gm(snap, "self"))
 	peers, ok := snap["peers"].([]M)
-	if !ok || len(peers) > monitorRoutePeerLimit || !lanPeerID.MatchString(source) || !lanPeerID.MatchString(self) ||
+	if days != 1 && (self != source || days != 7 && days != 30) || !ok || len(peers) > monitorRoutePeerLimit || !lanPeerID.MatchString(source) || !lanPeerID.MatchString(self) ||
 		!catalogDecode(bytes.NewReader(raw), 64<<10, &v) || v.Rows == nil || len(v.Rows) > pathJournalLimit+archivedIncidentLimit ||
 		v.At < now-60 || v.At > now+60 {
 		return nil, fail
@@ -220,7 +239,7 @@ func decodePathHistory(raw []byte, snap M, source string, now int64) (M, error) 
 		return nil, fail
 	}
 	for i, r := range v.Rows {
-		if len(r.Key) != 32 || r.At < v.At-86400 || r.At > v.At || r.Before == r.After {
+		if len(r.Key) != 32 || r.At < v.At-days*86400 || r.At > v.At || r.Before == r.After {
 			return nil, fail
 		}
 		if _, err := hex.DecodeString(r.Key); err != nil {

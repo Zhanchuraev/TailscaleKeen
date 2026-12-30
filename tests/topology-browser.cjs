@@ -34,8 +34,14 @@ async function fixture(t,width,lang,owner=false,paired=false){
     return send({devices:[{ips:['100.64.1.1'],online:false,lastSeen:'2023-11-14T20:00:00Z'},{name:'controller-only',ips:['100.64.250.3'],online:true}]});
    }
    case '/api/monitor/controller-history':{
+    const params=q.postDataJSON();
+    if(params.agent_report){
+     assert.ok(owner);state.agent=JSON.parse(params.agent_report);
+     assert.equal(params.epoch,'one');
+     return state.reject?send({error:'bad'},403):send({epoch:'one',sample:state.agent.sample});
+    }
     assert.ok(owner&&paired);
-    assert.deepEqual(q.postDataJSON(),{epoch:'one'});
+    assert.deepEqual(params,state.window?{epoch:'one',period:state.window}:{epoch:'one'});
     assert.equal(q.headers()['x-csrf-token'],'test');
     state.vps=(state.vps||0)+1;
     return state.offline?send({error:'offline'},502):send({epoch:'one',report:{at:1700000000,events:state.events}});
@@ -44,7 +50,7 @@ async function fixture(t,width,lang,owner=false,paired=false){
     tailscale:{monitor_epoch:state.epoch,online:true,backend_state:'Running',prefs:owner?{ControlURL:server}:{},self:{ID:'self',HostName:'Test',TailscaleIPs:['100.64.1.6']},peers}});
    case '/api/update-notices':return send({client:{status:'ok'},panel:{status:'ok'}});
    case '/api/monitor/history':{
-    assert.equal(url.searchParams.get('period'),'paths');
+    assert.equal(url.searchParams.get('period'),state.window?'paths-'+state.window:'paths');
     return send({epoch:'one',from:'self',at:1700000000,partial:true,rows:state.localHistory||[],subnets:state.subnets,sites:state.sites,saved:state.saved,restored:state.saved?3:0});
    }
    case '/api/fleet':{
@@ -363,4 +369,50 @@ test('Paired VPS reports only visible sessions and preserves independent router 
 test('Unpaired panels have no history toggle',async t=>{
  const {p}=await fixture(t,320,'en',true);
  assert.equal(await p.locator('#topo-vps').count(),0);
+});
+
+test('Local paths and optional VPS history support extended periods and nested pagination',async t=>{
+ const {p,state}=await fixture(t,320,'en',true,true);
+ state.localHistory=Array.from({length:10},(_,i)=>({id:'p0',at:1700000000-4*86400+i,before:i%2?'derp':'direct',after:i%2?'direct':'derp'}));
+ state.localHistory.push({id:'p0',at:1700000000-4*86400+60,before:'online',after:'offline'});
+ state.events=[{at:1700000000-24*86400,id:'p0',state:'connected'},{at:1700000000-4*86400+90,id:'p0',state:'disconnected'}];
+ state.window='week';
+ await p.selectOption('#topo-period','week');
+ await p.click('#topo-history');
+ await p.getByText(/same observer saw a path change/).waitFor();
+ assert.match(await p.innerText('#topo-history-body'),/Events for visible nodes · 1/);
+ await p.click('#topo-directions > summary');
+ await p.click('.topo-direction summary');
+ await p.click('[data-items-next]');
+ assert.equal(await p.locator('[data-edge-items] > div').count(),3);
+ await p.click('[data-items-prev]');
+ assert.equal(await p.locator('[data-edge-items] > div').count(),8);
+ state.window='month';
+ await p.selectOption('#topo-period','month');
+ assert.equal(await p.locator('[data-log]').count(),0);
+ await p.click('#topo-history');
+ await p.waitForSelector('[data-log]');
+ assert.match(await p.innerText('#topo-history-body'),/Events for visible nodes · 2/);
+ assert.equal(state.vps,2);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+});
+test('Linux agent owner report uses only verified server result and clears after profile change',async t=>{
+ const {p,state}=await fixture(t,320,'en',true);
+ await p.click('#topo-agent summary');
+ const sample={source:'p0',target:'p1',at:1700000000,path:'relay',us:9210};
+ const submit=raw=>p.locator('#topo-agent-file').setInputFiles({name:'path.json',mimeType:'application/json',buffer:Buffer.from(raw)});
+ await submit('a'.repeat(2049));
+ await p.getByText(/Report rejected/).waitFor();
+ assert.equal(state.agent,undefined);
+ await submit(JSON.stringify({sample,signature:'mock'}));
+ await p.getByText(/Signature verified/).waitFor();
+ assert.equal(await p.locator('#topo-agent-result img').count(),0);
+ assert.match(await p.innerText('#topo-agent-result'),/Peer Relay · 9.21 ms/);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await p.evaluate(()=>{data.tailscale.monitor_epoch='other';topologyPanel.tick()});
+ assert.equal(await p.innerText('#topo-agent-result'),'');
+});
+test('Linux agent report import is not available to non-owners',async t=>{
+ const {p}=await fixture(t,390,'en');
+ assert.equal(await p.locator('#topo-agent').count(),0);
 });

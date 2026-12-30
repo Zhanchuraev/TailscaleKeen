@@ -1910,6 +1910,218 @@ test('14.0 device posture supports OS version and encrypted client state without
  assert.deepEqual(parsed['posture:complex'],['node:tsAutoUpdate == false']);
  assert.deepEqual(calls.map(c=>c.action),['list','cloudRead']);
 });
+// Run downloaded host programs against local fakes only. No Docker socket,
+// account, file-system changes, command execution or network is needed.
+function localProgram(program,scenario){
+ const code=`import sys, types, subprocess
+def blocked(*args,**kw):
+    raise AssertionError("unexpected external process")
+subprocess.run=blocked
+sys.modules['fcntl']=types.SimpleNamespace(flock=lambda *_:None,LOCK_EX=1,LOCK_NB=2)
+scope={'__name__':'fixture'}
+exec(compile(sys.stdin.read(),'<installer>','exec'),scope)
+exec(compile(${JSON.stringify(scenario)},'<test>','exec'),scope)`;
+ const result=require('node:child_process').spawnSync(process.platform==='win32'?'python':'python3',['-I','-c',code],{input:program,encoding:'utf8',timeout:9000});
+ assert.equal(result.status,0,result.stderr||String(result.error));
+}
+test('14.6 tagged Linux renewal exports only public parameters and checks identity and expiry',async t=>{
+ const app=await fixture(t,{width:320,role:'owner'}),{page,data,calls}=app;
+ data.devices.push({...sample,id:'n-safe',tags:['tag:worker'],expiry:new Date(Date.now()+86400000).toISOString(),renewCheck:true});
+ app.guard=async(body,r,send)=>{if(body.action==='authKeys'){await send({keys:[]});return true}return false};
+ await connect(app,true);await page.click('#admin-tenant');await page.selectOption('#tenant-kind','authKeys');
+ await page.click('#tenant-load');await page.click('#tenant-auto summary');
+ assert.equal(await page.locator('#renew-node option').count(),1);assert.ok(await page.isDisabled('#renew-download'));
+ await page.check('#renew-ack');await page.selectOption('#renew-days','3');assert.ok(await page.isDisabled('#renew-download'));
+ await page.check('#renew-ack');await fits(page);
+ const script=await deploymentFile(page,'renew-download');
+ assert.match(script,/--auth-key=file:/);assert.doesNotMatch(script,/--reset|--accept-risk|sample\.example/);
+ localProgram(script,`
+import io
+assert NODE=='n-safe' and TAGS==['tag:worker'] and DAYS==3
+class Secret:
+    def open(self,*_):
+        return io.BytesIO(b'tskey-client-unit?ephemeral=false&preauthorized=false')
+    def __str__(self):
+        return '/tmp/mock-file'
+class Marker:
+    on = False
+    def exists(self): return self.on
+    def touch(self,exist_ok=False): self.on=True
+    def unlink(self): self.on=False
+FILE=Secret()
+MARK=Marker()
+secure=lambda *_:None
+sys.platform='linux'
+os.geteuid=lambda:0
+times=[]
+ident=NODE
+def call(*args,**kwargs):
+    if args[0]=='status':
+        expiry=datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(days=60 if times else 1)
+        return {'BackendState':'Running','Self':{'ID':ident,'OS':'linux','Tags':TAGS,'KeyExpiry':expiry.isoformat(),'TailscaleIPs':['100.64.1.1']}}
+    if args[0]=='lock':return {'Enabled':False}
+    if args[0]=='debug':return {'ControlURL':'https://controlplane.tailscale.com',**prefs}
+    assert args[0]=='up' and '--reset' not in args and '--force-reauth' in args
+    assert not any('tskey-client-' in value for value in args)
+    times.append(True)
+for prefs in ({},{'AdvertiseRoutes':['192.168.10.0/24'],'ExitNodeID':'','RunSSH':False,'ExitNodeIP':''}):
+    try:
+        run('--run')
+        assert False
+    except (ValueError, KeyError):pass
+    assert not times
+prefs={'AdvertiseRoutes':None,'ExitNodeID':'','RunSSH':False,'ExitNodeIP':''}
+run('--check')
+assert not times
+ident='other'
+try:
+    run('--run')
+    assert False
+except ValueError: pass
+assert not times
+ident=NODE
+run('--run')
+assert len(times)==1 and not MARK.on
+run('--run')
+assert len(times)==1
+# A failed apply cannot be repeated without manual review.
+times.clear()
+previous=call
+def call(*args,**kwargs):
+    if args[0]=='up':
+        times.append(True)
+        raise ValueError()
+    return previous(*args,**kwargs)
+for _ in range(2):
+    try:
+        run('--run')
+        assert False
+    except ValueError:pass
+assert MARK.on and len(times)==1
+`);
+ assert.deepEqual(calls.map(c=>c.action),['list','authKeys']);await clean(page);
+});
+test('14.6 Tailnet Lock guide requires independent access and verifies only router status',async t=>{
+ const app=await fixture(t,{width:320,role:'owner'}),{page,calls}=app;
+ await connect(app,true);await page.click('#admin-tenant');await page.selectOption('#tenant-kind','tailLockView');await page.click('#tenant-load');
+ await page.click('#lock-guide summary');await page.selectOption('#lock-operation','disable');
+ assert.equal(await page.locator('#lock-steps input:visible').count(),1);
+ assert.ok(await page.isDisabled('#lock-verify'));assert.equal(await page.locator('#lock-guide input:not([type=checkbox])').count(),0);
+ for(const box of await page.locator('#lock-steps input').all())await box.check();
+ await fits(page);await page.click('#lock-verify');
+ await page.waitForFunction(()=>document.querySelector('#lock-guide [role=status]').textContent.includes('not confirmed'));
+ assert.deepEqual(calls.map(c=>c.action),['list','tailLockView','tailLockView']);
+ await page.selectOption('#lock-operation','recover');assert.ok(await page.isDisabled('#lock-verify'));
+});
+test('14.6 posture edits typed geographic, custom and version assertions without changing unknown rows',async t=>{
+ const app=await fixture(t,{width:320,role:'owner'}),{page,calls}=app;
+ const initial=["ip:country IN ['GB', 'US']","custom:score >= 70","custom:mdm == true","node:osVersion < '16.2'"];
+ const policy=JSON.stringify({grants:[],postures:{'posture:managed':{assertions:initial},'posture:unknown':["partner:status == 'ignored'"]}});
+ app.guard=async(body,r,send)=>{if(body.action==='cloudRead'){await send({mode:'database',policy,revision:'a'.repeat(32)});return true}return false};
+ await connect(app,true);await page.click('#admin-cloud-policy');await page.click('#policy-posture');
+ await page.selectOption('#posture-select','1');assert.ok(await page.isDisabled('#posture-plus'));
+ await page.selectOption('#posture-select','0');assert.equal(await page.locator('#posture-extras [data-op]').count(),4);
+ await page.click('#posture-plus');const created=page.locator('#posture-extras [data-attr]').last();
+ await created.selectOption('ip:publicAddress');await page.locator('#posture-extras [data-op]').last().selectOption('NOT IN');
+ const ip=page.locator('#posture-extras [data-val]').last();
+ await ip.fill('192.0.2.0/33');await page.click('#posture-save');assert.ok(await page.isVisible('#posture-form'));
+ await ip.fill('192.0.2.0/24, 2001:db8::/32');await page.check('#posture-badge');await fits(page);
+ await page.click('#posture-save');await page.locator('#policy-source').waitFor();
+ const parsed=JSON.parse(await page.inputValue('#policy-source')).postures;
+ assert.deepEqual(parsed['posture:managed'].assertions,[...initial,"ip:publicAddress NOT IN ['192.0.2.0/24', '2001:db8::/32']"]);
+ assert.deepEqual(parsed['posture:managed'].onFailure.showAlerts,['badge-in-console']);
+ assert.deepEqual(parsed['posture:unknown'],["partner:status == 'ignored'"]);
+ assert.deepEqual(calls.map(c=>c.action),['list','cloudRead']);
+});
+for(const rec of [true,false])test('14.6 local VPS installer checks collisions and keeps credentials out of host command · '+(rec?'recorder':'headscale'),async t=>{
+ const app=await fixture(t,{width:320,role:'owner'}),{page,calls}=app;
+ await page.click('#deployment-panel > summary');
+ if(rec){await page.selectOption('#deploy-kind','ssh');await page.fill('#deploy-name','logs')}
+ else await page.fill('#deploy-domain','customer.example.org');
+ await page.click('#deploy-build');await page.click('#deploy-local summary');await fits(page);
+ const program=await deploymentFile(page,'deploy-installer');
+ assert.match(program,/sha256:[a-f0-9]{64}/);assert.doesNotMatch(program,/--privileged|\.rmtree|--reset|--remove-orphans/);
+ localProgram(program,`
+from unittest.mock import MagicMock
+assert 'TS_AUTHKEY' not in CONFIG
+assert SERVICE==${rec?'"recorder"':'"headscale"'}
+calls=[]
+occupied=True
+def docker(*args,**kwargs):
+    calls.append(args)
+    if 'ps' in args:
+        return 'existing' if occupied else ''
+    return ''
+os.path.lexists=lambda _:False
+socket.socket=MagicMock()
+try:
+    preflight()
+    assert False
+except ValueError:pass
+occupied=False
+preflight()
+assert all('up' not in args and 'stop' not in args for args in calls)
+if SERVICE=='recorder':
+    assert 'ports:' not in CONFIG
+    getpass.getpass=lambda _:'tskey-auth-demotestonly'
+    time.sleep=lambda _:None
+    running=lambda _:None
+    def confirm(*_):
+        raise KeyboardInterrupt()
+    def compose(*args,**kwargs):
+        assert kwargs['env']['TS_AUTHKEY']==getpass.getpass('')
+        assert not any('demotestonly' in arg for arg in args)
+        return 'a'*64
+    try:
+        enroll()
+        assert False
+    except KeyboardInterrupt:pass
+    assert ('stop','-t','10','a'*64) in calls
+    assert 'TS_AUTHKEY' not in ENV
+    # Loss of terminal while Compose is returning its one-shot ID.
+    docker0=docker
+    def docker(*args,**kwargs):
+        if '--no-trunc' in args:
+            assert args[-1].startswith('label=io.tailscalekeen.job=')
+            return 'b'*64
+        return docker0(*args,**kwargs)
+    def compose(*args,**kwargs):
+        assert '--label' in args
+        raise KeyboardInterrupt()
+    try:
+        enroll()
+        assert False
+    except KeyboardInterrupt:pass
+    assert ('stop','-t','10','b'*64) in calls
+else:
+    assert '127.0.0.1:' in CONFIG and 'customer.example.org' in CONFIG
+    assert ('127.0.0.1', PORT) == socket.socket.return_value.__enter__.return_value.bind.call_args.args[0]
+# Both installation paths must use the generated file, pull the pinned image,
+# start only this service, check it twice and stop it if verification fails.
+HOME=MagicMock()
+FILE=MagicMock()
+existing=MagicMock()
+preflight=MagicMock()
+confirm=MagicMock()
+enroll=MagicMock()
+compose=MagicMock()
+inspect_service=MagicMock(return_value='f'*64)
+time.sleep=lambda _: None
+install()
+assert preflight.call_count==2 and inspect_service.call_count==2
+assert FILE.open.return_value.__enter__.return_value.write.call_args.args==(CONFIG,)
+assert compose.call_args_list[0].args==('pull',SERVICE)
+assert compose.call_args_list[-1].args[0]=='up' and '--wait' in compose.call_args_list[-1].args
+assert enroll.call_count==int(SERVICE=='recorder')
+inspect_service.side_effect=ValueError()
+try:
+    install()
+    assert False
+except ValueError:pass
+assert compose.call_args_list[-1].args==('stop',SERVICE)
+`);
+ assert.deepEqual(calls,[]);await clean(page);
+});
 test('14.0 domain-only plan is local, rejects the current control server and leaves management explicit',async t=>{
  const app=await fixture(t,{role:'owner',width:320}),{page}=app;
  await page.click('#deployment-panel > summary');await page.fill('#deploy-domain','hs.example.org');
@@ -1921,4 +2133,26 @@ test('14.0 domain-only plan is local, rejects the current control server and lea
  await page.click('#deploy-clear');await page.selectOption('#deploy-kind','manage');await page.fill('#deploy-domain','other.example.org');
  await page.click('#deploy-build');assert.equal(await page.locator('#deploy-check').count(),0);
  assert.equal(await page.inputValue('#deploy-name'),'');assert.deepEqual(app.calls,[]);
+});
+
+test('Subnet cleanup requires individual selection and a fresh review',async t=>{
+ const app=await fixture(t,{width:320,lang:'ru',role:'owner'}),{page,data,calls}=app;
+ data.devices[0].approved=['4.4.4.0/24','0.0.0.0/0'];
+ app.guard=async(body,r,send)=>{
+  if(body.action==='list')return false;
+  if(body.action==='careView')await send({jobs:[]});
+  else if(body.action==='carePreview')await send({kind:'cleanup',subnets:true,removed:['4.4.4.0/24'],id:'42',name:'router',expect:'checked'});
+  else throw Error(body.action);
+  return true;
+ };
+ await connect(app);
+ await page.click('#admin-care');await page.click('#care-new');
+ await page.locator('details:has(#care-subnet-id) > summary').last().click();
+ await page.click('#care-subnet-preview');
+ await page.waitForSelector('#care-route-review');
+ assert.equal(calls.at(-1).careSubnets,true);assert.ok(await page.isDisabled('#care-route-review'));
+ await page.check('[data-care-address="0"]');await page.click('#care-route-review');
+ await page.waitForSelector('#care-arm');await fits(page);
+ assert.deepEqual(calls.at(-1).careRoutes,['4.4.4.0/24']);
+ assert.ok(await page.isDisabled('#care-arm'));
 });

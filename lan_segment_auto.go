@@ -58,6 +58,8 @@ type segmentChecks struct {
 	Transition   string              `json:"transition,omitempty"`
 	Active       []string            `json:"active,omitempty"`
 	PreviewBlock string              `json:"previewBlock,omitempty"`
+	Trust        string              `json:"trust,omitempty"`
+	Reserves     []string            `json:"reserves,omitempty"`
 }
 
 func segmentScanError(reason string) error {
@@ -99,8 +101,7 @@ func (n *networkRuntime) bindSegmentSources(c, snap, prior M, addresses []lanAdd
 	return nil
 }
 
-// The separate Entware adapter owns different priorities. Do not edit its
-// service, remove its routes, or race it even if it is temporarily stopped.
+// Ordinary subscriptions never take over the external adapter's rules.
 func (n *networkRuntime) segmentScan(c, snap M, addresses []lanAddress) segmentChecks {
 	if segmentAdapterPresent(n.hookRoot) {
 		return segmentChecks{Block: "adapter"}
@@ -146,8 +147,7 @@ func segmentAdapterPresent(root string) bool {
 	return !os.IsNotExist(err)
 }
 
-// Report exact, paired selectors only. Do not execute third-party scripts,
-// trust a pidfile under /tmp, or confuse an installation with a process.
+// The passive report only counts exact pairs. No service is invoked.
 func segmentAdapterRoutes(rules, tables, tun string) []string {
 	active, _ := segmentLegacySelectors(rules, tables, tun)
 	return active

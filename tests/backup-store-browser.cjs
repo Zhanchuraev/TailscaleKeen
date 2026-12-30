@@ -223,6 +223,14 @@ for(const lang of ['ru','en'])test('different router · Entware migration is con
  assert.ok(await page.locator('[data-r-action=restore]').isDisabled());
  assert.ok(await page.locator('[data-r-action=migrate]').isEnabled());
  assert.match(await page.textContent('[data-r-image]'),/того же диска|source disk/);
+ await page.locator('[data-usb-offline] summary').click();
+ await page.fill('[data-usb-device]','/dev/sdb1');assert.equal(await page.locator('[data-usb-commands] code').count(),0);
+ await page.fill('[data-usb-device]','/dev/sdb');assert.match(await page.textContent('[data-usb-commands]'),/create \/dev\/sdb router.img/);
+ await page.selectOption('[data-usb-mode]','plan');
+ assert.doesNotMatch(await page.textContent('[data-usb-commands]'),/restore router.img/);
+ await page.check('[data-usb-commands] input');
+ assert.match(await page.textContent('[data-usb-commands]'),/restore router.img \/dev\/sdb ERASE-/);
+ await page.fill('[data-usb-device]','/dev/sdc');assert.equal(await page.isChecked('[data-usb-commands] input'),false);
  await page.click('[data-r-packages] summary');
  assert.match(await page.innerText('[data-r-rows]'),/nano.*8.1.*7.8/);
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
