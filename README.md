@@ -6,6 +6,13 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
+## TailscaleKeen 14.0.0
+
+- In **Device access**, check an IP address and preview migration from the standalone LAN route adapter. Stop or restore the external adapter over SSH. Upgrading the panel retains the existing setup.
+- Use the **Network map** to compare paths to one device from up to eight authorized routers. An optional [Headscale event collector](cmd/tsk-events/README.md) adds server session times to the timeline for the paired panel owner.
+- **Network administration** supports per-node address selection for delayed approval cleanup, configurable key expiry warnings, independent network planning from a domain name and more device posture options for Tailscale.
+- Filtering clients preserves input focus and existing rows. See the [14.0 operator guide](docs/lan-14.ru.md) and [interface checks](docs/interface-14.ru.md) in Russian.
+
 ## TailscaleKeen 13.8.0
 
 - Choose trusted subnet routers for a whole LAN segment in **Device access**. Auto-accept is opt-in. The panel detects an existing `S99tsk-home-routes` installation and prevents duplicate policy management.

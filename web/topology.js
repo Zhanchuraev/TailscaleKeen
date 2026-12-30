@@ -8,6 +8,9 @@ const topologyPanel=(()=>{
  let epoch='',samples=new Map(),request=null,selected='',offset=0,measurement='',root=null;
  const activeSources=new Set();
  let remoteRequest=null,remoteTimer,remoteRealm='',remoteData=null,remoteOffset=0;
+ let probeMembers=null;
+ const probeLimit=8;
+ const pathTypes={direct:'Direct',derp:'DERP',relay:'Peer Relay'};
  function reset(){
   clearTimeline();
   clearRemote();
@@ -39,7 +42,8 @@ const topologyPanel=(()=>{
    <section id="topo-journal">
     <h2>${t('Обрывы и смена пути','Disconnects and path changes')}</h2>
     <p class="small muted">${t('За последние 24 часа. Сравнение использует наблюдения этого роутера и доступных панелей с правом «Связи на карте». Активные проверки не запускаются.','Last 24 hours. Compare existing observations from this router and panels with Map connections permission. No active probes.')}</p>
-    ${networkAdmin.canCompare()?`<label class="ha-checkbox"><input type="checkbox" id="topo-headscale">${t('Сверить с Headscale по сохранённому ключу. Показывается последняя связь с сервером, журнал VPS не запрашивается.','Check Headscale with the saved key. Shows last contact, without reading VPS logs.')}</label>`:''}
+    ${networkAdmin.canCompare()?`<label class="ha-checkbox"><input type="checkbox" id="topo-headscale">${t('Сверить с Headscale по сохранённому ключу. Показать текущий статус и последнюю связь с сервером.','Check Headscale with the saved key. Show current status and last contact.')}</label>`:''}
+    ${session.role==='owner'&&data.controller_history===true?`<label class="ha-checkbox"><input type="checkbox" id="topo-vps" checked>${t('Включать события Headscale с подключённого VPS за сутки','Include the paired VPS’s Headscale sessions for the last day')}</label>`:''}
     <button id="topo-history" type="button">${session.role==='viewer'?t('Показать журнал','Show history'):t('Сопоставить обрывы','Compare disconnects')}</button>
     <p id="topo-history-status" role="status"></p><div id="topo-history-body"></div>
    </section>
@@ -63,6 +67,16 @@ const topologyPanel=(()=>{
      <p id="topo-both" role="status"></p>
      <p class="muted small">${t('Для каждого направления нужен собственный наблюдатель. Удалённый снимок скрывает запрашивающий роутер. «Проверить связь» отправляет по одному TSMP-запросу с каждой доступной панели. Право выдаётся отдельно в разделе «Мои роутеры».','Each direction needs its own observer. Remote snapshots hide the requesting router. Test connection sends one TSMP request from each authorized panel. Grant access separately in My routers.')}</p>
     </details>
+    <details id="topo-multi" hidden>
+     <summary>${t('Проверить узел с нескольких роутеров','Test a node from multiple routers')}</summary>
+     <p class="muted small">${t('Выберите узел и до восьми роутеров. Каждый отправит один запрос TSMP. Обратное направление проверяется отдельно.','Choose a node and up to eight routers. Each sends one TSMP request. Test the reverse direction separately.')}</p>
+     <div class="topo-filters"><select id="topo-target" aria-label="${t('Проверяемый узел','Target device')}"></select></div>
+     <fieldset id="topo-observers"><legend>${t('Откуда проверить','Test from')}</legend><div></div></fieldset>
+     <p class="muted small" id="topo-restricted"></p>
+     <div class="actions"><button type="button" class="primary" id="topo-probe" disabled></button>
+      <button type="button" id="topo-cancel" hidden>${t('Остановить','Stop')}</button></div>
+     <p id="topo-probe-status" role="status"></p><div id="topo-probe-map"></div>
+    </details>
     <div id="topo-observed" hidden>
      <input id="topo-query" class="search" type="search" maxlength="160" placeholder="${t('Имя или IP-адрес','Name or IP address')}" aria-label="${uiText('Поиск')}">
      <div id="topo-links"></div>
@@ -85,6 +99,25 @@ const topologyPanel=(()=>{
   }
   $('#topo-a').value=$('#topo-source').value;
   $('#topo-pair').hidden=false;
+  const list=$('#topo-observers div'),target=$('#topo-target');
+  target.add(new Option(t('Выберите проверяемый узел','Choose target device'),''));
+  for(const p of choices)target.add(new Option(title(p)+' · '+ip(p),key(p)));
+  const observers=[local,...Array.from(activeSources,id=>remotePeer(id)).filter(Boolean)];
+  list.innerHTML=observers.map((p,i)=>`<label class="ha-checkbox"><input type="checkbox" value="${E(key(p))}" ${i<probeLimit?'checked':''}><bdi>${E(title(p))} · ${E(ip(p))}${i===0?t(' (этот роутер)',' (this router)'):''}</bdi></label>`).join('');
+  const restricted=$('#topo-source').options.length-activeSources.size;
+  $('#topo-restricted').textContent=restricted?t('Роутеры без разрешения на активную проверку не показаны','Routers without permission to run active tests are omitted')+' · '+restricted:'';
+  $('#topo-multi').hidden=false;
+  countProbes();
+ }
+ async function measure(source,target,signal){
+  if(source!==key(data.tailscale.self)&&!activeSources.has(source))return 'denied';
+  try{
+   const v=await api('/api/fleet-extra',{source,realm:remoteRealm,kind:'topology',params:{action:'ping',target}},signal);
+   if(v.epoch!==epoch||v.from!==source||v.to!==target||!Number.isSafeInteger(v.at)||v.at<=0)return 'unknown';
+   if(v.ping?.state==='timeout')return 'timeout';
+   if(v.ping?.state!=='ok'||!Number.isFinite(v.ping.ms)||v.ping.ms<0||v.ping.ms>60000)return 'unknown';
+   return {ms:v.ping.ms,path:Object.hasOwn(pathTypes,v.ping.path)?v.ping.path:''};
+  }catch(e){return e.status===403?'denied':e.status===409?'changed':'unavailable'}
  }
  async function comparePair(active=false){
   if(remoteRequest||!epoch||!remoteRealm||!data.tailscale.online)return;
@@ -94,16 +127,7 @@ const topologyPanel=(()=>{
   const allowed=new Set(Array.from($('#topo-source').options,o=>o.value)),local=key(data.tailscale.self);
   const ctrl=remoteRequest=new AbortController(),timer=setTimeout(()=>ctrl.abort(),22000);
   const check=async(source,target)=>{
-   if(active){
-    if(source!==local&&!activeSources.has(source))return 'denied';
-    try{
-     const v=await api('/api/fleet-extra',{source,realm:remoteRealm,kind:'topology',params:{action:'ping',target}},ctrl.signal);
-     if(v.epoch!==epoch||v.from!==source||v.to!==target||!v.at)return 'unknown';
-     if(v.ping?.state==='timeout')return 'timeout';
-     if(v.ping?.state!=='ok'||!Number.isFinite(v.ping.ms))return 'unknown';
-     return v.ping;
-    }catch{return 'unavailable'}
-   }
+   if(active)return measure(source,target,ctrl.signal);
    if(source===local)return panelMonitor.path(adjacent(target));
    if(!allowed.has(source)||target===local)return 'unavailable';
    try{
@@ -116,9 +140,11 @@ const topologyPanel=(()=>{
   result.textContent=t('Проверка…','Checking…');
   try{
    const first=await check(a,b);
-   if(ctrl!==remoteRequest||ctrl.signal.aborted)return;
+   if(ctrl!==remoteRequest)return;
+   if(ctrl.signal.aborted)return clearRemote(true,t('Время проверки истекло.','Test timed out.'));
    const second=await check(b,a);
    if(ctrl!==remoteRequest||!root?.isConnected)return;
+   if(ctrl.signal.aborted)return clearRemote(true,t('Время проверки истекло.','Test timed out.'));
    if(!adjacent(a)||!adjacent(b))return clearRemote(false,t('Список узлов изменился.','Node list changed.'));
    const labels={timeout:t('Нет ответа за 4 с','No reply within 4 s'),denied:t('Нет разрешения на проверку','Test permission required'),direct:t('Напрямую','Direct'),derp:'DERP',relay:'Peer Relay',idle:t('Без обмена','Idle'),offline:t('Не в сети','Offline'),unavailable:t('Нет данных наблюдателя','No observer data')};
    const describe=(x,y,k)=>title(adjacent(x))+' → '+title(adjacent(y))+' · '+(typeof k==='object'?k.ms.toFixed(1)+t(' мс',' ms')+(Object.hasOwn(labels,k.path)?' · '+labels[k.path]:''):Object.hasOwn(labels,k)?labels[k]:t('Нет измерения','No measurement'));
@@ -129,8 +155,105 @@ const topologyPanel=(()=>{
    if(remoteRequest===ctrl){remoteRequest=null;$('#topo-test-pair').disabled=$('#topo-check').disabled=false}
   }
  }
+ const picked=()=>$$('#topo-observers input:checked:not(:disabled)').map(c=>c.value);
+ function countProbes(){
+  const target=$('#topo-target').value;
+  for(const c of $$('#topo-observers input')){
+   if(c.value===target&&!c.disabled){
+    c.dataset.previous=String(c.checked);c.checked=false;c.disabled=true;
+   }else if(c.value!==target&&c.disabled){
+    c.checked=c.dataset.previous==='true';delete c.dataset.previous;c.disabled=false;
+   }
+  }
+  const n=picked().length;
+  $('#topo-probe').textContent=t('Проверить','Test')+' · '+n;
+  $('#topo-probe').disabled=!target||!n||n>probeLimit||!!remoteRequest;
+  if(n>probeLimit)$('#topo-probe-status').textContent=t('Оставьте не более восьми роутеров.','Select no more than eight routers.');
+ }
+ function clearProbes(keep){
+  probeMembers=null;
+  if(!root?.isConnected||!$('#topo-multi'))return;
+  $('#topo-observers').disabled=$('#topo-target').disabled=false;
+  $('#topo-cancel').hidden=true;
+  $('#topo-probe-status').textContent='';
+  $('#topo-probe-map').replaceChildren();
+  if(!keep){
+   $('#topo-multi').hidden=true;
+   $('#topo-target').replaceChildren();
+   $('#topo-observers div').replaceChildren();
+  }
+  countProbes();
+ }
+ // Keep directed measurements separate. No reply is not the same as a missing observation.
+ function drawProbes(target,rows){
+  const replies=rows.filter(r=>typeof r.value==='object'),timeouts=rows.filter(r=>r.value==='timeout').length;
+  const paths=Object.entries(pathTypes).flatMap(([code,name])=>{
+   const count=replies.filter(r=>r.value.path===code).length;
+   return count?[name+' · '+count]:[];
+  });
+  const missing=rows.length-replies.length-timeouts;
+  const summary=[t('Ответили','Replies')+' · '+replies.length+' / '+rows.length,...paths];
+  if(timeouts)summary.push(t('Без ответа','Timeouts')+' · '+timeouts);
+  if(missing)summary.push(t('Нет измерения','No measurement')+' · '+missing);
+  $('#topo-probe-status').textContent=summary.join(' · ');
+  const labels={timeout:t('Нет ответа за 4 с','No reply within 4 s'),denied:t('Нет разрешения','Permission denied'),
+   changed:t('Проверьте доступность и лимит проверок','Check availability and test limits'),
+   unavailable:t('Наблюдатель недоступен','Observer unavailable'),unknown:t('Нет измерения','No measurement')};
+  const hint=timeouts?(replies.length?
+   t('Узел ответил другим роутерам. Проверьте выделенные направления и правила доступа.','Other routers received a reply. Check the highlighted paths and their access rules.'):
+   t('Ответов нет. Проверьте узел и повторите тест. Один тайм-аут не подтверждает обрыв.','No replies. Check the target and repeat. A single timeout does not confirm a disconnect.')):missing?
+   t('Часть проверок не выполнена. Проверьте разрешения и повторите поиск панелей.','Some tests could not run. Verify permissions and find panels again.'):'';
+  const label=id=>`<bdi>${E(title(adjacent(id)))}</bdi> · ${E(ip(adjacent(id)))}`;
+  $('#topo-probe-map').innerHTML=`<div class="topo-hub">${t('К узлу','To')} ${label(target)}</div>
+   <div class="topo-tree">${rows.map(({source,value})=>{
+    const ok=typeof value==='object',type=ok&&value.path?value.path:value==='timeout'?'miss':'unknown';
+    const result=ok?[pathTypes[value.path],value.ms.toFixed(1)+t(' мс',' ms')].filter(Boolean).join(' · '):labels[value];
+    return `<div class="topo-leaf topo-${type}"><span class="topo-wire" aria-hidden="true"></span>
+     <div class="topo-observation"><div>${label(source)}</div><span class="topo-path">${result}</span></div></div>`;
+   }).join('')}</div>
+   ${hint?`<p class="topo-flags">${hint}</p>`:''}<p class="small muted">${t('Снимок на минуту. Числа отражают отдельные ответы TSMP.','Snapshot valid for one minute. Results are individual TSMP observations.')}</p>`;
+ }
+ function probeMembershipValid(){
+  return !probeMembers||[...probeMembers].every(([id,address])=>adjacent(id)&&ip(adjacent(id))===address);
+ }
+ async function probeGroup(){
+  if(remoteRequest||!epoch||!remoteRealm||!data.tailscale.online||session.role==='viewer')return;
+  const target=$('#topo-target').value,sources=picked();
+  if(!target||!sources.length||sources.length>probeLimit||sources.includes(target))return;
+  clearRemote(true);
+  const changed=()=>clearRemote(false,t('Список узлов изменился. Найдите панели заново.','Node list changed. Find panels again.'));
+  const members=[target,...sources];
+  if(!members.every(adjacent)||new Set(members).size!==members.length)return changed();
+  probeMembers=new Map(members.map(id=>[id,ip(adjacent(id))]));
+  const ctrl=remoteRequest=new AbortController(),timer=setTimeout(()=>ctrl.abort(),45000);
+  const active=()=>remoteRequest===ctrl&&root?.isConnected;
+  const status=$('#topo-probe-status'),rows=[];
+  $('#topo-target').disabled=$('#topo-observers').disabled=$('#topo-probe').disabled=true;
+  $('#topo-cancel').hidden=false;
+  try{
+   for(let i=0;i<sources.length&&active()&&!ctrl.signal.aborted;i+=2){
+    if(!probeMembershipValid()||epoch!==data.tailscale.monitor_epoch)return changed();
+    status.textContent=t('Получено результатов','Results received')+' · '+rows.length+' / '+sources.length;
+    rows.push(...await Promise.all(sources.slice(i,i+2).map(async source=>({source,value:await measure(source,target,ctrl.signal)}))));
+   }
+   if(!active())return;
+   if(!probeMembershipValid()||epoch!==data.tailscale.monitor_epoch)return changed();
+   if(ctrl.signal.aborted)return clearRemote(true,t('Проверка заняла слишком много времени. Выберите меньше роутеров.','Test timed out. Select fewer routers.'));
+   drawProbes(target,rows);
+   remoteTimer=setTimeout(()=>clearRemote(true,t('Снимок устарел. Повторите запрос.','Snapshot expired. Request again.')),60000);
+  }finally{
+   clearTimeout(timer);
+   if(active()){
+    remoteRequest=null;
+    $('#topo-target').disabled=$('#topo-observers').disabled=false;
+    $('#topo-cancel').hidden=true;
+    countProbes();
+   }
+  }
+ }
  function clearRemote(keep=false,message=''){
   remoteRequest?.abort();remoteRequest=null;remoteData=null;remoteOffset=0;clearTimeout(remoteTimer);
+  clearProbes(keep);
   if(!keep){remoteRealm='';activeSources.clear()}
   if(!root?.isConnected||!$('#topo-remote'))return;
   $('#topo-both').textContent='';$('#topo-test-pair').disabled=$('#topo-check').disabled=false;
@@ -177,7 +300,7 @@ const topologyPanel=(()=>{
   }catch{if(remoteRequest===ctrl)clearRemote(false,t('Данные недоступны. Проверьте доступ и повторите поиск.','Data unavailable. Check access and find panels again.'))}
   finally{
    clearTimeout(timer);
-   if(remoteRequest===ctrl){remoteRequest=null;$('#topo-find').disabled=$('#topo-source').disabled=$('#topo-read').disabled=false}
+   if(remoteRequest===ctrl){remoteRequest=null;$('#topo-find').disabled=$('#topo-source').disabled=$('#topo-read').disabled=false;countProbes()}
   }
  }
  function drawRemote(){
@@ -192,12 +315,13 @@ const topologyPanel=(()=>{
   const page=rows.slice(remoteOffset,remoteOffset+size);
   $('#topo-links').innerHTML=`<div class="topo-hub"><bdi>${E(title(source))}</bdi> · ${E(ip(source))}</div>`+
    (page.length?`<div class="topo-tree">${page.map(({id,state})=>`<div class="topo-leaf topo-${state==='expired'?'offline':state}">
-     <span class="topo-wire" aria-hidden="true"></span><div class="topo-observation"><bdi>${E(title(visible.get(id)))}</bdi><small>${E(ip(visible.get(id)))}</small><span class="topo-path">${labels[state]}</span></div></div>`).join('')}</div>
+     <span class="topo-wire" aria-hidden="true"></span><div class="topo-observation" data-observed-id="${E(id)}"><bdi>${E(title(visible.get(id)))}</bdi><small>${E(ip(visible.get(id)))}</small><span class="topo-path">${labels[state]}</span></div></div>`).join('')}</div>
      <p class="muted small">${t('Пунктир означает, что активный путь не подтверждён.','A dashed line means there is no confirmed active path.')}</p>`:
      `<p>${t('Нет совпадающих устройств.','No matching devices.')}</p>`);
   $('#topo-move').hidden=rows.length<=size;
   $('#topo-before').disabled=!remoteOffset;$('#topo-after').disabled=remoteOffset+size>=rows.length;
   $('#topo-total').textContent=`${remoteOffset+1}–${remoteOffset+page.length} / ${rows.length}`;
+  markDirections($('#topo-links'),remoteData.from);
  }
  const current=()=>data.tailscale.peers.find(p=>key(p)===selected);
  function select(id){
@@ -207,9 +331,81 @@ const topologyPanel=(()=>{
  // Correlate reports in memory. Different observers of the same outage
  // count once per two-minute window. Never label a relay as a fault.
  let timelineRequest=null,timelineTimer;
+ const routeWarnings=new Map();
+ function markDirections(tree,from){
+  if(!tree)return;
+  const issues=routeWarnings.get(from);
+  for(const node of $$('[data-topo-id],[data-observed-id]',tree)){
+   const text=issues?.get(node.dataset.topoId||node.dataset.observedId);
+   node.parentElement.classList.toggle('topo-review',!!text);
+   const badge=$('.topo-issue',node);
+   if(!text){badge?.remove();continue}
+   const note=badge||document.createElement('small');
+   note.className='topo-issue';note.textContent=text;
+   if(!badge)node.append(note);
+  }
+ }
+ function markTrees(){
+  markDirections($('#topo-tree'),String(data?.tailscale?.self?.ID||''));
+  if(remoteData)markDirections($('#topo-links'),remoteData.from);
+ }
+ // Aggregate only observed, directed edges. Arrival counts do not measure time on a path.
+ function renderPathSummary(reports,area,nodes){
+  const edges=[];
+  for(const report of reports){
+   if(!nodes.has(report.from))continue;
+   const targets=new Map(),warnings=new Map();
+   for(const r of report.rows){
+    if(!nodes.has(r.id)||r.id===report.from||!Number.isSafeInteger(r.at)||r.at>report.at||r.at<report.at-86400)continue;
+    const lost=r.before==='online'&&r.after==='offline';
+    if(!lost&&(!Object.hasOwn(pathTypes,r.before)||!Object.hasOwn(pathTypes,r.after)||r.before===r.after))continue;
+    if(!targets.has(r.id))targets.set(r.id,{from:report.from,id:r.id,losses:0,changes:0,events:[],counts:{direct:0,derp:0,relay:0}});
+    const edge=targets.get(r.id);
+    edge.events.push(r);
+    if(lost)edge.losses++;
+    else{edge.changes++;edge.counts[r.after]++}
+   }
+   for(const edge of targets.values()){
+    edge.events.sort((a,b)=>b.at-a.at);
+    edge.attention=edge.losses>=2||edge.changes>=3;
+    if(edge.attention)warnings.set(edge.id,t('За сутки · обрывы ','24 h · disconnects ')+edge.losses+t(' · смены пути ',' · path changes ')+edge.changes);
+    edges.push(edge);
+   }
+   if(warnings.size)routeWarnings.set(report.from,warnings);
+  }
+  markTrees();
+  if(!edges.length)return;
+  edges.sort((a,b)=>Number(b.attention)-Number(a.attention)||b.losses-a.losses||b.changes-a.changes||b.events[0].at-a.events[0].at);
+  const block=document.createElement('details');
+  block.id='topo-directions';
+  block.innerHTML=`<summary>${t('История по направлениям','History by direction')} · ${edges.length}</summary>
+   <p class="small muted">${t('Показаны переходы на каждый тип связи за сутки. Откройте строку для просмотра последних восьми событий. Промежуточный узел сам по себе не означает сбой.','Counts show transitions to each path type over 24 hours. Open a row for its latest eight events. A relay alone does not indicate a fault.')}</p>
+   <div data-edges></div><div class="actions" data-edge-nav><button type="button" data-edge-prev>${t('Назад','Back')}</button>
+    <span data-edge-range></span><button type="button" data-edge-next>${t('Далее','Next')}</button></div>`;
+  const who=id=>`<bdi>${E(title(nodes.get(id)))}</bdi>`;
+  let start=0;
+  const page=()=>{
+   const shown=edges.slice(start,start+size);
+   $('[data-edges]',block).innerHTML=shown.map(edge=>`<details class="topo-direction${edge.attention?' topo-review':''}">
+    <summary><span>${who(edge.from)} → ${who(edge.id)}${edge.attention?`<span class="topo-issue"> · ${edge.losses>=2?t('Повторные обрывы','Repeated disconnects'):t('Частая смена пути','Frequent changes')}</span>`:''}</span>
+     <small>${Object.entries(pathTypes).map(([k,label])=>label+' '+edge.counts[k]).join(' · ')} · ${t('Обрывы','Disconnects')} ${edge.losses}</small></summary>
+    ${edge.events.slice(0,size).map(r=>`<div>${new Date(r.at*1000).toLocaleString(panelLocale)} · ${r.after==='offline'?t('Потеря связи','Disconnect'):pathTypes[r.before]+' → '+pathTypes[r.after]}</div>`).join('')}
+   </details>`).join('');
+   $('[data-edge-range]',block).textContent=`${start+1}–${start+shown.length} / ${edges.length}`;
+   $('[data-edge-prev]',block).disabled=!start;
+   $('[data-edge-next]',block).disabled=start+size>=edges.length;
+   $('[data-edge-nav]',block).hidden=edges.length<=size;
+  };
+  $('[data-edge-prev]',block).onclick=()=>{start-=size;page()};
+  $('[data-edge-next]',block).onclick=()=>{start+=size;page()};
+  page();
+  area.prepend(block);
+ }
  function clearTimeline(){
   timelineRequest?.abort();timelineRequest=null;clearTimeout(timelineTimer);
+  routeWarnings.clear();
   if(!root?.isConnected)return;
+  markTrees();
   $('#topo-history-body').replaceChildren();$('#topo-history-status').textContent='';
   $('#topo-history').disabled=false;
  }
@@ -237,7 +433,7 @@ const topologyPanel=(()=>{
    <p class="muted small">${t('Приём и отправка на этом роутере усреднены по времени замеров. Это объём обмена в секунду, пропускная способность может быть выше. Для задержки и доли запросов без ответа выберите узлы в мониторинге. После дроби указано число проверок. Прочерк означает отсутствие данных.',
    'Receive and send rates show actual usage on this router over measured intervals. Available capacity may be higher. Select monitoring targets for latency and unanswered probes. The number after the slash is the probe count. Dashes mean no data.')}</p>`;
  }
- function drawTimeline(reports,missing,sites,control){
+ function drawTimeline(reports,missing,sites,control,journal){
   const area=$('#topo-history-body'),ts=data.tailscale;
   const localReport=reports.find(r=>r.from===key(ts.self));
   const nodes=new Map([ts.self,...ts.peers].map(p=>[key(p),p]));
@@ -249,7 +445,7 @@ const topologyPanel=(()=>{
     if(!nodes.has(r.id)||!Number.isSafeInteger(r.at))continue;
     const loss=r.before==='online'&&r.after==='offline';
     if(!loss&&(!Object.hasOwn(names,r.before)||!Object.hasOwn(names,r.after)||r.before===r.after))continue;
-    const hint=loss&&report===localReport&&r.id===report.from?r.hint:'';
+   const hint=loss&&report===localReport&&r.id===report.from?r.hint:'';
     const restored=loss&&Number.isSafeInteger(r.recovered)&&r.recovered>r.at&&r.recovered<=report.at;
     const seconds=restored?r.recovered-r.at:0;
     rows.push({at:r.at,observer:report.from,id:r.id,loss,hint,seconds,kind:loss?'loss':'switch',change:loss?t('Потеря связи','Disconnect'):names[r.before]+' → '+names[r.after]});
@@ -301,24 +497,55 @@ const topologyPanel=(()=>{
    const mismatch=typeof nodes.get(r.id).Online==='boolean'&&r.online!==nodes.get(r.id).Online;
    extra.push({...base,at,mismatch,change:r.online?t('На связи с сервером','Connected to controller'):t('Нет связи с сервером','Disconnected from controller')});
   }
-  rows.push(...extra);rows.sort((a,b)=>b.at-a.at);
+  // Session restarts without a disconnect are not evidence of a fault.
+  // Events are paired only inside this report and for a single stable ID.
+  const sourceRows=[],down=new Map(),unpaired=new Map();
+  for(const entry of [...(journal?.events||[])].sort((a,b)=>a.at-b.at)){
+   if(!nodes.has(entry.id)||!Number.isSafeInteger(entry.at)||entry.at<=at-86400||entry.at>at+30||
+      !['connected','disconnected'].includes(entry.state))continue;
+   const id=entry.id,off=entry.state==='disconnected',open=unpaired.get(id);
+   const item={id,at:entry.at,observer:'@vps',kind:'vps',change:off?t('Сеанс Headscale прерван','Headscale session ended'):t('Сеанс Headscale открыт','Headscale session opened')};
+   if(off){
+    if(!down.has(id))down.set(id,[]);
+    down.get(id).push(item.at);
+    if(!open)unpaired.set(id,item);
+   }else if(open){
+    if(item.at>open.at)open.seconds=item.seconds=item.at-open.at;
+    unpaired.delete(id);
+   }
+   sourceRows.push(item);
+  }
+  // Loss rows and per-device session times are sorted in ascending order.
+  const cursor=new Map();
+  for(const r of rows){
+   const times=r.loss&&down.get(r.id);
+   if(!times)continue;
+   let i=cursor.get(r.id)||0;
+   while(i<times.length&&times[i]<r.at-120)i++;
+   cursor.set(r.id,i);
+   r.sessionEnd=i<times.length&&times[i]<=r.at+120;
+  }
+  rows.push(...extra,...sourceRows);rows.sort((a,b)=>b.at-a.at);
   const who=id=>`<bdi>${E(title(nodes.get(id)))}</bdi>`;
   const feedback=$('#topo-history-status');
   feedback.textContent=[t('Получено отчётов','Reports')+' · '+reports.length,missing?t('Часть панелей недоступна.','Some panels unavailable.'):'',
    reports.some(v=>v.partial)?t('Журнал за сутки неполный.','Incomplete 24-hour history.'):'',
    localReport?.saved?(localReport.fault?t('Ошибка архива карты','Map archive error'):t('Восстановлено на этом роутере','Restored locally')+' · '+Number(localReport.restored||0)):
     localReport?.saved===false?t('Чтобы сохранить журнал после перезагрузки, откройте «Состояние сети» → «История».','Enable persistence in Network health → History to keep events across restarts.'):''].filter(Boolean).join(' · ');
-  const comparison=(control===null?`<p role="status">${t('Не удалось сверить состояние с Headscale. Проверьте сохранённый ключ и сервер.','Headscale comparison failed. Check the saved key and server.')}</p>`:control?`<p>Headscale · ${t('Сопоставлено по адресу в сети','Matched by network address')} · ${control.length}</p>`:'')+compareSites(localReport,sites,nodes,stats,who);
+  const vpsReport=journal===null?`<p role="status">${t('Журнал VPS недоступен. Проверьте часы, связь и службу сбора. Наблюдения роутеров сохранены.','VPS history unavailable. Check clocks, connection and collector. Router reports are still shown.')}</p>`:
+   journal?`<p>Headscale · VPS · ${t('События видимых узлов','Events for visible nodes')} · ${sourceRows.length} · ${E(new Date(journal.at*1000).toLocaleString(panelLocale))}${journal.limited?' · '+t('Журнал неполный','Truncated journal'):''}</p>`:'';
+  const comparison=vpsReport+(control===null?`<p role="status">${t('Не удалось сверить состояние с Headscale. Проверьте сохранённый ключ и сервер.','Headscale comparison failed. Check the saved key and server.')}</p>`:control?`<p>Headscale · ${t('Сопоставлено по адресу в сети','Matched by network address')} · ${control.length}</p>`:'')+compareSites(localReport,sites,nodes,stats,who);
   if(!rows.length){area.innerHTML=comparison+`<p>${t('За доступное время изменений не зафиксировано.','No changes recorded in the available period.')}</p>`;return}
   const clues={login:t('Авторизация Tailscale или срок ключа','Tailscale sign-in or key expiry'),
    uplink:t('Внешнее подключение этого роутера','This router’s internet uplink'),
    client:t('Запуск клиента Tailscale','Tailscale client startup'),dns:'DNS',derp:'DERP'};
-  const cause=r=>Object.hasOwn(clues,r.hint)?clues[r.hint]:r.concurrent?t('Общая сеть или связь с сервером управления','Shared network or connection to the control server'):
+  const cause=r=>Object.hasOwn(clues,r.hint)?clues[r.hint]:r.sessionEnd?t('Связь узла с сервером управления','Device connection to the controller'):r.concurrent?t('Общая сеть или связь с сервером управления','Shared network or connection to the control server'):
    r.witness?.size>1?t('Сам узел или его подключение к сети','The device or its network connection'):'';
   const notices=r=>[
    r.seconds?t('Длительность','Duration')+' · '+Math.floor(r.seconds/60)+t(' мин ',' min ')+r.seconds%60+t(' с',' s'):'',
    r.mismatch?t('Статус сервера и роутера различается. Проверьте время обновления и подключение к серверу.','Router and controller disagree. Check update times and the controller connection.'):'',
    cause(r)?t('Где проверить в первую очередь','Check first')+' · '+cause(r):'',
+   r.sessionEnd?t('В пределах двух минут VPS зафиксировал разрыв сеанса этого узла','VPS observed a session drop for this node within two minutes'):'',
    r.witness?.size>1?t('Заметили несколько роутеров','Seen by multiple routers')+' · '+r.witness.size:'',
    r.concurrent?t('В это время отключался и другой роутер','Another router disconnected around the same time'):''
   ].filter(Boolean).join(' · ');
@@ -328,7 +555,7 @@ const topologyPanel=(()=>{
    <h3>${t('Общий журнал','Combined timeline')}</h3>
    <div class="topo-filters"><select data-observer aria-label="${t('Наблюдатель','Observer')}"><option value="">${t('Все роутеры','All routers')}</option></select>
     <select data-kind aria-label="${t('События','Events')}"><option value="">${t('Все события','All events')}</option>
-     <option value="loss">${t('Обрывы','Disconnects')}</option><option value="recovered">${t('Восстановление','Reconnections')}</option><option value="subnet">${t('Подсети','Subnets')}</option><option value="switch">${t('Смена пути','Path changes')}</option>${control?' <option value="control">Headscale</option>':''}</select></div>
+     <option value="loss">${t('Обрывы','Disconnects')}</option><option value="recovered">${t('Восстановление','Reconnections')}</option><option value="subnet">${t('Подсети','Subnets')}</option><option value="switch">${t('Смена пути','Path changes')}</option>${control?' <option value="control">Headscale</option>':''}${journal?'<option value="vps">Headscale · VPS</option>':''}</select></div>
    <div data-log></div><div class="actions" data-nav>
     <button type="button" data-prev>${t('Назад','Back')}</button>
     <span data-range></span><button type="button" data-next>${t('Далее','Next')}</button></div>`;
@@ -337,15 +564,17 @@ const topologyPanel=(()=>{
   const observer=$('[data-observer]',area),kind=$('[data-kind]',area);
   for(const {from} of reports)if(nodes.has(from))observer.add(new Option(title(nodes.get(from)),from));
   if(control)observer.add(new Option('Headscale','@control'));
+  if(journal)observer.add(new Option('Headscale · VPS','@vps'));
   let matches=rows;
   observer.onchange=kind.onchange=()=>{
    matches=rows.filter(r=>(!observer.value||observer.value===r.observer)&&(!kind.value||r.kind===kind.value));
    start=0;paint();
   };
+  renderPathSummary(reports,area,nodes);
   function paint(){
    const visible=matches.slice(start,start+size);
    $('[data-log]',area).innerHTML=visible.map(r=>`<div class="topo-event">
-    <div><strong>${r.prefix?E(r.prefix):who(r.id)}</strong><small>${t('Наблюдение','Observed by')} · ${r.observer==='@control'?'Headscale':who(r.observer)}</small></div>
+    <div><strong>${r.prefix?E(r.prefix):who(r.id)}</strong><small>${t('Наблюдение','Observed by')} · ${r.observer==='@control'?'Headscale':r.observer==='@vps'?'Headscale · VPS':who(r.observer)}</small></div>
     <div>${r.change}<small>${new Date(r.at*1000).toLocaleString(panelLocale)}</small></div>
     ${notices(r)?`<div class="topo-match">${notices(r)}</div>`:''}</div>`).join('');
    if(!visible.length)$('[data-log]',area).textContent=t('Нет подходящих событий','No matching events');
@@ -361,7 +590,8 @@ const topologyPanel=(()=>{
   const ctrl=timelineRequest=new AbortController(),signal=AbortSignal.any([ctrl.signal,AbortSignal.timeout(60000)]);
   const self=key(data.tailscale.self),active=()=>timelineRequest===ctrl&&root?.isConnected&&data.tailscale.monitor_epoch===epoch;
   const reports=[],feedback=$('#topo-history-status');
-  let missing=false,control;
+  let missing=false,control,journal;
+  const includeVPS=session.role==='owner'&&data.controller_history===true&&$('#topo-vps')?.checked;
   const compare=$('#topo-headscale')?.checked;
   $('#topo-history').disabled=true;
   feedback.textContent=t('Собираю записи за сутки…','Reading the last 24 hours…');
@@ -379,6 +609,14 @@ const topologyPanel=(()=>{
   try{
    await collect(self);
    if(!active())return;
+   if(includeVPS){
+    try{
+     const v=await api('/api/monitor/controller-history',{epoch},signal);
+     if(v.epoch!==epoch||!Number.isSafeInteger(v.report?.at)||!Array.isArray(v.report.events)||v.report.events.length>1024)throw Error();
+     journal=v.report;
+    }catch{journal=null}
+    if(!active()||session.role!=='owner')return;
+   }
    if(compare){
     try{control=await networkAdmin.timelineNodes(signal)}catch{control=null}
     if(!active())return;
@@ -398,7 +636,7 @@ const topologyPanel=(()=>{
   finally{
    if(active()){
     timelineRequest=null;$('#topo-history').disabled=false;
-    if(reports.length)drawTimeline(reports,missing||signal.aborted,sites,control);
+    if(reports.length||journal)drawTimeline(reports,missing||signal.aborted,sites,control,journal);
     else feedback.textContent=t('Журналы недоступны. Проверьте версии панелей и время на роутерах.','History unavailable. Check panel versions and router clocks.');
     timelineTimer=setTimeout(()=>{clearTimeline();if(root?.isConnected)$('#topo-history-status').textContent=t('Обновите сравнение.','Refresh the comparison.')},60000);
    }
@@ -414,6 +652,7 @@ const topologyPanel=(()=>{
    clearRemote();
   }
   drawRemote();
+  if(!probeMembershipValid())clearRemote(false,t('Список узлов изменился. Найдите панели заново.','Node list changed. Find panels again.'));
   if($('#topo-pair')&&!$('#topo-pair').hidden&&(!adjacent($('#topo-a').value)||!adjacent($('#topo-b').value)))clearRemote(false,t('Список узлов изменился.','Node list changed.'));
   const next=new Map();
   if(ts.online)for(const p of ts.peers){
@@ -451,6 +690,7 @@ const topologyPanel=(()=>{
      <small>↓ ${E(speed(sample?.rx))} &nbsp; ↑ ${E(speed(sample?.tx))}</small>
     </button></div>`;
   }).join(''):`<p class="muted">${t('Нет подходящих устройств','No matching devices')}</p>`;
+  markDirections(tree,key(ts.self));
   if(focus)for(const button of $$('[data-topo-id]',tree))if(button.dataset.topoId===focus)button.focus({preventScroll:true});
   $('#topo-pages').hidden=total<=size;
   $('#topo-prev').disabled=!offset;
@@ -492,6 +732,9 @@ const topologyPanel=(()=>{
    $('#topo-a').onchange=$('#topo-b').onchange=()=>clearRemote(true);
    $('#topo-check').onclick=()=>comparePair();
    $('#topo-test-pair').onclick=()=>comparePair(true);
+   $('#topo-observers').onchange=$('#topo-target').onchange=()=>clearRemote(true);
+   $('#topo-probe').onclick=probeGroup;
+   $('#topo-cancel').onclick=()=>clearRemote(true,t('Проверка остановлена.','Test stopped.'));
    $('#topo-query').oninput=()=>{remoteOffset=0;drawRemote()};
    $('#topo-before').onclick=()=>{remoteOffset-=size;drawRemote()};
    $('#topo-after').onclick=()=>{remoteOffset+=size;drawRemote()};

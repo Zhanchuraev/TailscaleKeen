@@ -69,3 +69,56 @@ func TestAdminAuthReplacementProof(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCareMultiNarrowedApprovals(t *testing.T) {
+	c := newCareTest(t)
+	c.q.ID = ""
+	c.q.CareNodes = []string{"42", "43"}
+	c.nodes[0]["enabledRoutes"] = []string{"1.1.1.1/32", "1.0.0.1/32"}
+	c.q.Action = "carePreview"
+	for _, bad := range []map[string][]string{
+		{},
+		{"42": {"8.8.8.8/32"}},
+		{"42": {"8.8.8.8/32"}, "44": {"1.1.1.1/32"}},
+		{"42": {"8.8.8.8/32"}, "43": {}},
+		{"42": {"1.1.1.1/32"}, "43": {"8.8.8.8/32"}},
+		{"42": {"8.8.8.8/32"}, "43": {"1.1.1.1/32", "1.1.1.1/32"}},
+	} {
+		c.q.CareSelection = bad
+		if _, err := c.a.care(c.q, c.now); err == nil {
+			t.Fatal("invalid subset accepted")
+		}
+	}
+	selected := map[string][]string{"42": {"8.8.8.8/32"}, "43": {"1.1.1.1/32"}}
+	c.q.CareSelection = selected
+	c.q.CareWeeks = 2
+	if _, err := c.a.care(c.q, c.now); err == nil {
+		t.Fatal("too few addresses per node for periodic cleanup")
+	}
+	c.q.CareWeeks = 0
+	if got := c.call("carePreview"); got["total"] != 2 {
+		t.Fatal("wrong preview count")
+	}
+	c.q.Action, c.q.CareConsent = "careEnable", true
+	c.q.CareSelection = nil
+	if _, err := c.a.care(c.q, c.now); err == nil {
+		t.Fatal("accepted widened scope")
+	}
+	c.q.CareSelection = map[string][]string{"42": {"8.8.8.8/32"}, "43": {"1.0.0.1/32"}}
+	if _, err := c.a.care(c.q, c.now); err == nil || c.read().Kind != "" {
+		t.Fatal("accepted substituted address")
+	}
+	c.q.CareSelection = selected
+	c.call("careEnable")
+	jobs, err := loadCareSlots(c.q.policyCtx.state)
+	if err != nil || c.writes != 0 {
+		t.Fatal("schedule was not deferred")
+	}
+	for i, id := range c.q.CareNodes {
+		job := jobs[i]
+		fresh, _, e := c.a.careSnapshot(id, false)
+		if e != nil || !job.Selected || !slices.Equal(job.Removed, selected[id]) || !job.matchesCleanup(fresh) || len(job.After) != len(job.Before)-1 {
+			t.Fatal("reviewed subset not preserved", id)
+		}
+	}
+}

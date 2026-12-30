@@ -12,7 +12,8 @@ import (
 func (a *adminAPI) careBatch(q adminRequest, entries [adminCareLimit]adminCare, credential string, now time.Time) (any, error) {
 	enable := q.Action == "careEnable"
 	if (!enable && (q.Action != "carePreview" || q.Expect != "")) || enable != q.CareConsent ||
-		q.ID != "" || q.Slot != 0 || q.CareRoutes != nil || len(q.CareNodes) < 2 || len(q.CareNodes) > adminCareLimit ||
+		q.ID != "" || q.Slot != 0 || q.CareRoutes != nil ||
+		(q.CareSelection != nil && len(q.CareSelection) != len(q.CareNodes)) || len(q.CareNodes) < 2 || len(q.CareNodes) > adminCareLimit ||
 		!slices.Contains([]int{0, 2, 4, 8}, q.CareWeeks) {
 		return nil, errAdminRequest
 	}
@@ -37,6 +38,14 @@ func (a *adminAPI) careBatch(q adminRequest, entries [adminCareLimit]adminCare, 
 		c, d, err := inv.plan(id, q.IncludeIPv6)
 		if err != nil {
 			return nil, err
+		}
+		// If narrowed, every node must have an explicit, nonempty subset.
+		// selectApprovals binds the selection to this node's live eligibility,
+		// and matchesCleanup repeats that check at each maintenance tick.
+		if q.CareSelection != nil {
+			if err := c.selectApprovals(q.CareSelection[id]); err != nil {
+				return nil, err
+			}
 		}
 		if q.CareWeeks > 0 {
 			if len(c.Removed) < q.CareWeeks {

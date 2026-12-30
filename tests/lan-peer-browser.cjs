@@ -277,3 +277,71 @@ test('blocked device remains blocked when manually selecting another device',asy
  assert.deepEqual(params.device_modes,{[a]:'deny',[b]:'manual'});
  assert.deepEqual(params.grants,{[a]:[],[b]:lan.subnets});
 });
+
+test('IP lookup finds the containing subnet and explains why an offline route is waiting',async t=>{
+ const scan={rows:[{id:peer.ID,prefix:'192.168.10.0/24',reason:'peer-offline'},{id:extra.ID,prefix:'192.168.100.0/24',reason:'manual'}]};
+ const {page}=await fixture(t,{mode:'off',bridge:'br0',subnets:[],devices:[]},'en',scan);
+ await page.locator('[data-lan-scan] summary').click();
+ await page.locator('[data-lan-find]').fill('192.168.10.23');
+ await page.locator('[data-lan-candidates]').getByText('Source offline').waitFor();
+ assert.equal(await page.locator('[data-lan-candidates] .route-line').count(),1);
+ await page.locator('[data-lan-find]').fill('192.168.110.12');
+ assert.match(await page.locator('[data-lan-candidates]').innerText(),/Subnet not found/);
+});
+test('migration requires explicit trust and a parked launcher before the panel preview',async t=>{
+ const rows=[{id:peer.ID,prefix:'192.168.10.0/24',reason:''},{id:extra.ID,prefix:'192.168.100.0/24',reason:'peer-offline'}];
+ const {page,plan}=await fixture(t,{mode:'off',bridge:'br0',subnets:[],devices:[]},'ru',{block:'adapter',active:['192.168.10.0/24'],transition:'ready',rows});
+ await page.setViewportSize({width:320,height:780});
+ await page.locator('[data-lan-scan] summary').click();
+ await page.locator('[data-lan-handover] summary').click();
+ await page.locator('[data-lan-prepare]').click();
+ assert.ok(await page.locator('[data-lan-ssh]').isHidden());
+ await page.locator('[data-lan-source-list] input[value="client-1"]').check();
+ await page.locator('[data-lan-trusted]').check();
+ assert.match(await page.locator('[data-lan-shell]').inputValue(),/stop; mv/);
+ assert.equal(await page.locator('#lan-access-form [type="submit"]').isDisabled(),true);
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await page.locator('[data-lan-source-options] summary').click();
+ await page.locator('[data-lan-exclusions]').fill('8.8.8.8/32');
+ assert.ok(await page.locator('[data-lan-ssh]').isHidden());
+ await page.locator('[data-lan-exclusions]').fill('10.0.0.0/8');
+ await page.route('**/api/lan-auto',route=>route.fulfill({json:{transition:'parked',rows,block:''}}));
+ await page.locator('[data-lan-recheck]').click();
+ const got=await plan();
+ assert.deepEqual(got,{mode:'all',bridges:['br0'],devices:[],subnets:[],segment_sources:[peer.ID],segment_exclusions:['10.0.0.0/8']});
+});
+test('a saved launcher only offers restoration with panel access off',async t=>{
+ const {page}=await fixture(t,{mode:'off',bridge:'br0',subnets:[],devices:[]},'en',{transition:'parked',rows:[]});
+ await page.locator('[data-lan-scan] summary').click();
+ await page.locator('[data-lan-handover] summary').click();
+ await page.locator('[data-lan-trusted]').check();
+ assert.match(await page.locator('[data-lan-shell]').inputValue(),/before-panel.+mode=="off".+start/);
+ await page.locator('[data-lan-prepare]').click();
+ assert.equal(await page.locator('[data-lan-shell]').inputValue(),'');
+});
+
+test('migration blocks partial adapter priorities and unsafe launchers', async t=>{
+ for(const scan of [{transition:'manual'},{transition:'ready',previewBlock:'busy'}]){
+  const {page}=await fixture(t,{mode:'off',bridge:'br0',subnets:[],devices:[]},'en',{block:'adapter',...scan});
+  await page.locator('[data-lan-scan] summary').click();
+  await page.locator('[data-lan-handover] summary').click();
+  assert.ok(await page.locator('[data-lan-prepare]').isHidden());
+  assert.equal(await page.locator('[data-lan-shell]').inputValue(),'');
+  assert.match(await page.locator('[data-lan-step]').innerText(),/in use|Inspect/);
+ }
+});
+test('retained exclusions are explicit and a cleared draft is not silently discarded',async t=>{
+ const state={mode:'all',bridges:['br0'],devices:[],subnets:[],segment_sources:[peer.ID],segment_exclusions:['10.0.0.0/8']};
+ const {page,plan}=await fixture(t,state,'en',{rows:[]});
+ const field=page.locator('[data-lan-exclusions]');
+ assert.equal(await field.inputValue(),'10.0.0.0/8');
+ const submit=page.locator('#lan-access-form [type="submit"]');
+ for(const invalid of ['10.0.0.1/8','192.0.2.0/24','0.0.0.0/0','10.0.0.0/33']){
+  await field.fill(invalid);
+  assert.ok(await submit.isDisabled());
+ }
+ await field.fill('');
+ const got=await plan();
+ assert.deepEqual(got.segment_exclusions,[]);
+ assert.deepEqual(got.segment_sources,[peer.ID]);
+});

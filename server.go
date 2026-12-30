@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -705,6 +706,11 @@ func (a *App) doGet(r *http.Request) reply {
 		data, err = svc.readOperation("profiles", nil)
 	case path == "/api/dashboard":
 		data, err = svc.dashboardView(r.Header.Get("X-Panel-Jobs") == "summary" || current.role == "viewer")
+		if err == nil && current.role == "owner" {
+			if _, err := os.Lstat(controlHistoryPath); err == nil {
+				data.(M)["controller_history"] = true
+			}
+		}
 		if err == nil && a.policyEditor.alert.due(a.state, current.role, time.Now()) {
 			data.(M)["admin_access_warning"] = true
 		}
@@ -957,6 +963,14 @@ func (a *App) doPost(r *http.Request) (response reply) {
 		result, err = svc.routeSync(r.Context(), data)
 	case path == "/api/backup-schedule":
 		result, err = svc.backupSchedule(r.Context(), data)
+	case path == "/api/monitor/controller-history":
+		if session.role != "owner" || r.URL.RawQuery != "" || len(data) != 1 || len(gs(data, "epoch")) != 24 {
+			return errReply(E(fleetDenied, 403), generic)
+		}
+		result, err = svc.controllerHistory(r.Context(), gs(data, "epoch"))
+		if a.session(token) != session {
+			return errReply(E(fleetDenied, 403), generic)
+		}
 	case path == "/api/home-cloud":
 		if session.role != "owner" || r.URL.RawQuery != "" || r.ContentLength > 65536 {
 			return errReply(E(fleetDenied, 403), generic)

@@ -1,0 +1,34 @@
+[Unit]
+Description=Return filtered Headscale session times to a paired reader
+Requires=tsk-events.socket
+After=tsk-events.socket
+
+[Service]
+User=tsk-events
+DynamicUser=yes
+RuntimeDirectory=tsk-events
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadOnlyPaths=/run/tsk-events
+EnvironmentFile=/etc/tsk-events/reader
+ExecStart=/usr/local/libexec/tsk-events serve
+RestrictAddressFamilies=AF_INET
+InaccessiblePaths=-/run/log/journal -/var/log/journal
+SystemCallArchitectures=native
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+MemoryMax=64M
+TasksMax=24
+UMask=0077

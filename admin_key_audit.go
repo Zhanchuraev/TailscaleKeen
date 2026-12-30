@@ -38,23 +38,27 @@ func (c *adminCare) selectApprovals(selected []string) error {
 // Scheduled key checks are strictly read-only. Retain counts, not key IDs,
 // API responses or individual enrollment metadata.
 type adminKeyAudit struct {
-	Days       int `json:"days"`
-	API        int `json:"api"`
-	Enrollment int `json:"enrollment"`
-	Soon       int `json:"soon"`
-	Expired    int `json:"expired"`
-	Unlimited  int `json:"unlimited"`
+	WarningDays int `json:"warningDays,omitempty"`
+	Days        int `json:"days"`
+	API         int `json:"api"`
+	Enrollment  int `json:"enrollment"`
+	Soon        int `json:"soon"`
+	Expired     int `json:"expired"`
+	Unlimited   int `json:"unlimited"`
 }
 
 const keyAuditInterval = 24 * time.Hour
 
-func (a *adminAPI) inspectKeyAudit(days int, now time.Time) (*adminKeyAudit, error) {
-	if !slices.Contains([]int{7, 30, 90}, days) {
+func (a *adminAPI) inspectKeyAudit(days, warningDays int, now time.Time) (*adminKeyAudit, error) {
+	if warningDays == 0 { // existing jobs and older clients
+		warningDays = 7
+	}
+	if !slices.Contains([]int{7, 30, 90}, days) || !slices.Contains([]int{1, 3, 7, 14, 30, 90}, warningDays) {
 		return nil, errAdminRequest
 	}
-	audit := &adminKeyAudit{Days: days}
+	audit := &adminKeyAudit{Days: days, WarningDays: warningDays}
 	for _, kind := range []string{"api", "auth"} {
-		keys, err := a.keySeries(kind, now)
+		keys, err := a.keySeries(kind, now, warningDays)
 		if err != nil {
 			return nil, err
 		}
@@ -92,7 +96,7 @@ func (a *adminAPI) advanceKeyAudit(b adminPolicyStore, c adminCare, now time.Tim
 	if !now.Before(c.End) {
 		c.Phase, c.Token = "done", ""
 	} else {
-		snapshot, err := a.inspectKeyAudit(c.Audit.Days, now)
+		snapshot, err := a.inspectKeyAudit(c.Audit.Days, c.Audit.WarningDays, now)
 		if err != nil || a.sessionValid != nil && !a.sessionValid() {
 			// Do not turn a partial result into a healthy zero count or keep
 			// attempting to use an invalid token.

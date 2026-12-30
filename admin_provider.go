@@ -19,15 +19,17 @@ import (
 // Neither the browser nor an API response can supply an endpoint or HTTP verb.
 // The authenticated handler validates the configured origin and pins its dialer.
 type adminRequest struct {
-	CareRoutes    []string        `json:"careRoutes"`
-	CareNodes     []string        `json:"careNodes"`
-	ReplacementID string          `json:"replacementId"`
-	RotationProof string          `json:"rotationProof"`
-	CareWeeks     int             `json:"careWeeks"`
-	CareConsent   bool            `json:"careConsent"`
-	IncludeIPv6   bool            `json:"includeIPv6"`
-	Days          int             `json:"days"`
-	Stream        *adminLogTarget `json:"stream"`
+	WarningDays   int                 `json:"warningDays"`
+	CareSelection map[string][]string `json:"careSelection"`
+	CareRoutes    []string            `json:"careRoutes"`
+	CareNodes     []string            `json:"careNodes"`
+	ReplacementID string              `json:"replacementId"`
+	RotationProof string              `json:"rotationProof"`
+	CareWeeks     int                 `json:"careWeeks"`
+	CareConsent   bool                `json:"careConsent"`
+	IncludeIPv6   bool                `json:"includeIPv6"`
+	Days          int                 `json:"days"`
+	Stream        *adminLogTarget     `json:"stream"`
 
 	Endpoint                 string             `json:"endpoint"`
 	Events                   []string           `json:"events"`

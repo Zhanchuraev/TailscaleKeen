@@ -1815,3 +1815,110 @@ test('Access preview keeps implicit, noncanonical and conditional rules unknown 
  assert.equal(await page.locator('#policy-access img,[data-access-grant]').count(),0);
  assert.equal(calls.length,count);
 });
+
+test('14.0 selective batch keeps choices on each node and reconfirms the narrowed plan',async t=>{
+ const app=await fixture(t,{width:320,lang:'ru',role:'owner'}),{page,data,calls}=app;
+ data.devices[0].approved=['8.8.8.8/32','9.9.9.9/32'];
+ data.devices.push({...sample,id:'43',name:'office',ips:['100.64.1.2'],approved:['1.1.1.1/32','1.0.0.1/32']});
+ app.guard=async(body,r,send)=>{
+  if(body.action==='list')return false;
+  if(body.action==='carePreview'){
+   const jobs=body.careNodes.map(id=>{
+    const d=data.devices.find(v=>v.id===id),removed=body.careSelection?.[id]||d.approved;
+    return {kind:'cleanup',name:d.name,id,beforeCount:2,afterCount:2-removed.length,removed,selected:!!body.careSelection};
+   });
+   await send({jobs,total:body.careSelection?2:4,expect:body.careSelection?'second':'first'});
+  }else await send(body.action==='careEnable'?{scheduled:2}:{kind:''});
+  return true;
+ };
+ await connect(app);
+ await page.click('#admin-care');await page.click('.admin-care details summary');
+ await page.check('[data-care-extra]:enabled');await page.click('#care-preview');
+ await page.click('#care-batch-select');
+ const first=calls.at(-1).careNodes[0],choices={'42':['9.9.9.9/32'],'43':['1.0.0.1/32']};
+ await page.check('[data-care-address="1"]');assert.ok(await page.isDisabled('#care-route-review'));
+ await page.selectOption('#care-route-node','1');await page.click('#care-route-page');
+ await page.uncheck('[data-care-address="0"]');await page.selectOption('#care-route-node','0');
+ assert.equal(await page.locator('#care-route-options input:checked + bdi').textContent(),choices[first][0]);
+ await fits(page);await page.click('#care-route-review');await page.waitForSelector('#care-batch-confirm');
+ assert.equal(calls.at(-1).action,'carePreview');assert.deepEqual(calls.at(-1).careSelection,choices);
+ assert.ok(await page.isDisabled('#care-batch-apply'));
+ await page.click('#care-batch-select');assert.ok(await page.isChecked('[data-care-address="1"]'));
+ assert.equal(await page.locator('[data-care-address]').count(),2);await page.click('#care-route-back');
+ await page.check('#care-batch-confirm');await page.click('#care-batch-apply');await page.waitForSelector('#care-preview');
+ const apply=calls.find(b=>b.action==='careEnable');
+ assert.deepEqual(apply.careSelection,choices);assert.equal(apply.expect,'second');
+});
+
+test('14.0 Headscale owner reviews key deadlines and chooses a separate warning window',async t=>{
+ const app=await fixture(t,{width:320,role:'owner'}),{page,calls}=app;
+ const now=Date.now(),date=d=>new Date(now+d*86400000);
+ app.guard=async(body,r,send)=>{
+  if(body.action==='list')return false;
+  if(body.action==='careView')await send({jobs:[]});
+  else if(body.action==='keyExpiry')await send({checked:date(0),keys:[
+   {id:'131',kind:'api',state:'valid',expiry:date(10)},{id:'3',kind:'api',state:'soon',expiry:date(2)},
+   {id:'9',kind:'auth',state:'unlimited'},{id:'11',kind:'auth',state:'used',expiry:date(2)}
+  ]});
+  else if(body.action==='keyAuditPreview'||body.action==='keyAuditEnable'){
+   await send({kind:'key-audit',audit:{days:30,warningDays:14,api:2,enrollment:2,soon:2,expired:0,unlimited:1},
+    expect:'proof',...(body.action==='keyAuditEnable'?{phase:'waiting',last:date(0),end:date(30)}:{})});
+  }else throw Error(body.action);
+  return true;
+ };
+ await connect(app);await page.click('#admin-care');await page.click('#care-keys');
+ await page.selectOption('#care-key-days','14');await page.selectOption('#care-key-kind','api');
+ assert.equal(await page.locator('#care-key-list p').count(),2);
+ assert.match(await page.locator('#care-key-list p').first().textContent(),/API · 3 /);
+ await page.fill('#care-key-find','13');assert.equal(await page.locator('#care-key-list p').count(),1);
+ assert.match(await page.textContent('#care-key-list'),/days left 10/);await fits(page);
+ await page.click('#care-home');await page.click('#care-audit');
+ await page.selectOption('#audit-days','30');await page.selectOption('#audit-warning','14');
+ await page.click('#audit-preview');await page.locator('#audit-confirm').waitFor();
+ assert.equal(calls.at(-1).warningDays,14);assert.ok(await page.isDisabled('#audit-enable'));
+ await page.check('#audit-confirm');await page.click('#audit-enable');await page.waitForSelector('#audit-stop');
+ assert.equal(calls.at(-1).warningDays,14);assert.equal(calls.at(-1).days,30);
+});
+test('14.0 Tailscale expiry filters include only active auth keys in the requested interval',async t=>{
+ const app=await fixture(t,{width:320,role:'owner'}),{page}=app;
+ app.guard=async(body,r,send)=>{
+  if(body.action!=='authKeys')return false;
+  const auth={keyType:'auth',expires:new Date(Date.now()+20*86400000)};
+  await send({revision:'keys',keys:[{...auth,id:'auth1'},{...auth,id:'protected',keyType:'api'},{...auth,id:'revoked',revoked:true}]});return true;
+ };
+ await connect(app,true);await page.click('#admin-tenant');await page.selectOption('#tenant-kind','authKeys');
+ await page.click('#tenant-load');await page.selectOption('#tenant-key-scope','30');
+ assert.match(await page.textContent('#tenant-key-table'),/auth1/);assert.doesNotMatch(await page.textContent('#tenant-key-table'),/revoked|protected/);
+ await fits(page);await page.selectOption('#tenant-key-scope','soon');
+ assert.doesNotMatch(await page.textContent('#tenant-key-table'),/auth1/);
+});
+test('14.0 device posture supports OS version and encrypted client state without weakening unknown assertions',async t=>{
+ const app=await fixture(t,{width:320,role:'owner'}),{page,calls}=app;
+ const policy=JSON.stringify({grants:[],postures:{'posture:managed':{assertions:["node:os == 'freebsd'","node:osVersion == '14.2'","node:tsStateEncrypted == 'true'"]},'posture:complex':['node:tsAutoUpdate == false']}});
+ app.guard=async(body,r,send)=>{
+  if(body.action==='cloudRead'){await send({mode:'database',policy,revision:'a'.repeat(32)});return true}
+  return false;
+ };
+ await connect(app,true);await page.click('#admin-cloud-policy');await page.click('#policy-posture');
+ await page.selectOption('#posture-select','1');assert.ok(await page.isDisabled('#posture-save'));
+ await page.selectOption('#posture-select','0');assert.ok(await page.isChecked('#posture-encrypted'));
+ assert.equal(await page.inputValue('#posture-os-version'),'14.2');await page.check('#posture-autoupdate');
+ await page.fill('#posture-os-version',"1'");await page.click('#posture-save');assert.ok(await page.isVisible('#posture-form'));
+ await page.fill('#posture-os-version','14.3');await fits(page);await page.click('#posture-save');
+ const parsed=JSON.parse(await page.inputValue('#policy-source')).postures;
+ assert.deepEqual(parsed['posture:managed'].assertions,["node:os == 'freebsd'","node:osVersion == '14.3'","node:tsAutoUpdate == true","node:tsStateEncrypted == 'true'"]);
+ assert.deepEqual(parsed['posture:complex'],['node:tsAutoUpdate == false']);
+ assert.deepEqual(calls.map(c=>c.action),['list','cloudRead']);
+});
+test('14.0 domain-only plan is local, rejects the current control server and leaves management explicit',async t=>{
+ const app=await fixture(t,{role:'owner',width:320}),{page}=app;
+ await page.click('#deployment-panel > summary');await page.fill('#deploy-domain','hs.example.org');
+ await page.click('#deploy-build');assert.equal(await page.locator('#deploy-connect').count(),0);
+ await page.fill('#deploy-domain','separate.example.org');await page.click('#deploy-build');
+ assert.equal(await page.inputValue('#deploy-name'),'hs-separate');
+ assert.equal(await page.inputValue('#deploy-address'),'https://separate.example.org');
+ assert.ok(await page.isDisabled('#deploy-launch'));await fits(page);
+ await page.click('#deploy-clear');await page.selectOption('#deploy-kind','manage');await page.fill('#deploy-domain','other.example.org');
+ await page.click('#deploy-build');assert.equal(await page.locator('#deploy-check').count(),0);
+ assert.equal(await page.inputValue('#deploy-name'),'');assert.deepEqual(app.calls,[]);
+});

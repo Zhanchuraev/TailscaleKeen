@@ -1,0 +1,13 @@
+[Unit]
+Description=Private controller history on the Tailscale device
+
+[Socket]
+ListenStream=@SERVER@:18139
+BindToDevice=tailscale0
+FreeBind=yes
+Backlog=12
+IPAddressDeny=any
+IPAddressAllow=@READER@/32
+
+[Install]
+WantedBy=sys-subsystem-net-devices-tailscale0.device

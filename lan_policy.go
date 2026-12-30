@@ -55,7 +55,7 @@ func lanNormalize(p M) (M, error) {
 		bkey = "bridges"
 	}
 	for key := range p {
-		if key != bkey && key != "mode" && key != "devices" && key != "subnets" && key != "grants" && key != "public_groups" && key != "public_sources" && key != "public_lists" && key != "public_primary" && key != "public_dns" && key != "peer_grants" && key != "device_modes" && key != "limits" && key != "ipv6_grants" && key != "segment_sources" {
+		if key != bkey && key != "mode" && key != "devices" && key != "subnets" && key != "grants" && key != "public_groups" && key != "public_sources" && key != "public_lists" && key != "public_primary" && key != "public_dns" && key != "peer_grants" && key != "device_modes" && key != "limits" && key != "ipv6_grants" && key != "segment_sources" && key != "segment_exclusions" {
 			return nil, E("Укажите режим, сегменты LAN, устройства и подсети")
 		}
 	}
@@ -133,6 +133,20 @@ func lanNormalize(p M) (M, error) {
 		}
 		if len(ids) > 0 {
 			m["segment_sources"] = netUnique(ids)
+		}
+	}
+	if raw, present := p["segment_exclusions"]; present {
+		nets, ok := netStrings(raw)
+		if !ok || len(nets) > 256 || len(nets) > 0 && !lanSegmentAuto(m) {
+			return nil, E("Укажите до 256 частных подсетей IPv4 для исключений автоприёма.")
+		}
+		for _, rawNet := range nets {
+			if !lanPrivateRoute(rawNet) {
+				return nil, E("Для исключения укажите адрес частной сети IPv4 с маской.")
+			}
+		}
+		if len(nets) > 0 {
+			m["segment_exclusions"] = netPrefixSort(nets)
 		}
 	}
 	if raw, present := p["peer_grants"]; present {
@@ -407,7 +421,7 @@ func (n *networkRuntime) lanWanted(params, snap, prior M) (M, error) {
 	if gs(c, "mode") == "off" {
 		return c, nil
 	}
-	if lanSegmentAuto(prior) && params["segment_sources"] == nil {
+	if lanSegmentAuto(prior) && (params["segment_sources"] == nil || lanSegmentAuto(c) && prior["segment_exclusions"] != nil && params["segment_exclusions"] == nil) {
 		return nil, E(lanGroupsStale, 409)
 	}
 	if _, present := params["ipv6_grants"]; !present && len(gm(prior, "ipv6_grants")) > 0 {
@@ -585,6 +599,7 @@ func (n *networkRuntime) lanPreview(params M) (M, error) {
 	add("Подсети", prior["subnets"], wanted["subnets"])
 	if lanSegmentAuto(prior) || lanSegmentAuto(wanted) {
 		add("Доверенные источники сегментов", segmentSourceLabels(prior, snap), segmentSourceLabels(wanted, snap))
+		add("Исключения автоприёма", strList(prior["segment_exclusions"]), strList(wanted["segment_exclusions"]))
 		add("Частные подсети сегментов", segmentDestinations(prior), segmentDestinations(wanted))
 	}
 	if wanted["bridges"] != nil && prior["bridges"] == nil && len(lanManagedSubnets(wanted)) > 0 {

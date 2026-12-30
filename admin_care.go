@@ -396,7 +396,7 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 		}
 		view = append(view, entry.view())
 	}
-	if q.CareNodes != nil {
+	if q.CareNodes != nil || q.CareSelection != nil {
 		return a.careBatch(q, entries, credential, now)
 	}
 	c := entries[q.Slot]
@@ -475,7 +475,7 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 			return nil, errAdminRequest
 		}
 		c = adminCare{Kind: "key-audit", Name: "Headscale"}
-		c.Audit, err = a.inspectKeyAudit(q.Days, now)
+		c.Audit, err = a.inspectKeyAudit(q.Days, q.WarningDays, now)
 	case "carePreview", "careEnable":
 		if !slices.Contains([]int{0, 2, 4, 8}, q.CareWeeks) || q.CareConsent != (q.Action == "careEnable" && q.CareWeeks > 0) {
 			return nil, errAdminRequest

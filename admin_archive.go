@@ -230,7 +230,7 @@ type adminKeyInfo struct {
 	Expiry    *time.Time
 }
 
-func (a *adminAPI) keySeries(kind string, now time.Time) ([]M, error) {
+func (a *adminAPI) keySeries(kind string, now time.Time, warningDays int) ([]M, error) {
 	rows := []M{}
 	pages := map[string]bool{}
 	seen := map[string]bool{}
@@ -261,7 +261,7 @@ func (a *adminAPI) keySeries(kind string, now time.Time) ([]M, error) {
 					state = "unlimited"
 				case !k.Expiry.After(now):
 					state = "expired"
-				case !k.Expiry.After(now.Add(7 * 24 * time.Hour)):
+				case !k.Expiry.After(now.Add(time.Duration(warningDays) * keyAuditInterval)):
 					state = "soon"
 				}
 			}
@@ -279,8 +279,8 @@ func (a *adminAPI) keySeries(kind string, now time.Time) ([]M, error) {
 	}
 }
 func (a *adminAPI) keyExpiry(now time.Time) (M, error) {
-	api, apiErr := a.keySeries("api", now)
-	auth, authErr := a.keySeries("auth", now)
+	api, apiErr := a.keySeries("api", now, 7)
+	auth, authErr := a.keySeries("auth", now, 7)
 	if apiErr != nil && authErr != nil {
 		return nil, apiErr
 	}

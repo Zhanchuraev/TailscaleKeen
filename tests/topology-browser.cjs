@@ -7,7 +7,7 @@ let browser;
 before(async()=>{browser=await chromium.launch({channel:process.env.TSK_CHROMIUM_CHANNEL})});
 after(async()=>{await browser?.close()});
 
-async function fixture(t,width,lang,owner=false){
+async function fixture(t,width,lang,owner=false,paired=false){
  const p=await browser.newPage({viewport:{width,height:900},colorScheme:lang==='ru'?'dark':'light'});
  p.setDefaultTimeout(5000);
  const state={epoch:'one',calls:[],remote:[],errors:[],mode:'ok',controller:0};
@@ -33,7 +33,14 @@ async function fixture(t,width,lang,owner=false){
     assert.deepEqual(q.postDataJSON(),{action:'list',provider:'headscale',server,savedToken:'a'.repeat(48)});
     return send({devices:[{ips:['100.64.1.1'],online:false,lastSeen:'2023-11-14T20:00:00Z'},{name:'controller-only',ips:['100.64.250.3'],online:true}]});
    }
-   case '/api/dashboard':return send({panel_version:'1.55.0',config:{port:8092,tun:'opkgtun0'},system:{},devices:{p0:{revision:"test"}},jobs:[],
+   case '/api/monitor/controller-history':{
+    assert.ok(owner&&paired);
+    assert.deepEqual(q.postDataJSON(),{epoch:'one'});
+    assert.equal(q.headers()['x-csrf-token'],'test');
+    state.vps=(state.vps||0)+1;
+    return state.offline?send({error:'offline'},502):send({epoch:'one',report:{at:1700000000,events:state.events}});
+   }
+   case '/api/dashboard':return send({controller_history:paired,panel_version:'1.55.0',config:{port:8092,tun:'opkgtun0'},system:{},devices:{p0:{revision:"test"}},jobs:[],
     tailscale:{monitor_epoch:state.epoch,online:true,backend_state:'Running',prefs:owner?{ControlURL:server}:{},self:{ID:'self',HostName:'Test',TailscaleIPs:['100.64.1.6']},peers}});
    case '/api/update-notices':return send({client:{status:'ok'},panel:{status:'ok'}});
    case '/api/monitor/history':{
@@ -43,7 +50,7 @@ async function fixture(t,width,lang,owner=false){
    case '/api/fleet':{
     state.remote.push('find');
     const row={online:true,status:'ready',role:'admin',version:state.version,extras:{topology:true,activePath:true}};
-    return send({self:{id:'self'},ready:true,realm:'network',peers:[{...row,id:'p0'},{...row,id:'p1',role:'view'},{...row,id:'p2',extras:undefined},{...row,id:'p3'},{...row,id:'p4'},{...row,id:'p5',status:'locked'},{...row,id:'p6',extras:{probe:true}},...(state.extra||[]).map(id=>({...row,id}))]});
+    return send({self:{id:'self'},ready:true,realm:'network',peers:[{...row,id:'p0'},{...row,id:'p1',role:'view'},{...row,id:'p2',extras:undefined},{...row,id:'p3'},{...row,id:'p4'},{...row,id:'p5',status:'locked'},{...row,id:'p6',extras:{probe:true}},...(state.extra||[]).map(id=>({...row,id})),...(state.observeOnly?[{...row,id:'p7',extras:{topology:true}}]:[])]});
    }
    case '/api/fleet-extra':{
     assert.equal(q.method(),'POST');assert.equal(q.headers()['x-csrf-token'],'test');
@@ -51,7 +58,10 @@ async function fixture(t,width,lang,owner=false){
     if(state.denied)return send({error:'denied'},403);
     const {source,params}=q.postDataJSON();
     if(['history','history-v2'].includes(params.action))return send({epoch:state.historyEpoch||'one',from:source,at:1700000000,rows:state.remoteHistory||[]});
-    if(params.action==='ping')return send({epoch:'one',from:source,to:params.target,at:1700000000,ping:{state:'ok',ms:8.5,path:'derp'}});
+    if(params.action==='ping'){
+     if(state.measure)return state.measure(source,params.target,send);
+     return send({epoch:'one',from:source,to:params.target,at:1700000000,ping:{state:'ok',ms:8.5,path:'derp'}});
+    }
     const rows=[{id:'p1',state:'direct'},{id:'p2',state:'idle'},{id:'secret',state:'direct'},{id:'p6',state:'bad'}];
     for(let i=7;i<=17;i++)rows.push({id:'p'+i,state:'derp'});
     return send({epoch:'one',from:'p0',at:1700000000,partial:true,rows});
@@ -204,6 +214,106 @@ for(const [width,lang] of [[320,'ru'],[390,'en']])test('Map only loads shared pa
  assert.equal(await p.locator('#topo-source option').count(),0);
  assert.equal(await p.locator('#topo-links .topo-observation').count(),0);
 });
+async function observe(p,target){
+ await p.click('#topo-find');
+ await p.click('#topo-multi summary');
+ await p.selectOption('#topo-target',target);
+}
+for(const [width,lang] of [[320,'ru'],[1440,'en']])test('Directed tests combine authorized observers and isolate missing responses '+lang,async t=>{
+ const {p,state}=await fixture(t,width,lang);
+ state.extra=['p8','p9','p10','p11','p12'];
+ state.observeOnly=true;
+ let count=0,max=0;
+ state.measure=async(source,target,send)=>{
+  max=Math.max(max,++count);
+  await new Promise(resolve=>setTimeout(resolve,70));count--;
+  if(source==='p11')return send({error:'denied'},403);
+  const ping=source==='p10'?{state:'timeout'}:{state:'ok',ms:12,path:{self:'direct',p0:'relay',p9:'derp'}[source]};
+  return send({from:source,to:target,epoch:source==='p12'?'other':'one',at:1700000000,ping});
+ };
+ await observe(p,'p8');
+ assert.deepEqual(state.remote,['find']);
+ assert.equal(await p.locator('#topo-observers input').count(),7);
+ assert.ok(await p.isDisabled('#topo-observers input[value=p8]'));
+ assert.equal(await p.isChecked('#topo-observers input[value=p8]'),false);
+ await p.selectOption('#topo-target','p1');
+ assert.equal(await p.isChecked('#topo-observers input[value=p8]'),true);
+ await p.selectOption('#topo-target','p8');
+ assert.equal(await p.locator('#topo-observers input[value=p7]').count(),0);
+ assert.match(await p.innerText('#topo-restricted'),/1/);
+ await p.click('#topo-probe');
+ await p.waitForSelector('#topo-probe-map .topo-miss');
+ assert.deepEqual(state.remote.slice(1).map(x=>x.source).sort(),['p0','p10','p11','p12','p9','self']);
+ assert.ok(state.remote.slice(1).every(x=>x.kind==='topology'&&x.realm==='network'&&x.params.action==='ping'&&x.params.target==='p8'));
+ assert.ok(max<=2);
+ assert.equal(await p.locator('#topo-probe-map .topo-observation').count(),6);
+ assert.equal(await p.locator('#topo-probe-map .topo-miss').count(),1);
+ assert.equal(await p.locator('#topo-probe-map img').count(),0);
+ assert.match(await p.innerText('#topo-probe-status'),/3 \/ 6.*Direct.*DERP.*Peer Relay.*(Без ответа|Timeouts).*1.*(Нет измерения|No measurement).*2/);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await p.evaluate(()=>{data.tailscale.peers.find(p=>p.ID==='p9').Online=false;topologyPanel.tick()});
+ assert.equal(await p.locator('#topo-probe-map .topo-observation').count(),0);
+ assert.ok(await p.isHidden('#topo-multi'));
+});
+test('Batch never exceeds eight selected sources and cancellation stops pending probes',async t=>{
+ const {p,state}=await fixture(t,390,'en');
+ state.extra=Array.from({length:8},(_,i)=>'p'+(8+i));
+ let done;
+ const hold=new Promise(resolve=>done=resolve);
+ state.measure=async(source,target,send)=>{
+  await hold;
+  return send({epoch:'one',from:source,to:target,at:1700000000,ping:{state:'ok',path:'derp',ms:8}});
+ };
+ await observe(p,'p1');
+ assert.equal(await p.locator('#topo-observers input:checked').count(),8);
+ await p.check('#topo-observers input[value=p15]');
+ assert.ok(await p.isDisabled('#topo-probe'));
+ await p.uncheck('#topo-observers input[value=p15]');
+ const sent=p.waitForRequest(r=>r.url().endsWith('/api/fleet-extra'));
+ await p.click('#topo-probe');
+ await sent;
+ await p.waitForSelector('#topo-cancel');
+ await p.click('#topo-cancel');
+ done();
+ await p.waitForTimeout(100);
+ assert.match(await p.innerText('#topo-feedback'),/stopped/);
+ assert.ok(await p.isEnabled('#topo-probe'));
+ assert.equal(await p.innerText('#topo-probe-map'),'');
+ assert.ok(state.remote.length>1&&state.remote.length<=3);
+});
+test('Directional path history highlights only repeated events for the exact observer and clears on profile changes',async t=>{
+ const {p,state}=await fixture(t,320,'ru');
+ state.localHistory=[
+  {id:'p0',at:1699999900,before:'direct',after:'derp'},
+  {id:'p0',at:1699999920,before:'derp',after:'relay'},
+  {id:'p0',at:1699999930,before:'relay',after:'direct'},
+  {id:'p1',at:1699999950,before:'direct',after:'derp'},
+  {id:'unknown',at:1699999950,before:'direct',after:'derp'}
+ ];
+ state.remoteHistory=[
+  {id:'p1',at:1699999880,before:'online',after:'offline'},
+  {id:'p1',at:1699999960,before:'online',after:'offline'}
+ ];
+ await p.click('#topo-history');
+ await p.click('#topo-directions > summary');
+ assert.equal(await p.locator('.topo-direction').count(),3);
+ assert.equal(await p.locator('.topo-direction.topo-review').count(),2);
+ const row=p.locator('.topo-direction').nth(1);
+ await row.locator('summary').click();
+ assert.match(await row.innerText(),/Direct 1 · DERP 1 · Peer Relay 1/);
+ assert.match(await row.innerText(),/Peer Relay → Direct/);
+ assert.equal(await p.locator('[data-topo-id=p0] .topo-issue').count(),1);
+ assert.equal(await p.locator('[data-topo-id=p1] .topo-issue').count(),0);
+ assert.equal(await p.locator('#topo-directions img').count(),0);
+ await p.click('#topo-find');
+ await p.click('#topo-read');
+ await p.waitForSelector('[data-observed-id=p1] .topo-issue');
+ assert.equal(await p.locator('#topo-links .topo-review').count(),1);
+ assert.ok(state.remote.every(r=>r.params?.action!=='ping'));
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await p.evaluate(()=>{data.tailscale.monitor_epoch='other';topologyPanel.tick()});
+ assert.equal(await p.locator('#topo .topo-review').count(),0);
+});
 for(const [width,lang] of [[320,'ru'],[390,'en'],[1440,'en']])test('Interactive network map '+width,async t=>{
  const {p,state}=await fixture(t,width,lang);
  assert.equal(state.calls.length,0);
@@ -230,4 +340,27 @@ for(const [width,lang] of [[320,'ru'],[390,'en'],[1440,'en']])test('Interactive 
  await p.evaluate(()=>{data.tailscale.monitor_epoch='other';topologyPanel.tick()});
  assert.ok(await p.locator('#topo-detail').isHidden());
  assert.equal(await p.locator('.topo-rx').count(),0);
+});
+
+test('Paired VPS reports only visible sessions and preserves independent router data',async t=>{
+ const {p,state}=await fixture(t,390,'en',true,true);
+ state.localHistory=[{at:1699999720,id:'p0',before:'online',after:'offline'}];
+ state.events=[{at:1699999800,id:'p0',state:'disconnected'},{at:1699999860,id:'p0',state:'connected'},{at:1699999870,id:'p0',state:'connected'},{at:1699999890,id:'private',state:'connected'}];
+ await p.click('#topo-history');
+ await p.getByText(/VPS observed a session drop/).waitFor();
+ assert.equal(state.controller,0);assert.equal(state.vps,1);
+ await p.locator('[data-observer]').selectOption('@vps');
+ assert.equal(await p.locator('[data-log] .topo-event').count(),3);
+ assert.match(await p.innerText('[data-log]'),/Duration · 1 min 0 s/);
+ await p.uncheck('#topo-vps');await p.click('#topo-history');
+ await p.waitForSelector('[data-log]');
+ assert.equal(state.vps,1);
+ state.offline=true;
+ await p.check('#topo-vps');await p.click('#topo-history');
+ await p.getByText(/VPS history unavailable/).waitFor();
+ assert.match(await p.innerText('[data-log]'),/Disconnect/);
+});
+test('Unpaired panels have no history toggle',async t=>{
+ const {p}=await fixture(t,320,'en',true);
+ assert.equal(await p.locator('#topo-vps').count(),0);
 });

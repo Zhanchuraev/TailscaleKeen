@@ -42,10 +42,11 @@ type Service struct {
 	reboot  *routerReboot
 	hooks   policyHookFiles
 
-	usbTransfers usbProfileScope
-	profileGate  sync.RWMutex // exclude network changes during Taildrop and profile reads
-	plansMu      sync.Mutex
-	plans        map[string]*Plan
+	usbTransfers    usbProfileScope
+	controllerLogMu sync.Mutex
+	profileGate     sync.RWMutex // exclude network changes during Taildrop and profile reads
+	plansMu         sync.Mutex
+	plans           map[string]*Plan
 
 	auditMu         sync.Mutex
 	audit           string
@@ -253,11 +254,12 @@ func (s *Service) dashboardView(compact bool) (M, error) {
 		"lan_access":        lanEditorPolicy(lan), "route_groups": true, "public_grants": lanPublicGrants(lan), "route_sources": true, "route_catalog": true, "list_realm": lanPeerRealm(snap),
 		"lan_access_revision": lanRevision(lan),
 		"segment_adapter":     segmentAdapterPresent("/"),
-		"awg_trial":           s.awgPublicTrial(),
-		"jobs":                jobs,
-		"metrics":             s.metrics(snap),
-		"system":              M{"architecture": machineName(), "kernel": kernel, "uptime": s.uptime(), "thermal": routerThermal("/sys/class/thermal")},
-		"config":              M{"tun": s.tun, "port": port, "auth_source": "Отдельная учётная запись панели"},
+		"segment_parked":      segmentParked("/"),
+		"awg_trial": s.awgPublicTrial(),
+		"jobs":      jobs,
+		"metrics":   s.metrics(snap),
+		"system":    M{"architecture": machineName(), "kernel": kernel, "uptime": s.uptime(), "thermal": routerThermal("/sys/class/thermal")},
+		"config":    M{"tun": s.tun, "port": port, "auth_source": "Отдельная учётная запись панели"},
 	}, nil
 }
 

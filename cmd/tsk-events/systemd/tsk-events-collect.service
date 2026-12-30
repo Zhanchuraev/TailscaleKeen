@@ -1,0 +1,30 @@
+[Unit]
+Description=Reduce Headscale journal to recent session changes
+
+[Service]
+Type=oneshot
+User=tsk-events
+DynamicUser=yes
+RuntimeDirectory=tsk-events
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+SupplementaryGroups=systemd-journal
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=35
+ExecStart=/usr/local/libexec/tsk-events refresh
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+MemoryMax=64M
+TasksMax=24
+UMask=0077

@@ -1249,3 +1249,23 @@ dialog .dialog-actions>button{max-width:100%;white-space:normal;height:auto;min-
 #rescue-usb [data-r-files] bdi { min-width: 0; overflow-wrap: anywhere }
 #rescue-usb [data-r-files] input { flex-shrink: 0 }
 #exit-profiles [data-profile-review] { margin: 12px 0; min-width: 0 }
+
+/* Directed path history and on-demand TSMP comparisons */
+#topo-directions,#topo-multi{margin:16px 0;overflow-wrap:anywhere;min-width:0}
+#topo .topo-issue,#topo .topo-review .topo-issue{grid-column:1/-1;color:var(--warn);font-weight:500}
+#topo .topo-review>.topo-wire{--lane:var(--warn);border-color:var(--warn)}
+#topo .topo-review>.topo-peer,#topo .topo-review>.topo-observation{border-left:3px solid var(--warn)}
+#topo .topo-miss{--lane:var(--danger)}
+#topo .topo-miss .topo-observation{border-left:3px solid var(--danger)}
+#topo-directions .topo-direction{margin:0;padding:10px 12px;border-bottom:1px solid var(--line);border-left:3px solid transparent}
+#topo-directions .topo-review{border-left-color:var(--warn);background:var(--table-head)}
+#topo-directions .topo-direction summary{color:var(--text);line-height:1.55;white-space:normal;display:block}
+#topo-directions .topo-direction small{display:block;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+#topo-directions .topo-direction div{margin-top:5px;font-size:13px}
+#topo-observers{border:0;margin:16px 0 0;padding:0;min-width:0}
+#topo-observers legend{font-weight:500;padding:0;margin:0 0 6px}
+#topo-observers>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(262px,100%),1fr));gap:0 14px;max-height:230px;overflow:auto}
+#topo-observers .ha-checkbox{margin:0;display:flex;align-items:center;gap:12px;padding:8px 4px;color:var(--text);line-height:1.5}
+#topo-observers .ha-checkbox:has(input:disabled){color:var(--muted)}
+#topo-observers bdi{min-width:0;overflow-wrap:anywhere}
+#topo-probe-status{font-variant-numeric:tabular-nums;margin-top:8px}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh private controller history
+
+[Timer]
+OnBootSec=45
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

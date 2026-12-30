@@ -83,3 +83,31 @@ func TestCareNarrowedAddressesPreserveOtherApprovals(t *testing.T) {
 		t.Fatal("subset not honored", got.Phase)
 	}
 }
+
+func TestCareKeyWarningWindow(t *testing.T) {
+	c, _, _ := directoryFixture(t)
+	for _, d := range []int{-1, 6, 365} {
+		if _, err := c.a.inspectKeyAudit(30, d, c.now); err == nil {
+			t.Fatal("unreviewed warning window")
+		}
+	}
+	// The fixture expires one hour after c.now.
+	for _, d := range []int{0, 1, 7, 14, 30, 90} {
+		audit, err := c.a.inspectKeyAudit(30, d, c.now.Add(-10*keyAuditInterval))
+		if err != nil || (audit.Soon == 1) != (d > 10) || d == 0 && audit.WarningDays != 7 {
+			t.Fatal("threshold", d, err)
+		}
+	}
+	c.q.Days, c.q.WarningDays = 30, 14
+	c.call("keyAuditPreview")
+	c.q.Action, c.q.CareConsent, c.q.WarningDays = "keyAuditEnable", true, 30
+	if _, err := c.a.care(c.q, c.now); err == nil || c.read().Kind != "" {
+		t.Fatal("changed warning window accepted")
+	}
+	c.q.WarningDays = 14
+	c.call("keyAuditEnable")
+	c.tick(c.now.Add(keyAuditInterval))
+	if saved := c.read(); saved.Audit == nil || saved.Audit.WarningDays != 14 || saved.Completed != 2 || c.writes != 0 {
+		t.Fatal("threshold lost on next run")
+	}
+}

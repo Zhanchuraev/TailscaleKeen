@@ -52,9 +52,12 @@ type segmentRouteCheck struct {
 	Reason string `json:"reason"`
 }
 type segmentChecks struct {
-	Block  string              `json:"block"`
-	Rows   []segmentRouteCheck `json:"rows"`
-	Grants M                   `json:"-"`
+	Block        string              `json:"block"`
+	Rows         []segmentRouteCheck `json:"rows"`
+	Grants       M                   `json:"-"`
+	Transition   string              `json:"transition,omitempty"`
+	Active       []string            `json:"active,omitempty"`
+	PreviewBlock string              `json:"previewBlock,omitempty"`
 }
 
 func segmentScanError(reason string) error {
@@ -120,6 +123,10 @@ func (n *networkRuntime) segmentScan(c, snap M, addresses []lanAddress) segmentC
 			return segmentChecks{Block: "bridge"}
 		}
 	}
+	return n.segmentRead(c, snap, addresses, false)
+}
+
+func (n *networkRuntime) segmentRead(c, snap M, addresses []lanAddress, preview bool) segmentChecks {
 	var raw [4]string
 	for i, args := range [][]string{{"ip", "-4", "route", "show", "table", "all"}, {"ip", "-4", "rule", "show"}, {"iptables", "-t", "mangle", "-S"}, {"iptables", "-t", "nat", "-S"}} {
 		text, err := n.output(true, args...)
@@ -127,6 +134,9 @@ func (n *networkRuntime) segmentScan(c, snap M, addresses []lanAddress) segmentC
 			return segmentChecks{Block: "unknown"}
 		}
 		raw[i] = text
+	}
+	if preview {
+		return segmentTransitionPreview(c, snap, addresses, n.tun, raw)
 	}
 	return evaluateSegmentRoutes(c, snap, addresses, n.tun, raw)
 }
@@ -139,6 +149,11 @@ func segmentAdapterPresent(root string) bool {
 // Report exact, paired selectors only. Do not execute third-party scripts,
 // trust a pidfile under /tmp, or confuse an installation with a process.
 func segmentAdapterRoutes(rules, tables, tun string) []string {
+	active, _ := segmentLegacySelectors(rules, tables, tun)
+	return active
+}
+
+func segmentLegacySelectors(rules, tables, tun string) ([]string, map[string]bool) {
 	live := map[string]bool{}
 	for line := range strings.SplitSeq(tables, "\n") {
 		f := strings.Fields(line)
@@ -152,6 +167,7 @@ func segmentAdapterRoutes(rules, tables, tun string) []string {
 		}
 	}
 	pairs := map[string]uint8{}
+	lines := map[string][]string{}
 	for line := range strings.SplitSeq(rules, "\n") {
 		f := strings.Fields(line)
 		if len(f) < 8 || f[1] != "from" || f[3] != "to" || f[5] != "iif" || f[6] != "br0" {
@@ -163,40 +179,66 @@ func segmentAdapterRoutes(rules, tables, tun string) []string {
 		}
 		key := f[2] + " " + p.String()
 		if f[0] == "64:" && slices.Equal(f[7:], []string{"lookup", "52", "suppress_prefixlength", strconv.Itoa(p.Bits() - 1)}) {
+			lines[key] = append(lines[key], line)
 			pairs[key] |= 1
 		}
 		if f[0] == "65:" && slices.Equal(f[7:], []string{"unreachable"}) {
+			lines[key] = append(lines[key], line)
 			pairs[key] |= 2
 		}
 	}
 	out := []string{}
+	owned := map[string]bool{}
 	for key, mask := range pairs {
-		if mask == 3 {
+		if mask == 3 && len(lines[key]) == 2 {
+			for _, line := range lines[key] {
+				owned[line] = true
+			}
 			out = append(out, strings.Fields(key)[1])
 		}
 	}
-	return netPrefixSort(out)
+	return netPrefixSort(out), owned
 }
 
 func (s *Service) segmentReport() (any, error) {
 	n := networkRuntime{Service: s, exec: run, hookRoot: "/"}
-	if segmentAdapterPresent(n.hookRoot) {
-		rules, e1 := n.output(true, "ip", "-4", "rule", "show")
-		tables, e2 := n.output(true, "ip", "-4", "route", "show", "table", "all")
-		if e1 != nil || e2 != nil {
-			return M{"block": "adapter"}, nil
+	adapter := segmentAdapterPresent(n.hookRoot)
+	parked := !adapter && segmentParked(n.hookRoot)
+	// Keep the rollback instructions available even while control is
+	// unreachable. Never suggest applying a subscription on a failed scan.
+	unavailable := func(err error) (any, error) {
+		if parked {
+			return segmentChecks{Block: "unknown", Transition: "parked"}, nil
 		}
-		return M{"block": "adapter", "active": segmentAdapterRoutes(rules, tables, n.tun)}, nil
+		if adapter {
+			return segmentChecks{Block: "adapter", PreviewBlock: "unknown", Transition: "manual"}, nil
+		}
+		return nil, err
 	}
 	snap, err := s.ts.snapshot(false)
 	if err != nil {
-		return nil, err
+		return unavailable(err)
 	}
 	addresses, err := n.addresses()
 	if err != nil {
-		return nil, err
+		return unavailable(err)
 	}
-	return n.segmentScan(s.lanCurrent(), snap, addresses), nil
+	current := s.lanCurrent()
+	if adapter {
+		view := n.segmentRead(current, snap, addresses, true)
+		if view.Block != "adapter" {
+			view = segmentChecks{Block: "adapter", PreviewBlock: "unknown"}
+		}
+		if !segmentCanPark(n.hookRoot) {
+			view.Transition = "manual"
+		}
+		return view, nil
+	}
+	view := n.segmentScan(current, snap, addresses)
+	if parked && view.Block != "adapter" {
+		view.Transition = "parked"
+	}
+	return view, nil
 }
 
 type segmentConflicts struct {
@@ -363,6 +405,14 @@ func evaluateSegmentRoutes(c, snap M, addresses []lanAddress, tun string, raw [4
 		}
 	}
 	zt, local, manual, policy, other := routeOverlapCheck(v.zt), routeOverlapCheck(v.local), routeOverlapCheck(v.manual), routeOverlapCheck(v.policy), routeOverlapCheck(v.other)
+	var exclusions []netip.Prefix
+	for _, rawNet := range strList(c["segment_exclusions"]) {
+		if !lanPrivateRoute(rawNet) {
+			return segmentChecks{Block: "unknown"}
+		}
+		exclusions = append(exclusions, netip.MustParsePrefix(rawNet))
+	}
+	excluded := routeOverlapCheck(exclusions)
 	trusted := routeSet(strList(c["segment_sources"]))
 	out := segmentChecks{Rows: []segmentRouteCheck{}, Grants: M{}}
 	owners := map[netip.Prefix]string{}
@@ -438,6 +488,8 @@ func evaluateSegmentRoutes(c, snap M, addresses []lanAddress, tun string, raw [4
 				reason = "not-allowed"
 			case owners[p] != id:
 				reason = "multiple"
+			case excluded(p):
+				reason = "excluded"
 			case manual(p):
 				reason = "manual"
 			case zt(p):

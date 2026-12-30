@@ -894,9 +894,48 @@ const exitFailover=(()=>{
  return {choices,view,bind,tick};
 })();
 function exitView(){const s=data.tailscale,p=s.prefs,selected=p.ExitNodeID||p.ExitNodeIP||p.ExitNodeExpression,nodes=exitFailover.choices(s);return intro(uiText("Выход в интернет"),uiText("Настройка внешнего Exit node и раздачи интернета через этот роутер."))+`<div class="split"><section class="surface"><div class="section-heading"><h2 id="exit-chooser">${uiText("Выход через другое устройство")}</h2><span class="pill">${nodes.length} ${uiText("доступно")}</span></div>${exitFailover.view(s)}<div class="node-choice ${!selected?'selected':''}"><div><h3>${uiText("Прямое подключение")}</h3><p>${uiText("Не использовать другой Exit node")}</p></div><button data-exit="" ${!selected?'disabled':''}>${!selected?uiText("Выбрано"):uiText("Выбрать")}</button></div>${nodes.map(n=>`<div class="node-choice ${n.ID===p.ExitNodeID?'selected':''}"><div><h3>${E(n.HostName)} ${n.ID===p.ExitNodeID?`<span class="pill">${uiText("Текущий")}</span>`:''}</h3><p>${goodBadge(n.Online)} · ${E(address(n))} · ${E(n.OS||uiText("Устройство"))}</p></div><button data-exit="${E(n.ID)}" ${!n.Online||n.ID===p.ExitNodeID?'disabled':''}>${n.ID===p.ExitNodeID?uiText("Выбран"):uiText("Выбрать")}</button></div>`).join('')}${nodes.length?'':`<p class="empty">${uiText("В сети пока нет одобренных Exit nodes. Сначала включите эту роль на одном из устройств и разрешите её в консоли сервера.")}</p>`}<form id="exit-options">${check('allow_lan',uiText("Доступ к своей LAN"),uiText("Исключение для локальной сети при использовании внешнего Exit node. Не управляет объявлением подсетей."),p.ExitNodeAllowLANAccess)}<div class="form-actions"><button type="submit" ${!selected?'disabled':''}>${uiText("Сохранить доступ к LAN")}</button></div></form></section><section class="surface"><h2>${uiText("Этот роутер — Exit node")}</h2><p class="muted">${uiText("Другие устройства смогут использовать интернет-подключение вашего роутера.")}</p><form id="advertise-form">${check('advertise_exit',uiText("Раздавать интернет в Tailscale"),uiText("Объявить этот роутер как выходной узел."),s.exit_advertised)}<div class="note">${uiText("После включения разрешите маршруты")} <code>0.0.0.0/0</code> ${uiText("и")} <code>::/0</code> ${uiText("в консоли Tailscale / Headscale.")}</div><div class="form-actions"><button type="submit" class="primary">${uiText("Проверить и применить")}</button></div></form><div id="egress-section" class="egress-control"><h3>${uiText("Через что раздавать интернет")}</h3><p class="muted">${uiText("Получение политик подключений…")}</p></div><div class="keyline"></div><h3>${uiText("Проверка выхода")}</h3><p class="muted small">${uiText("HTTPS-запрос через интерфейс Tailscale без изменения настроек.")}</p><button data-diag="exit">${uiText("Проверить выход")}</button></section></div>`}
+function clientRows(){
+ return [{...data.tailscale.self,Online:data.tailscale.online,is_self:true},...data.tailscale.peers];
+}
 function peersView(){
  if(wakePanel.active())return wakePanel.view();
- const all=[{...data.tailscale.self,Online:data.tailscale.online,is_self:true},...data.tailscale.peers];const peers=all.filter(n=>[n.HostName,n.DNSName,...(n.TailscaleIPs||[]),data.devices?.[n.ID]?.notes].join(' ').toLowerCase().includes(query.toLowerCase()));return intro(uiText("Клиенты"),uiText("Клиенты сети Tailscale, их веб-интерфейсы и ваши личные заметки."))+wakePanel.tabs()+`<section class="surface"><div class="section-heading"><h2>${uiText("Узлы сети")} <span class="pill">${all.length}</span></h2><input id="peer-search" class="search" type="search" aria-label="${uiText("Найти клиента")}" placeholder="${uiText("Имя, IP или заметка")}" value="${E(query)}"></div>${peerTable(peers)}<p class="device-help">${uiText("«Панель» открывает управление этим роутером. «Веб» — адрес другого узла, обычно Tailscale :5252. Это ссылка, а не подтверждение доступности: нужен включённый веб-клиент и доступ через Tailscale. На Headscale 0.29.7 встроенный веб-клиент работает для просмотра сведений. Другой адрес и заметку можно задать в карточке.")}</p></section>`}
+ const all=clientRows();
+ return intro(uiText("Клиенты"),uiText("Клиенты сети Tailscale, их веб-интерфейсы и ваши личные заметки."))+wakePanel.tabs()+`<section class="surface"><div class="section-heading"><h2>${uiText("Узлы сети")} <span class="pill" id="peer-count" aria-live="polite">${all.length}</span></h2><input id="peer-search" aria-controls="peer-results" class="search" type="search" aria-label="${uiText("Найти клиента")}" placeholder="${uiText("Имя, IP или заметка")}" value="${E(query)}"></div><div id="peer-results">${peerTable(all)}</div><div id="peer-none" class="empty" hidden>${uiText("Нет подходящих устройств.")}</div><p class="device-help">${uiText("«Панель» открывает управление этим роутером. «Веб» — адрес другого узла, обычно Tailscale :5252. Это ссылка, а не подтверждение доступности: нужен включённый веб-клиент и доступ через Tailscale. На Headscale 0.29.7 встроенный веб-клиент работает для просмотра сведений. Другой адрес и заметку можно задать в карточке.")}</p></section>`}
+
+function bindPeerActions(root){
+ $$('[data-copy-address]',root).forEach(b=>b.onclick=()=>copyAddress(b.dataset.copyAddress,b));
+ $$('[data-ping]',root).forEach(b=>b.onclick=()=>diagnose('ping',b.dataset.ping));
+ $$('[data-device]',root).forEach(b=>b.onclick=()=>openDevice(b.dataset.device));
+}
+function bindPeerSearch(input){
+ const results=$('#peer-results'),count=$('#peer-count'),empty=$('#peer-none');
+ let snapshot=data.tailscale.peers,index;
+ // Search the existing rows in place to keep focus, selection, IME and column choices.
+ input.oninput=()=>{
+  query=input.value;
+  const needle=query.toLowerCase();
+  if(!index||snapshot!==data.tailscale.peers){
+   const all=clientRows();
+   // An automatic refresh can arrive while the user is typing.
+   if(snapshot!==data.tailscale.peers){
+    snapshot=data.tailscale.peers;
+    results.innerHTML=peerTable(all);
+    bindPeerActions(results);
+   }
+   const rows=$$('tbody tr',results);
+   index=all.map((p,i)=>({row:rows[i],text:[p.HostName,p.DNSName,...(p.TailscaleIPs||[]),data.devices?.[p.ID]?.notes].join(' ').toLowerCase()}));
+  }
+  let found=0;
+  for(const item of index){
+   const hide=!item.text.includes(needle);
+   if(item.row.hidden!==hide)item.row.hidden=hide;
+   if(!hide)found++;
+  }
+  count.textContent=needle?`${found} / ${index.length}`:String(found);
+  empty.hidden=found>0;
+ };
+ if(query)input.oninput();
+}
 // Public IPv4 advertisements are independent of default routes. A manually
 // entered prefix must never take ownership of an address maintained by DNS.
 const publicRoutes=(()=>{
@@ -1630,30 +1669,78 @@ function lanRouteSummary(routes){
  if(!routes?.length)return uiText("Нет активных подсетей");
  return routes.length>12?routeDetails(uiText("Активные подсети"),routes):E(routes.join(' · '));
 }
+function segmentTransferView(t){
+ return '<details data-lan-handover hidden><summary>'+t('Переход с отдельной службы','Migrate from the standalone service')+'</summary>'+
+  '<p data-lan-step class="muted small" role="status"></p>'+
+  '<button type="button" class="quiet" data-lan-prepare>'+t('Выбрать источники для br0','Choose sources for br0')+'</button>'+
+  '<p data-lan-review></p>'+
+  '<label data-lan-trust hidden><input type="checkbox" data-lan-trusted> '+t('Проверил источники, исключения и доступ к роутеру без VPN. Доверяю установленной службе.','I checked the sources, exclusions and access without VPN. I trust the installed service.')+'</label>'+
+  '<div data-lan-ssh hidden><p data-lan-instructions></p><label>'+t('Команда для SSH на роутере','Command for the router SSH session')+
+  '<textarea data-lan-shell rows="5" readonly spellcheck="false"></textarea></label>'+
+  '<button type="button" class="quiet" data-lan-copy>'+t('Скопировать команду','Copy command')+'</button></div>'+
+  '<button type="button" class="quiet" data-lan-recheck>'+t('Проверить состояние','Check status')+'</button>'+
+  '<button type="button" class="quiet" data-lan-restore hidden>'+t('Подготовить возврат к службе','Prepare to return to the service')+'</button></details>';
+}
+
+// Display only. The API cannot execute the launcher or any submitted shell text.
+// These commands use fixed paths and refuse to replace an existing launcher.
+function segmentSSH(restore){
+ const checks='(set -eu; a=/opt/etc/init.d/S99tsk-home-routes; b=/opt/etc/tsk-home-routes/launcher.before-panel; d=/opt/etc/tailscale-panel; test ! -e "$d/lan-access-pending.json"; jq -e \'.mode=="off"\' "$d/lan-access.json" >/dev/null; ';
+ return checks+(restore?
+  'test ! -e "$a"; test ! -L "$a"; test -f "$b"; test -x "$b"; test ! -L "$b"; mv "$b" "$a"; "$a" start)':
+  'test ! -e "$b"; test ! -L "$b"; test -f "$a"; test -x "$a"; test ! -L "$a"; "$a" stop; mv "$a" "$b" || { "$a" start; exit 1; })');
+}
+
+function segmentNetwork(text){
+ const parts=text.split('/'), digits=parts[0].split('.');
+ if(parts.length>2||digits.length!==4||!digits.every(n=>/^(0|[1-9]\d{0,2})$/.test(n)&&+n<256))return;
+ const bits=parts.length===1?32:+parts[1];
+ if(!Number.isInteger(bits)||bits<0||bits>32||parts.length===2&&String(bits)!==parts[1])return;
+ const addr=digits.reduce((n,x)=>n*256+Number(x),0), size=2**(32-bits);
+ const start=Math.floor(addr/size)*size;
+ return {addr,start,end:start+size-1,bits};
+}
+function segmentOverlaps(a,b){return !!(a&&b&&a.start<=b.end&&b.start<=a.end);}
+function segmentValidException(value){
+ const net=segmentNetwork(value);
+ return net&&value.includes('/')&&net.addr===net.start&&['10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'].some(raw=>{
+  const within=segmentNetwork(raw);
+  return within.start<=net.start&&within.end>=net.end;
+ });
+}
+
 function segmentAutoView(state){
  const t=(ru,en)=>panelLanguage==='en'?en:ru;
  return '<div class="note warn" data-lan-adapter hidden></div>'+
-  '<section data-lan-auto hidden>'+
+  segmentTransferView(t)+'<section data-lan-auto hidden>'+
   check('segment_auto',t('Принимать частные подсети автоматически','Automatically accept private subnets'),
    t('Для всех клиентов выбранных сегментов, включая новые устройства. Интернет и Exit Node остаются без изменений.',
     'For all clients on the selected segments, including new devices. Internet and Exit Node settings stay unchanged.'),!!state.segment_sources?.length)+
   '<div data-lan-source-options hidden><fieldset class="lan-segments"><legend>'+t('Доверенные источники','Trusted sources')+'</legend>'+
   '<p class="muted small">'+t('Отметьте узлы, которым доверяете публиковать новые частные сети IPv4. Сети из ручного списка сохраняются отдельно.',
     'Choose nodes you trust to advertise new private IPv4 networks. Manual subnets are kept separately.')+'</p>'+
-  '<div class="lan-segment-grid" data-lan-source-list></div></fieldset></div>'+
+  '<div class="lan-segment-grid" data-lan-source-list></div></fieldset>'+
+  '<details'+(state.segment_exclusions?.length?' open':'')+'><summary>'+t('Исключения автоприёма','Auto-accept exclusions')+'</summary>'+
+  '<label>'+t('Частные IPv4-сети с маской, по одной в строке','Private IPv4 networks in CIDR notation, one per line')+
+  '<textarea data-lan-exclusions rows="3" placeholder="192.168.10.0/24" spellcheck="false">'+E((state.segment_exclusions||[]).join('\n'))+'</textarea></label>'+
+  '<p class="muted small">'+t('Панель пропустит всю объявленную сеть, если она пересекается с исключением. До 256 записей.','The panel skips the entire advertised subnet if it overlaps an exclusion. Up to 256 entries.')+'</p></details></div>'+
   '<p class="muted small" data-lan-source-hint role="status"></p></section>'+
-  '<details data-lan-scan hidden><summary>'+t('Проверить подсеть','Check a subnet')+'</summary>'+
-  '<div class="lan-inline"><input class="search" type="search" data-lan-find aria-label="'+t('Подсеть или узел','Subnet or node')+
+  '<details data-lan-scan hidden><summary>'+t('Проверить IP или подсеть','Check an IP or subnet')+'</summary>'+
+  '<div class="lan-inline"><input class="search" type="search" data-lan-find aria-label="'+t('IPv4, подсеть или узел','IPv4, subnet or node')+
    '" placeholder="192.168.10.0/24"><button type="button" class="quiet" data-lan-check>'+uiText("Обновить")+'</button></div>'+
   '<div data-lan-candidates aria-live="polite"></div></details>';
 }
 
-function segmentAutoEditor(form,state,mode,refresh){
+function segmentAutoEditor(form,state,mode,refresh,getSegments){
  const t=(ru,en)=>panelLanguage==='en'?en:ru;
  const toggle=form.elements.segment_auto, list=$('[data-lan-source-list]',form), hint=$('[data-lan-source-hint]',form);
  const selected=new Set(state.segment_sources||[]), scan=$('[data-lan-scan]',form), search=$('[data-lan-find]',form);
  const button=$('[data-lan-check]',form), adapter=$('[data-lan-adapter]',form), direct=$('[data-lan-autostart]',form);
  const reasons={
+  busy:t('Часть правил 64–69 уже занята. Проверьте конфликты до перехода.','Some of priorities 64–69 are in use. Check for conflicts first.'),
+  existing:t('В панели уже настроен доступ. Проверьте действующие правила.','Panel access is already configured. Check the current rules.'),
+  exit:t('Сейчас выбран Exit Node. Проверьте путь без него перед переносом.','An Exit Node is selected. Check the path without it first.'),
+  excluded:t('Совпадение с исключением автоприёма','Overlaps an auto-accept exclusion'),
   profile:t('Изменился профиль Tailscale. Отключите прежнее правило и выберите источники заново.','Tailscale profile changed. Disable the old rule and reselect the sources.'),
   bridge:t('Изменился адрес сегмента. Проверьте и сохраните настройки.','The segment address changed. Review and save the settings.'),
   unknown:t('Не удалось проверить маршруты','Cannot inspect routes'),
@@ -1675,20 +1762,95 @@ function segmentAutoEditor(form,state,mode,refresh){
   proxy:t('Не подтверждено исключение из правил XKeen','Cannot confirm an exception in XKeen rules')
  };
  let report, pending=false, checkedAt=0, last='';
- const hasAdapter=()=>data.segment_adapter===true||report?.block==='adapter';
+ const hasAdapter=()=>report?.transition==='parked'?false:data.segment_adapter===true||report?.block==='adapter';
  const choices=()=>new Map((data.tailscale.peers||[]).filter(p=>p.ID&&p.ID!==data.tailscale.self?.ID).map(p=>[String(p.ID),p]));
  const label=(peers,id)=>peers.get(id)?.HostName||peers.get(id)?.DNSName||'#'+id;
+ const wizard=$('[data-lan-handover]',form), prepare=$('[data-lan-prepare]',wizard), recheck=$('[data-lan-recheck]',wizard);
+ const trust=$('[data-lan-trusted]',wizard), restore=$('[data-lan-restore]',wizard), command=$('[data-lan-shell]',wizard);
+ const exceptions=$('[data-lan-exclusions]',form);
+ let exclusions=[],ranges=[];
+ function readExclusions(){
+  exclusions=[...new Set(exceptions.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean))];
+  ranges=exclusions.slice(0,256).map(segmentNetwork);
+ }
+ readExclusions();
+ const invalidExclusions=()=>exclusions.length>256||exclusions.some(x=>!segmentValidException(x));
+ const excludedRoute=p=>{
+  if(!ranges.length)return false;
+  const route=segmentNetwork(p);
+  return ranges.some(value=>segmentOverlaps(value,route));
+ };
+ let migrating=false, handoverKey='';
+ function drawTransfer(){
+  const parked=report?.transition==='parked', ready=report?.transition==='ready', block=report?.previewBlock;
+  wizard.hidden=!report?.transition||!!session.role&&session.role!=='owner';
+  if(wizard.hidden)return;
+  const off=state.mode==='off', clean=off&&getSegments().length===1&&getSegments()[0]==='br0'&&!form.elements.subnets.value.trim();
+  const preparing=migrating&&clean&&mode.value==='all'&&toggle.checked;
+  const step=$('[data-lan-step]',wizard), review=$('[data-lan-review]',wizard);
+  const routes=(report.rows||[]).filter(row=>!row.reason&&selected.has(row.id)&&!excludedRoute(row.prefix)).map(row=>row.prefix);
+  const proposed=new Set(routes), missing=(report.active||[]).filter(x=>!proposed.has(x));
+  const key=JSON.stringify([report.transition,block,[...selected],routes,missing,exclusions,preparing,off,mode.value,report.block]);
+  if(key!==handoverKey){trust.checked=false;handoverKey=key;}
+  prepare.hidden=!clean||!off||!!block||(!parked&&!ready)||mode.value!=='off';
+  prepare.disabled=pending;
+  restore.hidden=!(parked&&state.mode==='all'&&state.segment_sources?.length&&!state.subnets?.length&&mode.value!=='off');
+  recheck.disabled=pending;
+  const move=ready&&!block&&preparing&&selected.size>0&&selected.size<=64&&!invalidExclusions();
+  const rollback=parked&&off&&mode.value==='off';
+  $('[data-lan-trust]',wizard).hidden=!move&&!rollback;
+  $('[data-lan-ssh]',wizard).hidden=(!move&&!rollback)||!trust.checked;
+  command.value=trust.checked&&(move||rollback)?segmentSSH(rollback):'';
+  $('[data-lan-instructions]',wizard).textContent=rollback?
+   t('Для отмены переноса выполните команду по SSH. Она вернёт сохранённый файл и запустит службу.','To cancel the migration, run this command over SSH. It restores the saved launcher and starts the service.'):
+   t('Выполните по SSH и проверьте состояние. Доступ через службу прервётся. Команда останавливает её и сохраняет файл запуска вне автозагрузки.','Run over SSH, then check status. This interrupts access through the service, stops it and preserves the launcher outside startup.');
+  review.textContent=preparing?
+   t('К приёму после переключения · ','Eligible after switching · ')+routes.length+
+   (missing.length?' · '+t('Без переноса · ','Not carried over · ')+missing.join(', '):'')+
+   (routes.length?'':t('. Проверьте узел. Если он не в сети, панель повторит проверку при возвращении.','. Check the node. If offline, it will be rechecked when it returns.')):'';
+  step.textContent=parked?
+   (!off?t('Файл запуска сохранён. Чтобы вернуть службу, сначала отключите доступ через панель и подтвердите изменения.','Launcher preserved. To restore the service, first disable panel access and confirm the change.'):
+   preparing?t('Служба выведена из автозагрузки. Проверьте выбранные сети ниже и нажмите «Проверить и сохранить». Для отмены выберите режим «Выключено».','Launcher parked. Review networks below, then choose Review and save. To cancel, select Off.'):
+   t('Файл запуска сохранён. Можно продолжить перенос или вернуть службу через SSH.','Launcher preserved. You can continue the migration or restore the service via SSH.')):
+   (reasons[block]||(!ready?t('Нужна ручная проверка внешней службы и резервной копии.','Inspect the external service and backup manually.'):
+   !clean?t('Сначала проверьте черновик. Для перехода нужны выключенные правила панели, только br0 и пустой ручной список.','Check your draft. Migration requires panel access off, only br0 and an empty manual list.'):
+   t('Выберите доверенные узлы. Внесите исключения вручную, включая сети, зарезервированные во внешней программе. Учитываются будущие сети этих узлов. Проверьте список перед остановкой службы.','Choose trusted nodes. Enter exclusions manually, including networks reserved by the external program. Future subnets from these nodes will be included. Review the list before stopping the service.')));
+ }
+ prepare.onclick=()=>{migrating=true;mode.value='all';toggle.checked=true;scan.open=true;refresh();load();};
+ restore.onclick=()=>{mode.value='off';toggle.checked=false;refresh();$('[type="submit"]',form).focus();};
+ trust.onchange=drawTransfer;
+ recheck.onclick=load;
+ exceptions.oninput=()=>{readExclusions();refresh();};
+ $('[data-lan-copy]',wizard).onclick=async()=>{
+  if(!command.value)return;
+  command.select();
+  try{
+   if(window.isSecureContext&&navigator.clipboard?.writeText)await navigator.clipboard.writeText(command.value);
+   else if(!document.execCommand('copy'))throw Error();
+   toast(uiText('Команда скопирована'));
+  }catch{toast(uiText('Скопируйте команду вручную.'),true);}
+ };
  function status(){
   const peers=choices(), term=search.value.toLowerCase().trim(), rows=$('[data-lan-candidates]',form);
-  if(!report||report.block){rows.textContent=report?reasons[report.block]||'':t('Проверяем…','Checking…');return;}
-  const matches=(report.rows||[]).filter(r=>(r.prefix+' '+label(peers,r.id)).toLowerCase().includes(term));
+  if(!report||report.block&&report.block!=='adapter'){rows.textContent=report?reasons[report.block]||'':t('Проверяем…','Checking…');return;}
+  if(report.block==='adapter'&&!report.rows){rows.textContent=reasons[report.previewBlock]||adapter.textContent;return;}
+  const target=segmentNetwork(term);
+  if(!target&&/^[\d.]+(?:\/\d*)?$/.test(term)&&term.split('.').length>=4){
+   rows.textContent=t('Проверьте IPv4-адрес и маску сети.','Check the IPv4 address and prefix length.');return;
+  }
+  const matches=(report.rows||[]).filter(r=>target?segmentOverlaps(target,segmentNetwork(r.prefix)):(r.prefix+' '+label(peers,r.id)).toLowerCase().includes(term));
+  if(!matches.length&&target&&state.subnets?.some(p=>segmentOverlaps(target,segmentNetwork(p)))){
+   rows.textContent=t('Есть в ручном списке. Проверьте выбранный сегмент и права клиента.','Found in the manual list. Check the segment and client permissions.');return;
+  }
   if(!matches.length){
    rows.textContent=t('Подсеть не найдена. Проверьте публикацию на источнике, одобрение на сервере и права доступа.','Subnet not found. Check the source advertisement, server approval and access rules.');
    return;
   }
   rows.innerHTML=matches.slice(0,100).map(row=>{
    const live=state.segment_sources?.includes(row.id)&&data.lan_access?.peer_routes?.[row.id]?.includes(row.prefix);
-   const detail=reasons[row.reason]||(live?t('В правилах панели','In panel rules'):
+   const detail=report.active?.includes(row.prefix)&&!row.reason?t('В правилах отдельной службы','In standalone service rules'):
+    reasons[row.reason]||(toggle.checked&&excludedRoute(row.prefix)?reasons.excluded:live?t('В правилах панели','In panel rules'):
+    state.mode==='selected'&&mode.value==='selected'?t('Зависит от разрешений клиента','Depends on client permissions'):
     !toggle.checked||!selected.has(row.id)?t('Источник не выбран','Source not selected'):t('Доступна для приёма','Eligible'));
    return '<div class="route-line"><div><strong>'+E(row.prefix)+'</strong><small>'+E(label(peers,row.id))+'</small></div><span>'+E(detail)+'</span></div>';
   }).join('')+(matches.length>100?'<p>'+t('Показаны первые 100. Уточните поиск.','Showing the first 100. Refine your search.')+'</p>':'');
@@ -1697,7 +1859,7 @@ function segmentAutoEditor(form,state,mode,refresh){
   const all=mode.value==='all', mounted=hasAdapter();
   adapter.hidden=!mounted;
   if(mounted){
-   const active=report?.active;
+   const active=report?.active||(report?.transition==='ready'?[]:null);
    adapter.textContent=t('Установлен отдельный адаптер S99tsk-home-routes. ','The standalone S99tsk-home-routes adapter is installed. ')+
     (active?.length?t('В таблице 52 с правилами 64/65 · ','In table 52 with rules 64/65 · ')+active.join(', '):
      active?t('Подтверждённых пар правил нет.','No confirmed rule pairs.'):t('Статус правил пока неизвестен.','Rule status is unknown.'))+
@@ -1706,19 +1868,23 @@ function segmentAutoEditor(form,state,mode,refresh){
   }
   direct.hidden=mounted;
   $('[data-lan-auto]',form).hidden=!all;
-  toggle.disabled=mounted&&!toggle.checked;
+  toggle.disabled=mounted&&(!toggle.checked||migrating);
   $('[data-lan-source-options]',form).hidden=!toggle.checked;
-  scan.hidden=!all&&!mounted;
-  search.hidden=mounted;
+  scan.hidden=false;
+  drawTransfer();
   if(all&&toggle.checked){
    const peers=choices();
    const ids=[...new Set([...selected,...peers.keys()])].sort((a,b)=>label(peers,a).localeCompare(label(peers,b),panelLocale));
+   const counts=new Map();
+   for(const row of report?.rows||[]){
+    if(!row.reason&&!excludedRoute(row.prefix))counts.set(row.id,(counts.get(row.id)||0)+1);
+   }
    const html=ids.map(id=>{
     const node=peers.get(id), address=node?.TailscaleIPs?.[0]||'#'+id;
-    const count=(report?.rows||[]).filter(row=>!row.reason&&row.id===id).length;
+    const count=counts.get(id)||0;
     return '<label class="lan-route-option"><input type="checkbox" value="'+E(id)+'" '+(selected.has(id)?'checked':'')+
      '><span class="lan-route-name"><strong>'+E(label(peers,id))+'</strong><small>'+E(address)+' · '+
-     (!node?.Online?uiText("Не в сети"):report&&!report.block?t('Доступно сетей · ','Eligible networks · ')+count:uiText("В сети"))+'</small></span></label>';
+     (!node?.Online?uiText("Не в сети"):report&&(!report.block||report.transition==='ready')?t('Доступно сетей · ','Eligible networks · ')+count:uiText("В сети"))+'</small></span></label>';
    }).join('');
    if(html!==last){
     const focus=list.contains(document.activeElement)?document.activeElement.value:null;
@@ -1731,9 +1897,9 @@ function segmentAutoEditor(form,state,mode,refresh){
   }
   hint.textContent=!toggle.checked?(state.segment_sources?.length&&!form.elements.subnets.value.trim()?
    t('После применения доступ для сегментов будет выключен.','Applying will disable access for these segments.'):''):
-   reasons[report?.block]||(!selected.size?t('Выберите хотя бы один источник.','Choose at least one source.'):
+   reasons[report?.block]||(invalidExclusions()?t('Проверьте до 256 частных IPv4-сетей с маской.','Check up to 256 private IPv4 networks in CIDR notation.'):!selected.size?t('Выберите хотя бы один источник.','Choose at least one source.'):
    t('Выбрано источников · ','Selected sources · ')+selected.size+' / 64');
-  if(all&&toggle.checked&&(!selected.size||selected.size>64||mounted))$('[type="submit"]',form).disabled=true;
+  if(all&&toggle.checked&&(!selected.size||selected.size>64||invalidExclusions()||mounted||!!report?.block))$('[type="submit"]',form).disabled=true;
   if(scan.open)status();
  }
  async function load(){
@@ -1742,19 +1908,23 @@ function segmentAutoEditor(form,state,mode,refresh){
   try{report=await api('/api/lan-auto');}
   catch{report={block:'unknown'};}
   finally{pending=false;checkedAt=Date.now();button.disabled=false;}
-  if(form.isConnected)draw();
+  if(form.isConnected){if(mode.value==='all')refresh();else draw();}
  }
  direct.onclick=()=>{mode.value='all';toggle.checked=true;refresh();load();toggle.focus();};
  toggle.onchange=()=>{refresh();if(toggle.checked)load();};
  button.onclick=load;
  search.oninput=status;
+ search.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();status();load();}};
  scan.ontoggle=()=>{if(scan.open){status();load();}};
- if(hasAdapter()||toggle.checked)load();
+ if(hasAdapter()||data.segment_parked||toggle.checked)load();
  return {
   draw,
-  refresh(){if(hasAdapter()||mode.value==='all'&&(toggle.checked||scan.open)){draw();if(Date.now()-checkedAt>19000)load();}},
+  refresh(){if(hasAdapter()||report?.transition||mode.value==='all'&&toggle.checked||scan.open){draw();if(Date.now()-checkedAt>19000)load();}},
   apply(params){
-   if(mode.value==='all'&&toggle.checked)params.segment_sources=[...selected].sort();
+   if(mode.value==='all'&&toggle.checked){
+    params.segment_sources=[...selected].sort();
+    if(exclusions.length||state.segment_exclusions)params.segment_exclusions=exclusions;
+   }
    else if(state.segment_sources?.length){
     params.segment_sources=[];
     if(mode.value==='all'&&!params.subnets.length)params.mode='off';
@@ -1870,7 +2040,7 @@ function bindLanAccess(){
  const state=data.lan_access||{mode:'off',bridge:'br0',devices:[],subnets:[]};
  const revision=data.lan_access_revision;
  const {mode,subnets,manual_ip:manualIp,manual_mac:manualMac,device_search:search}=form.elements;
- const autoSegments=segmentAutoEditor(form,state,mode,render);
+ const autoSegments=segmentAutoEditor(form,state,mode,render,()=>[...bridges]);
  const devices=$('[data-lan-devices]',form), editor=$('[data-lan-editor]',form);
  const picker=$('.lan-picker',form), pickerList=$('[data-lan-picker-list]',picker), pickerStatus=$('[data-lan-picker-status]',picker);
  const openPicker=$('[data-lan-open]',form);
@@ -2410,7 +2580,7 @@ function bindLanAccess(){
  lanDraft={snapshot,changed:()=>snapshot()!==initial,refreshPeers};
  form.onsubmit=e=>{
   e.preventDefault();
-  if(picker.open)return;
+  if(picker.open||$('[type="submit"]',form).disabled)return;
   const params=paramsForPlan();
   if(params.mode==='selected'){
    const invalid=Object.keys(params.limits||{}).find(device=>lanLimitError(params.limits[device]));
@@ -3199,7 +3369,8 @@ function bindView(){
  if(page==='overview')systemDashboard.bind();
  const refreshButton=$('#refresh');
  if(refreshButton)refreshButton.onclick=refreshOverview;
- settingsEditors.clear();const root=$('#main');const notices=$('#update-notices',root);if(notices)notices.onclick=onUpdateNoticeClick;$$('[data-copy-address]',root).forEach(b=>b.onclick=()=>copyAddress(b.dataset.copyAddress,b));$$('[data-action]',root).forEach(b=>b.onclick=()=>plan(b.dataset.action));$$('[data-exit]',root).forEach(b=>b.onclick=()=>plan('settings',{exit_node:b.dataset.exit}));$$('[data-diag]',root).forEach(b=>b.onclick=()=>diagnose(b.dataset.diag));$$('[data-ping]',root).forEach(b=>b.onclick=()=>diagnose('ping',b.dataset.ping));$$('[data-job]',root).forEach(b=>b.onclick=()=>showJob(b.dataset.job));$$('[data-device]',root).forEach(b=>b.onclick=()=>openDevice(b.dataset.device));
+ settingsEditors.clear();const root=$('#main');const notices=$('#update-notices',root);if(notices)notices.onclick=onUpdateNoticeClick;$$('[data-action]',root).forEach(b=>b.onclick=()=>plan(b.dataset.action));$$('[data-exit]',root).forEach(b=>b.onclick=()=>plan('settings',{exit_node:b.dataset.exit}));$$('[data-diag]',root).forEach(b=>b.onclick=()=>diagnose(b.dataset.diag));$$('[data-job]',root).forEach(b=>b.onclick=()=>showJob(b.dataset.job));
+ bindPeerActions(root);
 const forms={'exit-options':['allow_lan'],'advertise-form':['advertise_exit'],'accept-routes-form':['accept_routes'],'route-options':['snat','stateful'],'dns-form':['accept_dns','shields_up'],'advanced-form':['hostname','netfilter','ssh','webclient']};forms['routes-form']=['routes'];
 for(const [id,names] of Object.entries(forms)){
  const form=$('#'+id);if(form)bindSettingsForm(form,names);
@@ -3209,7 +3380,7 @@ if($('#connect-form'))$('#connect-form').onsubmit=e=>{e.preventDefault();const f
 if(page==='routes'||page==='publish')publicRoutes.bind();
 if(page==='peers')wakePanel.bind();
 if(page==='exit'){exitFailover.bind();deviceEgress.bind();siteRoutes.bind()}
-if($('#peer-search'))$('#peer-search').oninput=e=>{query=e.target.value;const cursor=e.target.selectionStart;$('#main').innerHTML=peersView();bindView();$('#peer-search').focus();$('#peer-search').setSelectionRange(cursor,cursor)};
+if($('#peer-search'))bindPeerSearch($('#peer-search'));
 if($('#load-logs')){$('#load-logs').onclick=loadLogs;$('#log-kind').onchange=loadLogs}
 if($('#create-backup'))bindBackups();
 if($('#check-health')){$('#check-health').onclick=loadHealth;policyHook.bind();troublePanel.bind()}

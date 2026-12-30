@@ -50,6 +50,49 @@ async function touchTargets(p, selector) {
     }
 }
 
+for(const [width,lang,theme] of [[320,'ru','dark'],[1440,'en','light']]){
+ test('client search keeps the keyboard, rows, column settings and tab controls at '+width,async t=>{
+  const p=await phone(t,width,lang,theme);
+  const field=p.locator('#peer-search');
+  await field.focus();
+  await p.evaluate(()=>{
+   window.originalField=document.activeElement;
+   window.originalRow=document.querySelector('[data-device="phone"]').closest('tr');
+   window.originalTab=document.querySelector('#router-clients-tab');
+   window.blurCount=0;
+   originalField.addEventListener('blur',()=>window.blurCount++);
+   originalRow.cells[1].setAttribute('data-tsk-hidden','');
+  });
+  await field.pressSequentially('DEVICE');
+  assert.deepEqual(await p.evaluate(()=>[
+   document.activeElement===originalField,originalRow.isConnected,originalTab.isConnected,blurCount,
+   originalRow.cells[1].hasAttribute('data-tsk-hidden')
+  ]),[true,true,true,0,true]);
+  assert.equal(await p.locator('.peer-table tbody tr:visible').count(),1);
+  assert.equal(await p.innerText('#peer-count'),'1 / 2');
+  await field.fill('No such device');
+  assert.equal(await p.locator('.peer-table tbody tr:visible').count(),0);
+  assert.match(await p.innerText('#peer-none'),/Нет подходящих устройств|No matching devices/);
+  await field.fill(ipv6.toUpperCase());
+  assert.equal(await p.locator('.peer-table tbody tr:visible').count(),1);
+  await field.clear();
+  assert.equal(await p.locator('.peer-table tbody tr:visible').count(),2);
+  assert.equal(await p.innerText('#peer-count'),'2');
+  assert.ok(await p.isHidden('#peer-none'));
+  await p.evaluate(()=>{
+   data.tailscale.peers=[{...data.tailscale.peers[0],HostName:'Updated <img>'}];
+   data.devices.phone.notes='x'.repeat(90)+' Find This';
+  });
+  await field.fill('find this');
+  assert.equal(await p.innerText('#peer-count'),'1 / 2');
+  assert.match(await p.innerText('#peer-results'),/Updated <img>/);
+  assert.equal(await p.locator('#peer-results img').count(),0);
+  assert.ok(await p.evaluate(()=>document.activeElement===originalField&&originalTab.isConnected&&!blurCount));
+  await p.locator('[data-device="phone"]').click();
+  await p.locator('#device-dialog[open]').waitFor();
+ });
+}
+
 for (const [width,lang,theme] of [[320,'ru','dark'],[390,'en','light']]) {
     test('touch controls, IPv6 and device details fit at '+width, async t => {
         const p = await phone(t,width,lang,theme);

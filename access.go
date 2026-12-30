@@ -71,7 +71,7 @@ func (a *Accounts) userRevision(user string) (string, string) {
 
 func (s *Session) allowed(r *http.Request) bool {
 	path := r.URL.Path
-	if path == "/api/home-cloud" {
+	if path == "/api/home-cloud" || path == "/api/monitor/controller-history" {
 		return s.role == "owner" && r.Method == http.MethodPost
 	}
 	if path == "/api/logout" || path == "/api/access" {
