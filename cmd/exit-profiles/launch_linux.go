@@ -56,6 +56,9 @@ func inspectHost(c config, p profile) error {
 	if fi, e := os.Stat("/dev/net/tun"); e != nil || fi.Mode()&os.ModeCharDevice == 0 {
 		return fmt.Errorf("TUN device unavailable")
 	}
+	if _, err := os.Readlink("/proc/self/ns/net"); err != nil {
+		return fmt.Errorf("network namespaces unavailable, check Linux kernel and /proc")
+	}
 	for _, base := range []string{"/run/netns", "/etc/netns"} {
 		name := filepath.Join(base, p.name())
 		if _, e := os.Lstat(name); !os.IsNotExist(e) {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -20,6 +21,7 @@ type subnetHARule struct {
 	Backup  string `json:"backup"`
 	Target  string `json:"target"`
 	Auto    bool   `json:"auto"`
+	Port    uint16 `json:"port,omitempty"` // Existing rules use ICMP.
 }
 type subnetHAConfig struct {
 	Revision string         `json:"revision"`
@@ -35,6 +37,7 @@ type subnetHARuntime struct {
 	realm    string
 	results  map[string]subnetHAResult
 	owners   map[string]string
+	watches  map[string]*haWatch
 	lastPing time.Time
 }
 
@@ -45,12 +48,15 @@ func (r subnetHARule) valid() bool {
 		return false
 	}
 	if r.Target == "" {
-		return !r.Auto
+		return !r.Auto && r.Port == 0
 	}
 	p := netip.MustParsePrefix(r.Prefix)
 	addr, err := netip.ParseAddr(r.Target)
-	if err != nil || !addr.Is4() || !p.Contains(addr) || addr.String() != r.Target {
+	if err != nil || addr.Is4In6() || addr.Zone() != "" || !p.Contains(addr) || addr.String() != r.Target {
 		return false
+	}
+	if addr.Is6() {
+		return addr.IsPrivate() && (p.Bits() >= 127 || p.Addr() != addr)
 	}
 	// Never probe the subnet identifier or directed broadcast.
 	return p.Bits() >= 31 || (p.Addr() != addr && p.Contains(addr.Next()))
@@ -93,6 +99,7 @@ type subnetHAStatus struct {
 	SecondSeen bool            `json:"backup_visible"`
 	Issues     []string        `json:"issues"`
 	Last       *subnetHAResult `json:"last,omitempty"`
+	Watch      *haWatch        `json:"watch,omitempty"`
 }
 
 func (r subnetHARule) inspect(snap, routing M) subnetHAStatus {
@@ -199,8 +206,18 @@ func haEdit(c subnetHAConfig, body, snap, routing M) (subnetHAConfig, error) {
 	case "set":
 		auto, a := body["auto"].(bool)
 		target, b := body["target"].(string)
-		r := subnetHARule{prefix, gs(body, "primary"), gs(body, "backup"), target, auto}
-		if len(body) != 9 || !gb(body, "same_site") || !a || !b || !r.valid() {
+		r := subnetHARule{prefix, gs(body, "primary"), gs(body, "backup"), target, auto, 0}
+		fields := 9
+		if raw, hasPort := body["port"]; hasPort {
+			value, _ := raw.(string)
+			port, err := strconv.ParseUint(value, 10, 16)
+			if err != nil || port == 0 || strconv.FormatUint(port, 10) != value {
+				return c, bad
+			}
+			r.Port = uint16(port)
+			fields++
+		}
+		if len(body) != fields || !gb(body, "same_site") || !a || !b || !r.valid() {
 			return c, bad
 		}
 		for _, id := range []string{r.Primary, r.Backup} {
@@ -236,6 +253,7 @@ func (a *subnetHARuntime) bind(realm string) {
 		a.realm = realm
 		a.results = make(map[string]subnetHAResult)
 		a.owners = make(map[string]string)
+		a.watches = make(map[string]*haWatch)
 	}
 }
 
@@ -244,9 +262,15 @@ func (a *subnetHARuntime) probe(ctx context.Context, s *Service, snap M, v subne
 		return "skipped"
 	}
 	dst := netip.MustParseAddr(v.Target)
-	src := diagnosticIP(gm(snap, "self"))
-	if !src.IsValid() {
+	src := haSource(gm(snap, "self"), dst.Is6())
+	if !src.IsValid() || !netTun.MatchString(s.tun) {
 		return "unsupported"
+	}
+	if v.Port != 0 {
+		return haTCP(ctx, s.tun, src, dst, v.Port)
+	}
+	if dst.Is6() {
+		return haEcho6(ctx, s.tun, src, dst)
 	}
 	ans := diagnosticSingle(ctx, s.tun, src, dst)
 	return gs(ans, "state")
@@ -263,6 +287,10 @@ func (s *Service) haReadout(snap, routing M, c subnetHAConfig) M {
 		v := r.inspect(snap, routing)
 		if q, ok := s.monitor.ha.results[r.Prefix]; ok {
 			v.Last = &q
+		}
+		if q := s.monitor.ha.watches[r.Prefix]; q != nil {
+			copy := *q
+			v.Watch = &copy
 		}
 		rows = append(rows, v)
 	}
@@ -335,7 +363,9 @@ func (s *Service) subnetHAView(ctx context.Context, body M) (M, error) {
 		if current := c.Rules[i].inspect(snap, routing); !current.ready() || current.Active != v.Active {
 			return nil, stale
 		}
-		a.results[key] = subnetHAResult{v.Active, status, time.Now().Unix()}
+		at := time.Now().Unix()
+		a.results[key] = subnetHAResult{v.Active, status, at}
+		a.recordHA(at, v, status, true)
 	} else {
 		c, err = haEdit(c, body, snap, routing)
 		if err != nil {
@@ -346,6 +376,7 @@ func (s *Service) subnetHAView(ctx context.Context, body M) (M, error) {
 		}
 		delete(a.results, key)
 		delete(a.owners, key)
+		delete(a.watches, key)
 		s.monitor.historyMu.Lock()
 		if h := &s.monitor.history; h.realm == realm {
 			for _, kind := range []string{"ha_route", "ha_standby", "ha_probe", "ha_backup_down"} {
@@ -359,6 +390,7 @@ func (s *Service) subnetHAView(ctx context.Context, body M) (M, error) {
 
 func (a *subnetHARuntime) observe(e *monitorEvents, at int64, v subnetHAStatus, snap M, probe string) {
 	prefix := v.Prefix
+	a.recordHA(at, v, probe, false)
 	if v.State == "unavailable" || v.State == "offline" {
 		return
 	}
@@ -391,8 +423,8 @@ func (a *subnetHARuntime) observe(e *monitorEvents, at int64, v subnetHAStatus, 
 	e.update(at, "ha_backup_down", prefix, prefix, peer == nil || !gb(peer, "Online"), false)
 	if probe != "" {
 		a.results[prefix] = subnetHAResult{v.Active, probe, at}
-		if probe == "echo" || probe == "timeout" {
-			e.update(at, "ha_probe", prefix, prefix, probe == "timeout", false)
+		if ok, known := haOutcome(probe); known {
+			e.update(at, "ha_probe", prefix, prefix, !ok, false)
 		}
 	}
 }

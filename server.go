@@ -764,6 +764,8 @@ func (a *App) doGet(r *http.Request) reply {
 		return rp
 	case path == "/api/devices":
 		data, err = svc.devices.list(nil)
+	case path == "/api/lan-auto":
+		data, err = svc.segmentReport()
 	case path == "/api/native", path == "/api/egress", path == "/api/lan-segments", path == "/api/lan-devices", path == "/api/updates", path == "/api/uninstall-plan":
 		bridges := query["bridge"]
 		if len(bridges) == 0 {

@@ -342,3 +342,26 @@ test('Linux wizard picks approved clients and online exits, edits profiles and e
  assert.equal(await form.locator('[data-profile-next]').textContent(),'');
  assert.deepEqual(state.calls,['view']);
 });
+
+test('profile file import validates before replacing the draft and previews all clients',async t=>{
+ const {p}=await fixture(t,370,'en',{exit_host:{netns:false,tun:true}});
+ const form=p.locator('#exit-profiles');
+ await form.locator('..').locator('summary').click();
+ const plan={interface:'enp1s0',lan:'192.168.10.0/24',router:'192.168.10.1',profiles:[
+  {client:'192.168.10.11',members:['192.168.10.12'],gateway:'192.168.10.240',exit:'100.64.3.1'},
+  {client:'192.168.10.13',gateway:'192.168.10.241',exit:'100.64.3.2'}]};
+ const file=obj=>form.locator('[data-profile-file]').setInputFiles({name:'exit-profiles.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(obj))});
+ await file(plan);
+ const rows=form.locator('[data-profile-review] tbody tr');
+ await rows.last().waitFor();
+ assert.equal(await rows.count(),3);
+ const original=await form.locator('[name=profiles]').inputValue();
+ await file({...plan,unexpected:'x'});
+ await form.locator('[data-profile-status]').filter({hasText:'16 KiB'}).waitFor();
+ assert.equal(await form.locator('[name=profiles]').inputValue(),original);
+ await file({...plan,profiles:[plan.profiles[0],plan.profiles[0]]});
+ await form.locator('[data-profile-status]').filter({hasText:'line 2'}).waitFor();
+ assert.equal(await form.locator('[name=profiles]').inputValue(),original);
+ await form.locator('[data-profile-validate]').click();
+ assert.equal(await rows.count(),3);
+});

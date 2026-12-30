@@ -2,15 +2,17 @@ const {test,before,after}=require('node:test');
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const {chromium}=require('playwright');
-const web=path.resolve(__dirname,'../web'),origin='http://map.test';
+const web=path.resolve(__dirname,'../web'),origin='https://map.test';
 let browser;
 before(async()=>{browser=await chromium.launch({channel:process.env.TSK_CHROMIUM_CHANNEL})});
 after(async()=>{await browser?.close()});
 
-async function fixture(t,width,lang){
+async function fixture(t,width,lang,owner=false){
  const p=await browser.newPage({viewport:{width,height:900},colorScheme:lang==='ru'?'dark':'light'});
  p.setDefaultTimeout(5000);
- const state={epoch:'one',calls:[],remote:[],errors:[],mode:'ok'};
+ const state={epoch:'one',calls:[],remote:[],errors:[],mode:'ok',controller:0};
+ const server='https://control.example.org';
+ if(owner)await p.addInitScript(server=>localStorage.setItem('ts-panel-admin-v1',JSON.stringify({provider:'headscale',savedToken:'a'.repeat(48),control:server,server})),server);
  t.after(async()=>{await p.context().close();assert.deepEqual(state.errors,[])});
  p.on('pageerror',err=>state.errors.push(err.message));
  const peers=['100.64.1.1','100.64.1.2','127.0.0.1','100.64.1.4','100.64.1.5'].map((ip,i)=>({ID:'p'+i,HostName:'Device <img> '+i,Online:i!==3,Expired:i===4,TailscaleIPs:[ip]}));
@@ -24,17 +26,23 @@ async function fixture(t,width,lang){
   if(url.pathname==='/')return r.fulfill({path:path.join(web,'index.html')});
   if(url.pathname.startsWith('/static/'))return r.fulfill({path:path.join(web,url.pathname.slice(8))});
   switch(url.pathname){
-   case '/api/session':return send({version:'1.55.0',authenticated:true,configured:true,user:'fixture',csrf:'test'});
+   case '/api/session':return send({version:'1.55.0',authenticated:true,configured:true,user:'fixture',role:owner?'owner':undefined,csrf:'test'});
+   case '/api/admin':{
+    assert.ok(owner);
+    state.controller++;
+    assert.deepEqual(q.postDataJSON(),{action:'list',provider:'headscale',server,savedToken:'a'.repeat(48)});
+    return send({devices:[{ips:['100.64.1.1'],online:false,lastSeen:'2023-11-14T20:00:00Z'},{name:'controller-only',ips:['100.64.250.3'],online:true}]});
+   }
    case '/api/dashboard':return send({panel_version:'1.55.0',config:{port:8092,tun:'opkgtun0'},system:{},devices:{p0:{revision:"test"}},jobs:[],
-    tailscale:{monitor_epoch:state.epoch,online:true,backend_state:'Running',prefs:{},self:{ID:'self',HostName:'Test',TailscaleIPs:['100.64.1.6']},peers}});
+    tailscale:{monitor_epoch:state.epoch,online:true,backend_state:'Running',prefs:owner?{ControlURL:server}:{},self:{ID:'self',HostName:'Test',TailscaleIPs:['100.64.1.6']},peers}});
    case '/api/update-notices':return send({client:{status:'ok'},panel:{status:'ok'}});
    case '/api/monitor/history':{
     assert.equal(url.searchParams.get('period'),'paths');
-    return send({epoch:'one',from:'self',at:1700000000,partial:true,rows:state.localHistory||[],sites:state.sites,saved:state.saved,restored:state.saved?3:0});
+    return send({epoch:'one',from:'self',at:1700000000,partial:true,rows:state.localHistory||[],subnets:state.subnets,sites:state.sites,saved:state.saved,restored:state.saved?3:0});
    }
    case '/api/fleet':{
     state.remote.push('find');
-    const row={online:true,status:'ready',role:'admin',extras:{topology:true,activePath:true}};
+    const row={online:true,status:'ready',role:'admin',version:state.version,extras:{topology:true,activePath:true}};
     return send({self:{id:'self'},ready:true,realm:'network',peers:[{...row,id:'p0'},{...row,id:'p1',role:'view'},{...row,id:'p2',extras:undefined},{...row,id:'p3'},{...row,id:'p4'},{...row,id:'p5',status:'locked'},{...row,id:'p6',extras:{probe:true}},...(state.extra||[]).map(id=>({...row,id}))]});
    }
    case '/api/fleet-extra':{
@@ -42,7 +50,7 @@ async function fixture(t,width,lang){
     state.remote.push(q.postDataJSON());
     if(state.denied)return send({error:'denied'},403);
     const {source,params}=q.postDataJSON();
-    if(params.action==='history')return send({epoch:state.historyEpoch||'one',from:source,at:1700000000,rows:state.remoteHistory||[]});
+    if(['history','history-v2'].includes(params.action))return send({epoch:state.historyEpoch||'one',from:source,at:1700000000,rows:state.remoteHistory||[]});
     if(params.action==='ping')return send({epoch:'one',from:source,to:params.target,at:1700000000,ping:{state:'ok',ms:8.5,path:'derp'}});
     const rows=[{id:'p1',state:'direct'},{id:'p2',state:'idle'},{id:'secret',state:'direct'},{id:'p6',state:'bad'}];
     for(let i=7;i<=17;i++)rows.push({id:'p'+i,state:'derp'});
@@ -68,6 +76,33 @@ async function fixture(t,width,lang){
  await p.waitForSelector('[data-topo-id]');
  return {p,state};
 }
+test('Owner explicitly includes Headscale contacts for shared devices only',async t=>{
+ const {p,state}=await fixture(t,390,'en',true);
+ assert.equal(await p.isChecked('#topo-headscale'),false);
+ await p.click('#topo-history');
+ await p.getByText('No changes recorded in the available period.').waitFor();
+ assert.equal(state.controller,0);
+ await p.check('#topo-headscale');
+ await p.click('#topo-history');
+ await p.getByText(/Last contact with Headscale/).waitFor();
+ assert.match(await p.innerText('[data-log]'),/Router and controller disagree/);
+ assert.equal(state.controller,1);
+ assert.doesNotMatch(await p.innerText('#topo-history-body'),/controller-only|a{48}/);
+});
+test('Timeline merges confirmed remote recoveries and local prefix changes',async t=>{
+ const {p,state}=await fixture(t,390,'en');
+ state.version='13.8.0';
+ assert.equal(await p.locator('#topo-headscale').count(),0);
+ state.remoteHistory=[{at:1699999100,id:'p1',before:'online',after:'offline',recovered:1699999220}];
+ state.subnets=[{prefix:'10.3.0.0/24',at:1699999700,recovered:1699999820}];
+ await p.click('#topo-history');
+ await p.getByText('Subnet returned',{exact:false}).waitFor();
+ assert.equal(state.remote[1].params.action,'history-v2');
+ assert.match(await p.innerText('#topo-history-body'),/Reconnected/);
+ await p.selectOption('[data-kind]','recovered',{force:true});
+ assert.equal(await p.locator('.topo-event').count(),1);
+ assert.match(await p.innerText('[data-log]'),/2 min 0 s/);
+});
 test('Topology history groups duplicate losses, compares routers and signs out stale observers',async t=>{
  const {p,state}=await fixture(t,320,'en');
  const loss=(id,at)=>({id,at,before:'online',after:'offline'});

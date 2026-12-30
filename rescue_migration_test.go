@@ -64,8 +64,34 @@ func TestRescueWizard(t *testing.T) {
 	if e != nil || first["compatible"] != true || first["settings"] != 2 || first["programs"] != 1 || first["packages"].(M)["count"] != 2 {
 		t.Fatal(e, first)
 	}
+	entries := rescueIndex(report)
+	if len(entries) != 2 || entries[0].Name != "opt/etc/config/demo" || entries[1].Name != "opt/etc/demo/demo.conf" {
+		t.Fatalf("catalog: %v", entries)
+	}
 	if bytes.Contains(jsonBytes(first), []byte("secret")) || bytes.Contains(jsonBytes(first), []byte("private")) {
 		t.Fatal("status disclosed archive contents")
+	}
+	other := m
+	other.Model = "different"
+	plan, e := rescueWizard(vol, other, file, "", rescuePreview, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	chosen, e := rescueStage(vol, other, file, gs(plan, "revision"), rescuePortable, nil, []string{"2"})
+	if e != nil || chosen["selected"] != 1 || chosen["readback"] != true {
+		t.Fatal(e, chosen)
+	}
+	dir := filepath.Join(vol.root, gs(chosen, "destination"))
+	if _, e = os.Stat(filepath.Join(dir, entries[0].Name)); !os.IsNotExist(e) {
+		t.Fatal("unselected config written", e)
+	}
+	if b, e := os.ReadFile(filepath.Join(dir, entries[1].Name)); e != nil || string(b) != "secret" {
+		t.Fatal("selected config", e)
+	}
+	for _, bad := range [][]string{{}, {"0"}, {"1", "1"}, {"3"}, {"01"}, {"../demo"}} {
+		if _, e := rescueStage(vol, other, file, gs(plan, "revision"), rescuePortable, nil, bad); e == nil {
+			t.Fatal("accepted invalid selection", bad)
+		}
 	}
 	next := m
 	next.Created++
@@ -120,7 +146,7 @@ func TestRescueWizard(t *testing.T) {
 	if e != nil || restored["readback"] != true || restored["configsOnly"] != false {
 		t.Fatal(e, restored)
 	}
-	dir := filepath.Join(vol.root, gs(restored, "destination"))
+	dir = filepath.Join(vol.root, gs(restored, "destination"))
 	for _, p := range []string{"opt/bin/demo", "opt/lib/opkg/status", "opt/etc/demo/demo.conf", "entware-packages.tsv", "startup-config.txt"} {
 		if _, e := os.Stat(filepath.Join(dir, p)); e != nil {
 			t.Fatal(e)

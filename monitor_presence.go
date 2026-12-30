@@ -24,6 +24,7 @@ type visibilityEvent struct {
 	Seconds int64  `json:"seconds"`
 }
 type presenceLog struct {
+	subnets           subnetJournal
 	paths             pathJournal
 	extended          bool
 	active            map[string]visibilityState
@@ -48,6 +49,7 @@ func peerState(at int64, p M) string {
 }
 
 func (j *presenceLog) interrupt(reason string) {
+	j.subnets.reset()
 	if j.active != nil {
 		j.gaps++
 	}

@@ -43,3 +43,22 @@ func TestGatewayPreflightUsesValidatedPlan(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestAllGatewaysPreflight(t *testing.T) {
+	c, err := readConfig(strings.NewReader(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Profiles = append(c.Profiles[:1], c.Profiles[0])
+	calls := 0
+	err = checkPlan(c, func(c config, p profile) error {
+		calls++
+		if calls == 2 {
+			return os.ErrExist
+		}
+		return nil
+	})
+	if calls != 2 || err == nil || !strings.Contains(err.Error(), c.Profiles[1].Gateway.String()) {
+		t.Fatal(calls, err)
+	}
+}

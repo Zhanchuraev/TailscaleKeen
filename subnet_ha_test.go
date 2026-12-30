@@ -10,7 +10,7 @@ import (
 func haSetup() (M, M, subnetHARule, M) {
 	snap := eventsFixture(M{"ID": "p1", "Online": true, "TailscaleIPs": []string{"100.64.0.2"}}, M{"ID": "p2", "Online": true, "TailscaleIPs": []string{"100.64.0.3"}})
 	gm(snap, "prefs")["ControlURL"] = "https://test.invalid"
-	r := subnetHARule{"10.12.0.0/24", "p1", "p2", "10.12.0.4", true}
+	r := subnetHARule{"10.12.0.0/24", "p1", "p2", "10.12.0.4", true, 0}
 	row := M{"prefix": r.Prefix, "source": "peer", "via": "p1", "online": true, "primary": true, "installed": true}
 	return snap, M{"complete": true, "routes": []M{row}}, r, row
 }
@@ -25,7 +25,9 @@ func TestSubnetHATargets(t *testing.T) {
 		{r.Prefix, "10.12.1.1", true, false}, {r.Prefix, "", true, false},
 		{r.Prefix, r.Target, true, true}, {r.Prefix, "", false, true},
 		{"0.0.0.0/0", "", false, false}, {"10.12.0.2/24", "", false, false}, {"100.64.0.0/10", "", false, false},
-		{"fd00:1::/64", "", false, true}, {"fd00:1::/64", "fd00:1::2", true, false},
+		{"fd00:1::/64", "", false, true}, {"fd00:1::/64", "fd00:1::2", true, true},
+		{"fd00:1::/64", "fd00:1::", true, false}, {"fd00:1::/64", "fd00:1::1%lo", true, false},
+		{"fd00:1::/64", "fd00:2::1", true, false}, {"fd7a:115c:a1e0::/64", "fd7a:115c:a1e0::1", true, false},
 	} {
 		x := r
 		x.Prefix = q.prefix

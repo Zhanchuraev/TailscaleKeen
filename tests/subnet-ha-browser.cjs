@@ -34,7 +34,7 @@ async function fixture(t,width,lang){
      if(b.action==='test')Object.assign(state.rule,{state:'backup',active:'p1',last:{at:17000,state:'echo',owner:'p1'}});
      if(b.action==='remove')state.rule=null;
     }
-    return send({epoch:'one',revision:'rev',rules:state.rule?[state.rule]:[],limit:16,complete:true,choices:[{prefix:'10.0.0.0/24',via:'p0',primary:true}]});
+    return send({epoch:'one',revision:'rev',rules:state.rule?[state.rule]:[],limit:16,complete:true,choices:[{prefix:state.prefix||'10.0.0.0/24',via:'p0',primary:true}]});
    }
    default:return send({},404);
   }
@@ -80,6 +80,32 @@ for(const [width,lang] of [[320,'ru'],[390,'en'],[1280,'ru']])test('subnet HA mo
  await row.locator('[data-ha-remove]').click();
  await row.waitFor({state:'detached'});
  assert.deepEqual(state.calls[2],{epoch:'one',revision:'rev',prefix:'10.0.0.0/24',action:'remove'});
+});
+test('IPv6 TCP probes require an explicit port and preserve manual operation',async t=>{
+ const {p,state}=await fixture(t,390,'en');
+ state.prefix='fd00:1::/64';
+ await p.click('[data-ha-refresh]');
+ await p.waitForSelector('#ha-msg:empty',{state:'attached'});
+ await p.click('[data-ha-add]');
+ const form=p.locator('#ha-form');
+ await form.locator('[name=prefix]').selectOption(state.prefix,{force:true});
+ await form.locator('[name=backup]').selectOption('p1',{force:true});
+ await form.locator('[name=target]').fill('fd00:1::2');
+ await form.locator('[name=protocol]').selectOption('tcp',{force:true});
+ await form.locator('[name=same]').check();
+ await form.locator('button[type=submit]').click();
+ assert.equal(state.calls.length,0);
+ await form.locator('[name=port]').fill('443');
+ await form.locator('button[type=submit]').click();
+ await p.locator('.ha-row').waitFor();
+ assert.match(await p.innerText('.ha-row'),/\[fd00:1::2\]:443 · TCP/);
+ assert.equal(state.calls[0].auto,false);
+ assert.equal(state.calls[0].port,'443');
+ Object.assign(state.rule,{watch:{switched:1100,observed:1220,from:'p1',to:'p0',checked:1220,result:'connected',route:{since:940,recovered:1100}}});
+ await p.click('[data-ha-refresh]');
+ await p.getByText(/After failover.*TCP connected/).waitFor();
+ assert.match(await p.innerText('.ha-row'),/2 min 40 s/);
+ assert.equal(state.calls.length,1);
 });
 test('failed save preserves subnet HA draft without replay',async t=>{
  const {p,state}=await fixture(t,990,'en');

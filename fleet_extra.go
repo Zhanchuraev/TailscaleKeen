@@ -179,7 +179,7 @@ func (c fleetExtraCommand) valid() bool {
 	case "packages":
 		return hubPackageRequest(c.Params)
 	case "topology":
-		return len(c.Params) == 1 && (c.Params["action"] == "paths" || c.Params["action"] == "history") || c.measuresPath()
+		return len(c.Params) == 1 && (c.Params["action"] == "paths" || c.Params["action"] == "history" || c.Params["action"] == "history-v2") || c.measuresPath()
 	case "probe":
 		host := gs(c.Params, "host")
 		return len(c.Params) == 2 && (gs(c.Params, "action") == "head" || gs(c.Params, "action") == "sample") && host != "" && len(host) <= 253 && siteDomain(host) == host && proxyWebName(host) == host
@@ -226,8 +226,8 @@ func (s *Service) runFleetExtra(ctx context.Context, snap M, source string, c fl
 		if !rights.Topology {
 			return &fleetExtraResult{Error: "denied"}
 		}
-		if c.Params["action"] == "history" {
-			data = s.pathHistory(snap, source, time.Now().Unix())
+		if c.Params["action"] == "history" || c.Params["action"] == "history-v2" {
+			data = s.pathHistoryWithRecovery(snap, source, time.Now().Unix(), c.Params["action"] == "history-v2")
 			break
 		}
 		if c.measuresPath() {
@@ -401,7 +401,7 @@ func (s *Service) fleetExtraView(ctx context.Context, p M) (any, error) {
 	switch out.Error {
 	case "":
 		if cmd.Kind == "topology" {
-			if cmd.Params["action"] == "history" {
+			if cmd.Params["action"] == "history" || cmd.Params["action"] == "history-v2" {
 				return decodePathHistory(out.Data, after, id, time.Now().Unix())
 			}
 			if cmd.measuresPath() {

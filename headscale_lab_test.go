@@ -164,7 +164,7 @@ func TestIsolatedHeadscale(t *testing.T) {
 				second = idOf(p)
 			}
 		}
-		r := subnetHARule{"10.96.5.0/24", first, second, "10.96.5.9", true}
+		r := subnetHARule{"10.96.5.0/24", first, second, "10.96.5.9", true, 0}
 		v := r.inspect(snap, s.monitorRoutes(snap))
 		if v.State != map[string]string{"ha-before": "primary", "ha-after": "backup"}[step] {
 			t.Fatal("owner", v.State, v.Issues)

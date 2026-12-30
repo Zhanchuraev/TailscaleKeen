@@ -205,13 +205,21 @@ func (a *adminAPI) manageAuth(q adminRequest) (any, error) {
 	}
 	seen := map[string]bool{}
 	eligible := false
+	var old adminAuthMeta
+	replacementOK := false
 	for _, key := range data.Keys {
 		if !adminCloudID.MatchString(key.ID) || seen[key.ID] {
 			return nil, errAdminInvalid
 		}
 		seen[key.ID] = true
-		if key.ID == q.ID && key.Kind == "auth" && !key.Invalid && key.Revoked == "" {
-			eligible = true
+		if key.Kind == "auth" && !key.Invalid && key.Revoked == "" {
+			if key.ID == q.ID {
+				eligible, old = true, key
+			}
+			if key.ID == q.ReplacementID && key.ID != q.ID {
+				exp, e := time.Parse(time.RFC3339, key.Expires)
+				replacementOK = e == nil && exp.After(time.Now())
+			}
 		}
 	}
 	rev := policyRevision(M{"keys": data.Keys})
@@ -227,7 +235,15 @@ func (a *adminAPI) manageAuth(q adminRequest) (any, error) {
 		}
 		return a.authDetails(path, q.ID)
 	}
+	// Bind the second confirmation to this account and old key metadata,
+	// without persisting or returning the replacement secret again.
+	proof := func(id string) string {
+		return policyRevision(M{"purpose": "auth-replacement", "session": q.policyCtx.session, "token": a.token, "old": old, "new": id})
+	}
 	if q.Action == "authRevoke" {
+		if (q.ReplacementID != "" || q.RotationProof != "") && (!replacementOK || q.RotationProof != proof(q.ReplacementID)) {
+			return nil, errAdminConflict
+		}
 		if !eligible {
 			return nil, errAdminRequest
 		}
@@ -254,7 +270,11 @@ func (a *adminAPI) manageAuth(q adminRequest) (any, error) {
 	if !adminCloudID.MatchString(issued.ID) || seen[issued.ID] || !strings.HasPrefix(issued.Key, "tskey-auth-") || !validAdminToken(issued.Key) {
 		return nil, errAdminUnknown
 	}
-	return M{"id": issued.ID, "issued": issued.Key}, nil
+	result := M{"id": issued.ID, "issued": issued.Key}
+	if eligible {
+		result["rotationProof"] = proof(issued.ID)
+	}
+	return result, nil
 }
 
 func (a *adminAPI) devicePosture(id string) (any, error) {

@@ -88,6 +88,16 @@ func (p profile) name() string {
 	return fmt.Sprintf("tsk-%x", a)
 }
 
+// Do not create the first namespace until every gateway passes preflight.
+func checkPlan(c config, check func(config, profile) error) error {
+	for _, p := range c.Profiles {
+		if err := check(c, p); err != nil {
+			return fmt.Errorf("gateway %s: %w", p.Gateway, err)
+		}
+	}
+	return nil
+}
+
 func execute(args []string) error {
 	if !(len(args) == 2 && (args[0] == "check" || args[0] == "preflight" || args[0] == "run-all") || len(args) == 3 && args[0] == "run") {
 		return fmt.Errorf("usage: exit-profiles check FILE | exit-profiles preflight FILE | exit-profiles run FILE GATEWAY_IP | exit-profiles run-all FILE")
@@ -118,12 +128,12 @@ func execute(args []string) error {
 			return launch(ctx, c, p)
 		}
 	}
-	if args[0] == "preflight" {
-		for _, p := range c.Profiles {
-			if e := inspectHost(c, p); e != nil {
-				return fmt.Errorf("gateway %s: %w", p.Gateway, e)
-			}
+	if args[0] == "preflight" || args[0] == "run-all" {
+		if e := checkPlan(c, inspectHost); e != nil {
+			return e
 		}
+	}
+	if args[0] == "preflight" {
 		fmt.Println("Local prerequisites found. No traffic sent. Verify DHCP exclusions, switch support and Exit Node access before assigning gateways.")
 		return nil
 	}

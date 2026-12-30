@@ -7,7 +7,8 @@ const panelSubnetHA=(()=>{
   conflict:t('Пересечение маршрутов','Route conflict'),missing:t('Нет активного маршрута','No active route'),
   unexpected:t('Выбран другой узел','Unexpected router'),absent:t('Нет записи в таблице 52','Missing from table 52'),
   down:t('Маршрутизатор не в сети','Router offline'),primary:t('На основном','On primary'),backup:t('На резервном','On standby'),
-  echo:t('Получен ответ','Echo reply'),timeout:t('Нет ответа ICMP','No ICMP reply'),unsupported:t('Проверка недоступна','Check unavailable'),
+  echo:t('Получен ответ','Echo reply'),timeout:t('Истекло время ожидания','Timed out'),unsupported:t('Проверка недоступна','Check unavailable'),
+  connected:t('TCP-соединение установлено','TCP connected'),refused:t('Порт отклонил соединение','Connection refused'),skipped:t('Проверка пропущена','Check skipped'),
   error:t('Ошибка проверки','Probe failed')
  };
  const warnings={
@@ -70,6 +71,22 @@ const panelSubnetHA=(()=>{
    if(valid(s)){s.pending=null;s.at=performance.now();s.saving=false;s.root.removeAttribute('aria-busy');if(form)form.disabled=false}
   }
  }
+ const probeLabel=r=>r.target?(r.port?`${r.target.includes(':')?'['+r.target+']':r.target}:${r.port} · TCP`:r.target+' · ICMP'):'—';
+ function watch(m,r){
+  const w=r.watch;
+  if(!w)return '';
+  const when=at=>new Date(at*1000).toLocaleString(panelLocale);
+  const period=(name,p)=>{
+   if(!p?.since)return '';
+   const seconds=Math.max(0,(p.recovered||w.observed)-p.since);
+   const time=seconds>=60?Math.floor(seconds/60)+t(' мин',' min')+' '+seconds%60:seconds;
+   return `<small>${name} · ${E(when(p.since))} → ${p.recovered?E(when(p.recovered)):t('на момент замера','as of last sample')} · ${time}${t(' с',' s')}</small>`;
+  };
+  const changed=w.switched?`<small>${E(when(w.switched))} · ${E(name(m,w.from))} → ${E(name(m,w.to))}</small>`:'';
+  const checked=w.checked?E(when(w.checked))+' · '+E(states[w.result]||'—'):t('Ожидает проверки','Awaiting test');
+  return changed+(changed&&r.target?`<small>${t('После переключения','After failover')} · ${checked}</small>`:'')+
+   period(t('Сбой маршрута','Route interruption'),w.route)+period(t('Сбой проверки','Probe interruption'),w.service);
+ }
  function paint(s){
   const m=peers(),{root,value:v}=s;
   const rows=v.rules.map((r,i)=>{
@@ -81,7 +98,7 @@ const panelSubnetHA=(()=>{
      ${(r.issues||[]).map(k=>`<small class="fleet-warning">${E(warnings[k]||k)}</small>`).join('')}</div>
     <div><b>${t('Основной','Primary')}</b>${status(m,r.primary,r.primary_visible)}</div>
     <div><b>${t('Резервный','Standby')}</b>${status(m,r.backup,r.backup_visible)}</div>
-    <div><b>${t('Контрольный адрес','Probe address')}</b>${E(r.target||'—')}${r.auto?`<small>${t('Раз в минуту','Every minute')}</small>`:''}${last}</div>
+    <div><b>${t('Контрольный адрес','Probe address')}</b>${E(probeLabel(r))}${r.auto?`<small>${t('Раз в минуту','Every minute')}</small>`:''}${last}${watch(m,r)}</div>
     <div class="ha-actions">${r.target?`<button data-ha-test="${i}" class="secondary" ${ready?'':'disabled'}>${t('Проверить','Test')}</button>`:''}
     <button class="text-link" data-ha-remove="${i}">${t('Удалить','Remove')}</button></div>
    </article>`;
@@ -104,7 +121,7 @@ const panelSubnetHA=(()=>{
   for(const b of root.querySelectorAll('[data-ha-edit]'))b.onclick=()=>edit(s,v.rules[b.dataset.haEdit]);
   for(const b of root.querySelectorAll('[data-ha-test]'))b.onclick=()=>{
    const r=v.rules[b.dataset.haTest];
-   if(confirm(t('Отправить один ICMP-запрос через Tailscale к ','Send one ICMP probe through Tailscale to ')+r.target+'?'))void load(s,{action:'test',prefix:r.prefix});
+   if(confirm(t('Проверить через активный маршрут Tailscale адрес ','Test via the active Tailscale route to ')+probeLabel(r)+'?'))void load(s,{action:'test',prefix:r.prefix});
   };
   for(const b of root.querySelectorAll('[data-ha-remove]'))b.onclick=()=>{
    const r=v.rules[b.dataset.haRemove];
@@ -125,16 +142,18 @@ const panelSubnetHA=(()=>{
   $('#ha-list',s.root).hidden=true;
   f.innerHTML=`<form id="ha-form"><fieldset><div class="ha-grid">
    ${input('prefix',t('Подсеть','Subnet'),opts((r?[r.prefix]:[...groups.keys()].filter(k=>!v.rules.some(i=>i.prefix===k))).map(k=>[k,k]),r?.prefix))}
-   <label>${t('Адрес устройства для проверки · необязательно','Probe address · optional')}<input name="target" placeholder="192.168.10.1" maxlength="15" value="${E(r?.target)}" autocomplete="off"></label>
+   <label>${t('Адрес устройства для проверки · необязательно','Probe address · optional')}<input name="target" placeholder="192.168.10.1" maxlength="45" value="${E(r?.target)}" autocomplete="off"></label>
    ${input('primary',t('Основной маршрутизатор','Primary router'),'')}
    ${input('backup',t('Резервный маршрутизатор','Standby router'),'')}
+   <label>${t('Проверка','Probe')}<select name="protocol">${opts([['icmp','ICMP'],['tcp','TCP']],r?.port?'tcp':'icmp')}</select></label>
+   <label data-ha-port>${t('Порт TCP','TCP port')}<input type="number" min="1" max="65535" step="1" inputmode="numeric" name="port" value="${E(r?.port||'')}"></label>
    </div><p class="mon-note" data-ha-tip></p>
-   <label class="ha-checkbox"><input type="checkbox" name="auto" ${r?.auto?'checked':''}>${t('Отправлять один ICMP-запрос в минуту на указанный IPv4 через активный туннель','Send one ICMP request per minute to the selected IPv4 through the active tunnel')}</label>
+   <label class="ha-checkbox"><input type="checkbox" name="auto" ${r?.auto?'checked':''}>${t('Проверять адрес раз в минуту через действующий маршрут, включая проверку после переключения','Test every minute via the active route, including after failover')}</label>
    <label class="ha-checkbox"><input type="checkbox" required name="same">${t('Оба роутера подключены к одной и той же сети на одной площадке','Both routers reach the same network at the same site')}</label>
    <p class="mon-note">${t('Разные площадки с одинаковыми адресами не объединяйте. Роли нужны для наблюдения. Приоритеты сервера и маршруты не изменятся.','Do not combine unrelated sites with identical addresses. Roles are for monitoring. Server priorities and routes remain unchanged.')}</p>
    <div class="mon-controls"><button type="submit">${t('Сохранить','Save')}</button><button type="button" class="secondary" data-ha-cancel>${t('Отмена','Cancel')}</button></div>
    </fieldset></form>`;
-  const form=$('#ha-form',f),{prefix,primary,backup,target,auto,same}=form.elements;
+  const form=$('#ha-form',f),{prefix,primary,backup,target,auto,same,protocol,port}=form.elements;
   prefix.disabled=!!r;
   const tip=$('[data-ha-tip]',f);
   function options(){
@@ -145,14 +164,17 @@ const panelSubnetHA=(()=>{
     el.disabled=!prefix.value;
    }
    const ipv6=prefix.value.includes(':');
-   target.disabled=auto.disabled=ipv6;if(ipv6){target.value='';auto.checked=false}
+   target.placeholder=ipv6?'fd00:1::1':'192.168.10.1';
    same.checked=false;
-   tip.textContent=owner?t('Сейчас сеть обслуживает ','Currently served by ')+name(m,owner):t('Сервер выбирает активный узел. Для IPv6 доступно только наблюдение за маршрутом.','The controller elects the active router. IPv6 supports passive monitoring only.');
+   tip.textContent=owner?t('Сейчас сеть обслуживает ','Currently served by ')+name(m,owner):t('Сервер выбирает активный узел.','The controller elects the active router.');
    validate();
   }
   function validate(){
    backup.setCustomValidity(backup.value&&backup.value===primary.value?t('Выберите другой узел','Choose another router'):'');
-   target.required=auto.checked;
+   const tcp=protocol.value==='tcp';
+   $('[data-ha-port]',f).hidden=port.disabled=!tcp;
+   port.required=tcp;
+   target.required=auto.checked||tcp;
   }
   prefix.onchange=options;options();
   form.onchange=validate;
@@ -160,7 +182,9 @@ const panelSubnetHA=(()=>{
   form.onsubmit=e=>{
    e.preventDefault();
    if(!form.reportValidity())return;
-   void load(s,{action:'set',prefix:prefix.value,primary:primary.value,backup:backup.value,target:target.value.trim(),auto:auto.checked,same_site:same.checked});
+   const settings={action:'set',prefix:prefix.value,primary:primary.value,backup:backup.value,target:target.value.trim(),auto:auto.checked,same_site:same.checked};
+   if(protocol.value==='tcp')settings.port=String(port.valueAsNumber);
+   void load(s,settings);
   };
  }
  return {mount,reset,tick,leave};

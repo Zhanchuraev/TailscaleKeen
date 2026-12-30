@@ -286,7 +286,8 @@ const panelMonitor=(()=>{
   ha_switch:t('Смена маршрутизатора','Router change'),
   ha_standby:t('Подсеть на резервном узле','Subnet on standby'),
   ha_backup_down:t('Второй узел недоступен','Other router unavailable'),
-  ha_probe:t('Адрес проверки не ответил','Probe address did not respond'),
+  ha_probe:t('Не удалось подтвердить доступность адреса или порта','Probe address or port unavailable'),
+  peer_unstable:t('Нестабильное подключение · от трёх обрывов за час','Unstable connection · three or more drops in an hour'),
   dns:t('Разрешение имён DNS','DNS resolution'),
   wan_pressure:t('Снижение трафика при высокой нагрузке или температуре','Traffic fell with high load or temperature'),
   magic:'MagicDNS',mtu:t('MTU туннеля','Tunnel MTU'),derp:'DERP',
@@ -311,7 +312,7 @@ const panelMonitor=(()=>{
   const alerts=historyAlerts(),log=historyData?.events||[],health=panelRecovery.alerts(data.recovery);
   function row(event){
    const ok=event.state==='recovered';
-   const label=event.state==='changed'?t('Переключение','Switched'):ok?t('Восстановлено','Resolved'):['key_soon','rss_growth'].includes(event.kind)?t('Предупреждение','Warning'):
+   const label=event.state==='changed'?t('Переключение','Switched'):ok?t('Восстановлено','Resolved'):['key_soon','rss_growth','peer_unstable'].includes(event.kind)?t('Предупреждение','Warning'):
     event.kind==='key_expired'?t('Ключ истёк','Key expired'):event.kind==='peer'||event.kind==='self'?t('Не в сети','Offline'):
     event.kind==='route'?t('Маршрут потерян','Route lost'):t('Сбой','Problem');
    return '<div class="mon-event" role="listitem"><time>'+date(event.at)+'</time><span>'+E(incidentName(event))+'</span>'+
@@ -334,6 +335,7 @@ const panelMonitor=(()=>{
   return `<section id="mon-presence" hidden><h2>${t('История видимости устройств','Device visibility history')}</h2>
    <p class="mon-note">${t('Два последовательных минутных замера подтверждают изменение. Указано время первого из них и длительность предыдущего наблюдаемого состояния. Исчезновение из списка возможно при смене прав видимости. Эти события не подтверждают вход или выход из аккаунта.','Changes require two consecutive minute samples. Times show the first of the two and the previous observed duration. Permissions can hide devices. These events cannot confirm account sign-in or sign-out.')}</p>
    <p class="mon-note" id="presence-coverage"></p>
+   <details id="availability-subnets" hidden><summary></summary><p class="mon-note"></p><div></div></details>
    <div class="topo-filters">
     <input id="presence-query" type="search" class="search" maxlength="160" placeholder="${t('Имя или код узла','Name or node code')}" aria-label="${uiText('Поиск')}">
     <select id="presence-node" aria-label="${t('История узла','Node history')}"><option value="">${t('Все узлы','All nodes')}</option></select>
@@ -350,6 +352,20 @@ const panelMonitor=(()=>{
    <div id="presence-actions" class="actions"><button type="button" id="presence-back">${t('Назад','Back')}</button>
     <span id="presence-total"></span><button type="button" id="presence-next">${t('Далее','Next')}</button></div></section>`;
  }
+ function paintSubnets(from){
+  const view=historyData.availability,section=$('#availability-subnets');
+  section.hidden=!view;
+  if(!view)return;
+  const list=view.subnets.filter(g=>g.at>=from||g.recovered>=from||(!g.interrupted&&!g.recovered));
+  const labels={hidden:t('Узел исчез из списка','Router no longer listed'),withdrawn:t('Маршрут больше не виден','Route no longer visible'),offline:t('Маршрутизатор не в сети','Router offline'),expired:t('Ключ истёк','Key expired')};
+  $('summary',section).textContent=t('Исчезновение и возврат подсетей','Subnet interruptions and recovery')+' · '+list.length;
+  $('p',section).textContent=[t('Активные частные маршруты за 7 дней в памяти роутера. Смена узла без перерыва не считается сбоем.','Active private routes in router memory over 7 days. Seamless failover does not count as an outage.'),
+   view.tracking?'':t('Наблюдение приостановлено. Проверьте приём подсетей и полноту списка.','Monitoring paused. Check route acceptance and peer list completeness.'),
+   view.omitted?t('Вытеснено записей','Evicted records')+' · '+view.omitted:''].filter(Boolean).join(' ');
+  replace($('div',section),list.map(g=>`<div class="mon-event"><time>${date(g.at)}</time><span>${E(g.prefix)}<small>${E(labels[g.reason]||'—')}</small></span>
+   <span>${g.recovered?t('Возврат','Restored')+' · '+date(g.recovered):g.interrupted?t('Наблюдение прервано','Observation interrupted'):t('Ещё недоступна','Still unavailable')}</span>
+   <small>${g.interrupted?'—':elapsed((g.recovered||historyData.presence.last)-g.at)}</small></div>`).join(''));
+ }
  function paintPresence(){
   const p=historyData?.presence,section=$('#mon-presence');
   if(!section)return;
@@ -358,6 +374,14 @@ const panelMonitor=(()=>{
   const size=20,kinds=visibilityLabels(),q=$('#presence-query').value.toLowerCase().trim(),kind=$('#presence-kind').value;
   const extended=!!historyData.archive?.events,days=Number($('#presence-range').value)||(extended?30:7);
   const from=historyData.server_time-days*86400;
+  paintSubnets(from);
+  const losses=new Map((historyData.availability?.losses||[]).map(r=>[r.node+'@'+r.at,r]));
+  const result=r=>{
+   const gap=losses.get(r.node+'@'+r.at);
+   if(!gap)return r.seconds?E(kinds[r.before]||'—')+' · '+elapsed(r.seconds):'—';
+   if(gap.recovered)return t('Восстановлено','Restored')+' · '+date(gap.recovered)+' · '+elapsed(gap.recovered-r.at);
+   return gap.open?t('Не в сети','Offline')+' · '+elapsed(p.last-r.at):t('Время восстановления неизвестно','Recovery time unknown');
+  };
   const picker=$('#presence-node'),names=new Map();
   for(const item of p.rows)if(!names.has(item.node))names.set(item.node,item.name||item.node);
   const only=names.has(picker.value)?picker.value:'';
@@ -408,7 +432,7 @@ const panelMonitor=(()=>{
    p.omitted?t('Вытеснено записей','Evicted records')+' · '+p.omitted:'',state[p.state]].filter(Boolean).join(' · ');
   replace($('#presence-list'),shown.length?shown.map(r=>`<div class="mon-event" role="listitem"><time>${date(r.at)}</time>
    <span>${r.name?' <bdi>'+E(r.name)+'</bdi> · ':''}${E(r.node)}</span><span>${E(kinds[r.kind])}${r.kind==='appeared'?' · '+E(kinds[r.after]):''}</span>
-   <small>${r.seconds?E(kinds[r.before]||'—')+' · '+elapsed(r.seconds):'—'}</small></div>`).join(''):`<p class="mon-note">${t('Нет подходящих событий.','No matching events.')}</p>`);
+   <small>${result(r)}</small></div>`).join(''):`<p class="mon-note">${t('Нет подходящих событий.','No matching events.')}</p>`);
   $('#presence-actions').hidden=rows.length<=size;
   $('#presence-back').disabled=!presenceOffset;$('#presence-next').disabled=presenceOffset+size>=rows.length;
   $('#presence-total').textContent=`${presenceOffset+1}–${presenceOffset+shown.length} / ${rows.length}`;

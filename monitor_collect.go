@@ -168,6 +168,7 @@ func (s *Service) monitorHistoryView(period string) (M, error) {
 	v := h.view(now, period, span, step)
 	v["memory_watch"] = h.memory.view(now.Unix())
 	v["presence"] = h.presence.view(now.Unix())
+	v["availability"] = h.presence.availability(now.Unix())
 	v["archive"] = h.archive.view()
 	m.historyMu.Unlock()
 	v["epoch"] = monitorEpoch(snap)

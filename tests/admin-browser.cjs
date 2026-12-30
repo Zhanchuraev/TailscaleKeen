@@ -1305,6 +1305,79 @@ test('Tenant console keeps lock local and destination password out of persistent
  await clean(page);
 });
 
+test('Multi-device cleanup binds preview to all devices, defers writes and confirms once',async t=>{
+ const app=await fixture(t,{width:320,lang:'ru',role:'owner'}),{page,data,calls}=app;
+ data.devices[0].approved=['8.8.8.8/32'];
+ data.devices.push({...sample,id:'43',name:'router <img>',ips:['100.64.1.2'],approved:['1.1.1.1/32']});
+ const jobs=data.devices.map(d=>({kind:'cleanup',name:d.name,id:d.id,beforeCount:2,afterCount:1,removed:d.approved}));
+ app.guard=async(body,r,send)=>{
+  if(body.action==='list')return false;
+  await send(body.action==='carePreview'?{jobs,total:2,expect:'proof'}:body.action==='careEnable'?{scheduled:2}:{kind:''});
+  return true;
+ };
+ await connect(app);
+ await page.click('#admin-care');await page.click('.admin-care details summary');
+ await page.check('[data-care-extra]:enabled');await page.click('#care-preview');
+ await page.waitForSelector('#care-batch-apply');
+ assert.equal(await page.isDisabled('#care-batch-apply'),true);await fits(page);
+ assert.equal(await page.locator('#admin-editor img').count(),0);
+ assert.equal(calls.at(-1).action,'carePreview');assert.deepEqual([...calls.at(-1).careNodes].sort(),['42','43']);
+ assert.equal(calls.at(-1).id,undefined);
+ await page.check('#care-batch-confirm');await page.click('#care-batch-apply');
+ await page.waitForSelector('#care-preview');
+ const apply=calls.find(c=>c.action==='careEnable');
+ assert.equal(apply.careConsent,true);assert.equal(apply.expect,'proof');assert.deepEqual(apply.careNodes,calls[2].careNodes);
+});
+test('Auth replacement confirms old key after saving the secret and rereads metadata',async t=>{
+ const app=await fixture(t,{role:'owner',width:320,saving:true}),{page,calls}=app;
+ let issued=false;
+ app.guard=async(body,r,send)=>{
+  if(body.action==='authKeys'){await send({keys:[{id:'one',keyType:'auth'},...(issued?[{id:'two',keyType:'auth'}]:[])],revision:issued?'after':'before'});return true}
+  if(body.action==='authIssue'){issued=true;await send({issued:'tskey-auth-one-time',id:'two',rotationProof:'binding'});return true}
+  if(body.action==='authRevoke'){await send({ok:true});return true}
+  return false;
+ };
+ await connect(app,true);await page.click('#admin-tenant');await page.selectOption('#tenant-kind','authKeys');
+ await page.click('#tenant-load');await page.click('#tenant-rotate-0');await page.check('#tenant-ack');
+ await page.click('#tenant-form button[type=submit]');await page.waitForSelector('#tenant-replacement-finish');await fits(page);
+ assert.ok(await page.isDisabled('#tenant-replacement-finish'));await page.check('#tenant-replacement-saved');
+ page.once('dialog',d=>d.dismiss());await page.click('#tenant-replacement-finish');assert.equal(calls.at(-1).action,'authIssue');
+ page.once('dialog',d=>d.accept());await page.click('#tenant-replacement-finish');await page.getByText('Old key revoked.').waitFor();
+ const revoke=calls.at(-1);assert.equal(revoke.action,'authRevoke');assert.equal(revoke.revision,'after');
+ assert.equal(revoke.id,'one');assert.equal(revoke.replacementId,'two');assert.equal(revoke.rotationProof,'binding');
+ assert.ok(!JSON.stringify(calls).includes('tskey-auth-one-time'));
+});
+test('Posture object supports multiple systems and client alerts in draft only',async t=>{
+ const app=await fixture(t,{width:320,role:'owner',saving:true}),{page,calls}=app;
+ const policy=JSON.stringify({grants:[],postures:{'posture:managed':{assertions:["node:os IN ['ios', 'linux']"],onFailure:{showAlerts:['warn-in-client'],endUserMessage:'Update'}}}});
+ app.guard=async(body,r,send)=>{
+  if(body.action==='cloudRead'){await send({mode:'database',policy,revision:'a'.repeat(32)});return true}
+  return false;
+ };
+ await connect(app,true);await page.click('#admin-cloud-policy');await page.click('#policy-posture');
+ await page.selectOption('#posture-select','0');assert.ok(await page.isChecked('[data-posture-os][value=linux]'));
+ assert.ok(await page.isChecked('#posture-alert'));await page.check('[data-posture-os][value=macos]');
+ await page.fill('#posture-message','Please update');await fits(page);await page.click('#posture-save');
+ const draft=JSON.parse(await page.inputValue('#policy-source')).postures['posture:managed'];
+ assert.deepEqual(draft.assertions,["node:os IN ['ios', 'linux', 'macos']"]);
+ assert.deepEqual(draft.onFailure,{showAlerts:['warn-in-client'],endUserMessage:'Please update'});
+ assert.deepEqual(calls.map(c=>c.action),['list','cloudRead']);
+});
+test('Deployment suggestions and local plan round trip never start a network',async t=>{
+ const app=await fixture(t,{role:'owner',width:320}),{page}=app;
+ await page.click('#deployment-panel > summary');await page.fill('#deploy-domain','office.example.org');
+ await page.click('#deploy-suggest');assert.equal(await page.inputValue('#deploy-name'),'hs-office');await fits(page);
+ await page.click('#deploy-build');await page.click('#deploy-out details:has(#deploy-check) > summary');
+ const file=await deploymentFile(page,'deploy-plan'),[plan]=JSON.parse(file);
+ assert.ok((await deploymentFile(page,'deploy-caddy')).includes('127.0.0.1:'+plan.port));
+ await page.click('#deploy-clear');
+ const upload=body=>page.setInputFiles('#deploy-plan-file',{name:'plan.json',mimeType:'application/json',buffer:Buffer.from(body)});
+ await upload(JSON.stringify([{...plan,password:'invalid'}]));await page.locator('#deploy-error:not(:empty)').waitFor();
+ assert.equal(await page.inputValue('#deploy-domain'),'');await upload(file);await page.locator('#deploy-plan-note:not(:empty)').waitFor();
+ assert.equal(await page.inputValue('#deploy-domain'),plan.domain);assert.equal(await page.inputValue('#deploy-slot'),String(plan.slot));
+ assert.deepEqual(app.calls,[]);await fits(page);
+});
+
 async function deploymentFile(page,id){
  const pending=page.waitForEvent('download');
  await page.click('#'+id);

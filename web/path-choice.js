@@ -32,7 +32,13 @@ const pathChoicePanel=(()=>{
    ${exits.map(p=>`<option value="${E(address(p))}">${E(p.HostName||p.DNSName||'')} · ${E(address(p))}</option>`).join('')}</select></label>`:''}`;
   return `<details><summary>${t('Разные Exit Node для клиентов LAN','Multiple Exit Nodes for LAN clients')}</summary>
    <p>${t('Для отдельного компьютера с Linux в вашей сети. Каждый профиль получит свой шлюз и отдельную регистрацию Tailscale.','For a separate Linux computer on your LAN. Each profile gets a gateway and a separate Tailscale identity.')}</p>
+   <p data-profile-host class="muted small" hidden></p>
    <form id="exit-profiles">
+    <div class="actions">
+     <button type="button" class="secondary" data-profile-open>${t('Открыть план JSON','Open JSON plan')}</button>
+     <input type="file" accept=".json,application/json" hidden data-profile-file>
+     <button type="button" class="secondary" data-profile-validate>${t('Проверить назначения','Review assignments')}</button>
+    </div>
     <h2>1. ${t('Подключение Linux','Linux connection')}</h2>
     <div class="form-grid">
     <label>${t('Проводной интерфейс Linux','Wired Linux interface')}<input name="parent" required maxlength="15" placeholder="enp2s0"></label>
@@ -56,6 +62,7 @@ const pathChoicePanel=(()=>{
      </div>
     </div>
     <p role="status" data-profile-status></p>
+    <div data-profile-review hidden></div>
     <label>${t('Строки плана','Plan rows')}<textarea name="profiles" required rows="3" maxlength="12288" placeholder="192.168.10.20,192.168.10.25 192.168.10.240 100.64.0.2 100.64.0.3&#10;192.168.10.21 192.168.10.241 100.64.0.3"></textarea></label>
     <p class="muted small">${t('Можно вставить строки вручную. В каждой строке через пробел укажите клиентов, шлюз, основной и резервный выход. Адреса клиентов разделяйте запятыми.','You can paste rows manually. Separate clients, gateway, primary and backup exits with spaces. Separate client addresses with commas.')}</p>
     <h2>3. ${t('Проверка и запуск','Check and start')}</h2>
@@ -72,10 +79,54 @@ const pathChoicePanel=(()=>{
   const fields=['members','gateway','primary','backup'];
   const lines=()=>entries.value.trim()?entries.value.trim().split(/\r?\n/):[];
   let editing=-1;
+  const loadBtn=$('[data-profile-open]',f),picker=$('[data-profile-file]',f),review=$('[data-profile-review]',f),checkBtn=$('[data-profile-validate]',f);
+  const knownExits=new Set((data?.tailscale?.peers||[]).filter(p=>p.Online&&p.ExitNodeOption&&!p.Expired&&!p.is_self&&p.ID!==data.tailscale.self?.ID).map(address));
+  function resetReview(){review.hidden=true;review.replaceChildren()}
+  function reviewPlan(plan){
+   const rows=[],missing=new Set();
+   for(const p of plan.profiles){
+    for(const exit of [p.exit,p.backup].filter(Boolean))if(!knownExits.has(exit))missing.add(exit);
+    for(const ip of [p.client,...(p.members||[])])rows.push([ip,p.gateway,p.exit,p.backup||'—']);
+   }
+   const head=[t('Клиент','Client'),t('Шлюз','Gateway'),'Exit Node',t('Резерв','Backup')];
+   review.innerHTML=`<p>${t('Профилей','Profiles')} · ${plan.profiles.length} &nbsp; ${t('Клиентов','Clients')} · ${rows.length}</p>
+   ${missing.size?`<p class="note warn">${t('Сейчас не видны среди доступных выходов','Not listed as available exits')} · ${E([...missing].join(', '))}</p>`:''}
+   <div class="table-wrap"><table class="table"><thead><tr>${head.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map(v=>`<td>${E(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+   review.hidden=false;
+  }
+  checkBtn.onclick=()=>{
+   resetReview();next.replaceChildren();status.textContent='';
+   const plan=buildPlan(entries.value.trim());if(plan)reviewPlan(plan);
+  };
+  loadBtn.onclick=()=>picker.click();
+  picker.onchange=async()=>{
+   const file=picker.files?.[0];picker.value='';if(!file)return;
+   const before=JSON.stringify([...new FormData(f).entries()]);
+   try{
+    if(file.size>16384)throw Error();
+    const raw=JSON.parse(await file.text());
+    if(!f.isConnected||!editor.hidden||before!==JSON.stringify([...new FormData(f).entries()]))return;
+    const valid=(o,keys)=>o&&o.constructor===Object&&Object.keys(o).every(k=>keys.includes(k));
+    const token=v=>typeof v==='string'&&v.length>0&&!/\s/.test(v);
+    if(!valid(raw,['interface','lan','router','server','profiles'])||![raw.interface,raw.lan,raw.router].every(token)||
+       (raw.server!==undefined&&(typeof raw.server!=='string'||raw.server.length>255))||!Array.isArray(raw.profiles)||!raw.profiles.length||raw.profiles.length>16)throw Error();
+    const rows=raw.profiles.map(p=>{
+     if(!valid(p,['client','gateway','exit','members','backup'])||('members' in p&&(!Array.isArray(p.members)||p.members.length>31))||
+        ![p.client,...(p.members||[]),p.gateway,p.exit,...('backup' in p?[p.backup]:[])].every(v=>token(v)&&!v.includes(',')))throw Error();
+     return [[p.client,...(p.members||[])].join(','),p.gateway,p.exit,p.backup].join(' ').trim();
+    }).join('\n');
+    const plan=buildPlan(rows,{parent:raw.interface,lan:raw.lan,router:raw.router,server:raw.server||''});
+    if(!plan)return;
+    if((entries.value.trim()||['parent','lan','router','server'].some(k=>f.elements[k].value))&&!confirm(t('Заменить введённый план данными из файла?','Replace the current plan with the file?')))return;
+    f.elements.parent.value=plan.interface;f.elements.lan.value=plan.lan;f.elements.router.value=plan.router;f.elements.server.value=plan.server;
+    entries.value=rows;preview();reviewPlan(plan);
+    status.textContent=t('План загружен только в браузер. Сверьте сервер и шлюзы перед запуском.','Loaded in this browser only. Verify the server and gateways before starting.');
+   }catch{status.textContent=t('Нужен план exit-profiles.json до 16 КиБ без посторонних полей.','Choose an exit-profiles.json plan up to 16 KiB with no extra fields.')}
+  };
   function showEditor(index){
    const open=index!==-1;
    editing=index;editor.hidden=!open;add.hidden=open;
-   entries.readOnly=open;
+   entries.readOnly=open;loadBtn.disabled=checkBtn.disabled=open;resetReview();
    $$('[data-profile-list] button,button[type=submit]',f).forEach(btn=>btn.disabled=open);
    status.textContent='';
    const values=lines()[index]?.trim().split(/\s+/)||[];
@@ -83,6 +134,7 @@ const pathChoicePanel=(()=>{
    if(open){next.replaceChildren();f.elements.members.focus()}
   }
   function preview(){
+   resetReview();
    const list=$('[data-profile-list]',f);
    const rows=lines();
    list.innerHTML=rows.slice(0,16).map((text,index)=>{
@@ -98,6 +150,7 @@ const pathChoicePanel=(()=>{
    status.textContent='';next.replaceChildren();add.disabled=rows.length>=16;
   }
   f.oninput=e=>{
+   resetReview();
    status.textContent='';
    if(e.target===entries)preview();
    else if(!editor.contains(e.target))next.replaceChildren();
@@ -121,8 +174,8 @@ const pathChoicePanel=(()=>{
    entries.value=rows.join('\n');showEditor(-1);preview();
   };
   preview();
-  function buildPlan(text){
-   const field=name=>f.elements.namedItem(name).value.trim();
+  function buildPlan(text,fromFile){
+   const field=name=>fromFile?fromFile[name]:f.elements.namedItem(name).value.trim();
    const plan={interface:field('parent'),lan:field('lan'),router:field('router'),server:field('server'),profiles:[]};
    const ip=raw=>{
     const parts=raw?.split('.');
@@ -163,13 +216,16 @@ const pathChoicePanel=(()=>{
    if(!editor.hidden)return;
    const plan=buildPlan(entries.value.trim());
    if(!plan)return;
+   reviewPlan(plan);
    const a=document.createElement('a');
    const href=URL.createObjectURL(new Blob([JSON.stringify(plan,null,2)+'\n'],{type:'application/json'}));
    a.href=href;a.download='exit-profiles.json';a.click();setTimeout(()=>URL.revokeObjectURL(href),30000);
    next.innerHTML=`<p>${t('План сформирован. Сеть не изменена. Скопируйте JSON на Linux рядом с программой и проверьте его.','Plan generated. Network unchanged. Copy the JSON next to the Linux helper and check it.')}</p>
     <code>./exit-profiles check exit-profiles.json</code><br>
     <code>./exit-profiles preflight exit-profiles.json</code>
-    <p>${t('Запустите каждый профиль в отдельном терминале и пройдите регистрацию. Назначайте шлюз только после Ready.','Run each profile in a separate terminal and enroll it. Assign the gateway only after Ready.')}</p>
+    <p>${t('После проверки запустите все профили одной командой. Для каждого пройдите регистрацию и дождитесь Ready перед сменой шлюза.','After preflight, start all profiles together. Enroll each one and wait for its Ready message before changing its gateway.')}</p>
+    <code>sudo ./exit-profiles run-all exit-profiles.json</code>
+    <p>${t('Или запустите только нужный профиль','Or start an individual profile')}</p>
     ${plan.profiles.map(p=>`<div class="change-row"><strong>${E([p.client,...(p.members||[])].join(', '))} → ${E(p.gateway)}</strong><code>sudo ./exit-profiles run exit-profiles.json ${E(p.gateway)}</code></div>`).join('')}
     <p class="muted">${t('DNS и IPv6 остаются прежними. Для отмены сначала верните прежние шлюзы на клиентах, затем остановите процессы с помощью Ctrl+C.','DNS and IPv6 stay unchanged. Restore original client gateways before stopping the processes with Ctrl+C.')}</p>`;
    status.textContent=t('План сформирован. Сеть не изменена.','Plan generated. Network unchanged.');
@@ -210,6 +266,13 @@ const pathChoicePanel=(()=>{
     s.edit=s.preview=null;
     s.value=body.action==='view'?res:await post({action:'view'});
     if(!valid(s))return;
+    const info=$('[data-profile-host]');
+    if(info&&s.value.exit_host){
+     info.hidden=false;
+     info.textContent=!s.value.exit_host.netns?t('На роутере не обнаружена поддержка сетевых пространств имён. Для одновременных выходов нужен отдельный Linux.','No network namespace support detected on the router. Concurrent exits require a separate Linux host.'):
+      !s.value.exit_host.tun?t('Не найдено устройство TUN. Для нескольких выходов нужен отдельный Linux.','No TUN device detected. Use a separate Linux host for multiple exits.'):
+      t('Обнаружены TUN и сетевые пространства имён. Помощник запускается на отдельном Linux, на роутере остаётся один активный выход.','TUN and network namespaces detected. The helper runs on a separate Linux host. The router keeps one active exit.');
+    }
     if(s.value.trial)s.deadline=performance.now()+s.value.trial.seconds*1000;
    }
    render(s);

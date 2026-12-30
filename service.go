@@ -252,6 +252,7 @@ func (s *Service) dashboardView(compact bool) (M, error) {
 		"devices":           devs,
 		"lan_access":        lanEditorPolicy(lan), "route_groups": true, "public_grants": lanPublicGrants(lan), "route_sources": true, "route_catalog": true, "list_realm": lanPeerRealm(snap),
 		"lan_access_revision": lanRevision(lan),
+		"segment_adapter":     segmentAdapterPresent("/"),
 		"awg_trial":           s.awgPublicTrial(),
 		"jobs":                jobs,
 		"metrics":             s.metrics(snap),

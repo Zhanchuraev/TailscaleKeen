@@ -208,6 +208,12 @@ func rescueProcess(v usbVolume, m rescueInfo, name, want string) (M, error) {
 }
 
 func rescueWizard(v usbVolume, m rescueInfo, name, want string, mode rescueMode, created *rescueStats) (M, error) {
+	return rescueStage(v, m, name, want, mode, created, nil)
+}
+func rescueStage(v usbVolume, m rescueInfo, name, want string, mode rescueMode, created *rescueStats, selected []string) (M, error) {
+	if selected != nil && mode != rescuePortable {
+		return nil, errRescue
+	}
 	if mode == rescuePreview && want != "" || mode == rescuePortable && want == "" {
 		return nil, errRescue
 	}
@@ -241,17 +247,32 @@ func rescueWizard(v usbVolume, m rescueInfo, name, want string, mode rescueMode,
 		"compatible": compatible, "ready": compatible && free >= needed,
 		"portable": canMigrate, "portableNeeded": portable, "settings": stats.Settings,
 		"programs": stats.Programs, "packages": rescuePackageDiff(stats.Packages, rescueLocalPackages())}
+	index := rescueIndex(stats)
+	out["catalog"] = index
+	out["digest"] = stats.Sum
 	if want == "" {
 		return out, nil
 	}
 	if want != rev {
 		return nil, errRescue
 	}
+	var scope map[int]bool
 	if mode == rescuePortable {
 		if !canMigrate {
 			return nil, errRescue
 		}
 		needed = portable
+		if selected != nil {
+			var amount int64
+			var err error
+			scope, amount, err = rescueSelect(index, selected)
+			if err != nil {
+				return nil, err
+			}
+			needed = reserve + amount
+			out["selected"] = len(scope)
+			out["selectedBytes"] = amount
+		}
 	}
 	if free < needed {
 		return nil, errRescueSpace
@@ -260,7 +281,7 @@ func rescueWizard(v usbVolume, m rescueInfo, name, want string, mode rescueMode,
 		return nil, e
 	}
 	var again rescueStats
-	dest, e := rescueScan(f, m, usbFDPath(int(dir.Fd())), &again, mode)
+	dest, e := rescueScanSubset(f, m, usbFDPath(int(dir.Fd())), &again, mode, scope)
 	if e != nil {
 		return nil, e
 	}
@@ -275,7 +296,7 @@ func rescueWizard(v usbVolume, m rescueInfo, name, want string, mode rescueMode,
 	return out, nil
 }
 
-func rescueRun(op string, v usbVolume, name, rev string) (M, error) {
+func rescueRun(op string, v usbVolume, name, rev string, selected []string) (M, error) {
 	m, e := rescueMachine()
 	if e != nil {
 		return nil, e
@@ -302,7 +323,7 @@ func rescueRun(op string, v usbVolume, name, rev string) (M, error) {
 		return rescueWizard(v, m, name, "", rescuePreview, nil)
 	}
 	if op == "migrate" {
-		return rescueWizard(v, m, name, rev, rescuePortable, nil)
+		return rescueStage(v, m, name, rev, rescuePortable, nil, selected)
 	}
 	return rescueProcess(v, m, name, rev)
 }
@@ -330,13 +351,23 @@ func (s *Service) rescuePanel(p M) (M, error) {
 		return nil, e
 	}
 	if options {
-		return M{"volumes": vols, "status": status}, nil
+		return M{"volumes": vols, "status": status, "image": rescueImageInfo(vols)}, nil
 	}
 	v, e := usbFind(vols, gs(p, "volume"))
 	if e != nil || v.Base != "" {
 		return nil, E(usbMissing, 409)
 	}
 	name, rev := gs(p, "file"), gs(p, "revision")
+	var selected []string
+	fields := len(p)
+	if raw, exists := p["selection"]; exists {
+		vals, valid := netStrings(raw)
+		if op != "migrate" || !valid || len(vals) == 0 || len(vals) > rescueChoices {
+			return nil, E(storeInvalid)
+		}
+		selected = append([]string(nil), vals...)
+		fields--
+	}
 	switch op {
 	case "list":
 		if len(p) == 2 {
@@ -351,7 +382,7 @@ func (s *Service) rescuePanel(p M) (M, error) {
 			return nil, E(storeInvalid)
 		}
 	case "restore", "migrate":
-		if len(p) != 5 || p["confirmed"] != true || !rescueFile.MatchString(name) || rev == "" || rev != r.verified || name != gs(status, "file") || v.ID != gs(status, "volume") {
+		if fields != 5 || p["confirmed"] != true || !rescueFile.MatchString(name) || rev == "" || rev != r.verified || name != gs(status, "file") || v.ID != gs(status, "volume") {
 			return nil, E(fleetStale, 409)
 		}
 		if op == "restore" && status["compatible"] != true || op == "migrate" && status["portable"] != true {
@@ -371,7 +402,7 @@ func (s *Service) rescuePanel(p M) (M, error) {
 	r.status = M{"state": "running", "job": job, "op": op, "volume": v.ID, "file": name}
 	go func() {
 		defer s.backupStoreMu.Unlock()
-		out, err := rescueRun(op, v, name, rev)
+		out, err := rescueRun(op, v, name, rev, selected)
 		if err != nil {
 			state := "failed"
 			if errors.Is(err, errRescueIncompatible) {

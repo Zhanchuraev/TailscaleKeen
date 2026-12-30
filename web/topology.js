@@ -39,6 +39,7 @@ const topologyPanel=(()=>{
    <section id="topo-journal">
     <h2>${t('Обрывы и смена пути','Disconnects and path changes')}</h2>
     <p class="small muted">${t('За последние 24 часа. Сравнение использует наблюдения этого роутера и доступных панелей с правом «Связи на карте». Активные проверки не запускаются.','Last 24 hours. Compare existing observations from this router and panels with Map connections permission. No active probes.')}</p>
+    ${networkAdmin.canCompare()?`<label class="ha-checkbox"><input type="checkbox" id="topo-headscale">${t('Сверить с Headscale по сохранённому ключу. Показывается последняя связь с сервером, журнал VPS не запрашивается.','Check Headscale with the saved key. Shows last contact, without reading VPS logs.')}</label>`:''}
     <button id="topo-history" type="button">${session.role==='viewer'?t('Показать журнал','Show history'):t('Сопоставить обрывы','Compare disconnects')}</button>
     <p id="topo-history-status" role="status"></p><div id="topo-history-body"></div>
    </section>
@@ -236,12 +237,12 @@ const topologyPanel=(()=>{
    <p class="muted small">${t('Приём и отправка на этом роутере усреднены по времени замеров. Это объём обмена в секунду, пропускная способность может быть выше. Для задержки и доли запросов без ответа выберите узлы в мониторинге. После дроби указано число проверок. Прочерк означает отсутствие данных.',
    'Receive and send rates show actual usage on this router over measured intervals. Available capacity may be higher. Select monitoring targets for latency and unanswered probes. The number after the slash is the probe count. Dashes mean no data.')}</p>`;
  }
- function drawTimeline(reports,missing,sites){
+ function drawTimeline(reports,missing,sites,control){
   const area=$('#topo-history-body'),ts=data.tailscale;
   const localReport=reports.find(r=>r.from===key(ts.self));
   const nodes=new Map([ts.self,...ts.peers].map(p=>[key(p),p]));
   const names={direct:'Direct',derp:'DERP',relay:'Peer Relay'};
-  const rows=[];
+  const rows=[],extra=[];
   for(const report of reports){
    if(!nodes.has(report.from))continue;
    for(const r of report.rows){
@@ -249,7 +250,10 @@ const topologyPanel=(()=>{
     const loss=r.before==='online'&&r.after==='offline';
     if(!loss&&(!Object.hasOwn(names,r.before)||!Object.hasOwn(names,r.after)||r.before===r.after))continue;
     const hint=loss&&report===localReport&&r.id===report.from?r.hint:'';
-    rows.push({at:r.at,observer:report.from,id:r.id,loss,hint,change:loss?t('Потеря связи','Disconnect'):names[r.before]+' → '+names[r.after]});
+    const restored=loss&&Number.isSafeInteger(r.recovered)&&r.recovered>r.at&&r.recovered<=report.at;
+    const seconds=restored?r.recovered-r.at:0;
+    rows.push({at:r.at,observer:report.from,id:r.id,loss,hint,seconds,kind:loss?'loss':'switch',change:loss?t('Потеря связи','Disconnect'):names[r.before]+' → '+names[r.after]});
+    if(restored)extra.push({at:r.recovered,observer:report.from,id:r.id,kind:'recovered',seconds,change:t('Связь восстановлена','Reconnected')});
    }
   }
   rows.sort((a,b)=>a.at-b.at);
@@ -284,14 +288,27 @@ const topologyPanel=(()=>{
    if(s.losses>=2||switches>=3)flags.push({id,losses:s.losses,switches});
   }
   flags.sort((a,b)=>b.losses-a.losses||b.switches-a.switches);
-  rows.reverse();
+  for(const gap of localReport?.subnets||[]){
+   const base={observer:localReport.from,prefix:gap.prefix,kind:'subnet'};
+   extra.push({...base,at:gap.at,change:t('Подсеть недоступна','Subnet unavailable')});
+   if(gap.recovered>gap.at)extra.push({...base,at:gap.recovered,seconds:gap.recovered-gap.at,change:t('Подсеть вернулась','Subnet returned')});
+  }
+  const at=localReport?.at||Math.floor(Date.now()/1000);
+  for(const r of control||[]){
+   if(!nodes.has(r.id))continue;
+   const base={observer:'@control',id:r.id,kind:'control'};
+   if(r.at>at-86400&&r.at<=at)extra.push({...base,at:r.at,change:t('Последняя связь с Headscale','Last contact with Headscale')});
+   const mismatch=typeof nodes.get(r.id).Online==='boolean'&&r.online!==nodes.get(r.id).Online;
+   extra.push({...base,at,mismatch,change:r.online?t('На связи с сервером','Connected to controller'):t('Нет связи с сервером','Disconnected from controller')});
+  }
+  rows.push(...extra);rows.sort((a,b)=>b.at-a.at);
   const who=id=>`<bdi>${E(title(nodes.get(id)))}</bdi>`;
   const feedback=$('#topo-history-status');
   feedback.textContent=[t('Получено отчётов','Reports')+' · '+reports.length,missing?t('Часть панелей недоступна.','Some panels unavailable.'):'',
    reports.some(v=>v.partial)?t('Журнал за сутки неполный.','Incomplete 24-hour history.'):'',
    localReport?.saved?(localReport.fault?t('Ошибка архива карты','Map archive error'):t('Восстановлено на этом роутере','Restored locally')+' · '+Number(localReport.restored||0)):
     localReport?.saved===false?t('Чтобы сохранить журнал после перезагрузки, откройте «Состояние сети» → «История».','Enable persistence in Network health → History to keep events across restarts.'):''].filter(Boolean).join(' · ');
-  const comparison=compareSites(localReport,sites,nodes,stats,who);
+  const comparison=(control===null?`<p role="status">${t('Не удалось сверить состояние с Headscale. Проверьте сохранённый ключ и сервер.','Headscale comparison failed. Check the saved key and server.')}</p>`:control?`<p>Headscale · ${t('Сопоставлено по адресу в сети','Matched by network address')} · ${control.length}</p>`:'')+compareSites(localReport,sites,nodes,stats,who);
   if(!rows.length){area.innerHTML=comparison+`<p>${t('За доступное время изменений не зафиксировано.','No changes recorded in the available period.')}</p>`;return}
   const clues={login:t('Авторизация Tailscale или срок ключа','Tailscale sign-in or key expiry'),
    uplink:t('Внешнее подключение этого роутера','This router’s internet uplink'),
@@ -299,6 +316,8 @@ const topologyPanel=(()=>{
   const cause=r=>Object.hasOwn(clues,r.hint)?clues[r.hint]:r.concurrent?t('Общая сеть или связь с сервером управления','Shared network or connection to the control server'):
    r.witness?.size>1?t('Сам узел или его подключение к сети','The device or its network connection'):'';
   const notices=r=>[
+   r.seconds?t('Длительность','Duration')+' · '+Math.floor(r.seconds/60)+t(' мин ',' min ')+r.seconds%60+t(' с',' s'):'',
+   r.mismatch?t('Статус сервера и роутера различается. Проверьте время обновления и подключение к серверу.','Router and controller disagree. Check update times and the controller connection.'):'',
    cause(r)?t('Где проверить в первую очередь','Check first')+' · '+cause(r):'',
    r.witness?.size>1?t('Заметили несколько роутеров','Seen by multiple routers')+' · '+r.witness.size:'',
    r.concurrent?t('В это время отключался и другой роутер','Another router disconnected around the same time'):''
@@ -309,7 +328,7 @@ const topologyPanel=(()=>{
    <h3>${t('Общий журнал','Combined timeline')}</h3>
    <div class="topo-filters"><select data-observer aria-label="${t('Наблюдатель','Observer')}"><option value="">${t('Все роутеры','All routers')}</option></select>
     <select data-kind aria-label="${t('События','Events')}"><option value="">${t('Все события','All events')}</option>
-     <option value="loss">${t('Обрывы','Disconnects')}</option><option value="switch">${t('Смена пути','Path changes')}</option></select></div>
+     <option value="loss">${t('Обрывы','Disconnects')}</option><option value="recovered">${t('Восстановление','Reconnections')}</option><option value="subnet">${t('Подсети','Subnets')}</option><option value="switch">${t('Смена пути','Path changes')}</option>${control?' <option value="control">Headscale</option>':''}</select></div>
    <div data-log></div><div class="actions" data-nav>
     <button type="button" data-prev>${t('Назад','Back')}</button>
     <span data-range></span><button type="button" data-next>${t('Далее','Next')}</button></div>`;
@@ -317,15 +336,16 @@ const topologyPanel=(()=>{
   const prev=$('[data-prev]',area),next=$('[data-next]',area);
   const observer=$('[data-observer]',area),kind=$('[data-kind]',area);
   for(const {from} of reports)if(nodes.has(from))observer.add(new Option(title(nodes.get(from)),from));
+  if(control)observer.add(new Option('Headscale','@control'));
   let matches=rows;
   observer.onchange=kind.onchange=()=>{
-   matches=rows.filter(r=>(!observer.value||observer.value===r.observer)&&(!kind.value||r.loss===(kind.value==='loss')));
+   matches=rows.filter(r=>(!observer.value||observer.value===r.observer)&&(!kind.value||r.kind===kind.value));
    start=0;paint();
   };
   function paint(){
    const visible=matches.slice(start,start+size);
    $('[data-log]',area).innerHTML=visible.map(r=>`<div class="topo-event">
-    <div><strong>${who(r.id)}</strong><small>${t('Наблюдение','Observed by')} · ${who(r.observer)}</small></div>
+    <div><strong>${r.prefix?E(r.prefix):who(r.id)}</strong><small>${t('Наблюдение','Observed by')} · ${r.observer==='@control'?'Headscale':who(r.observer)}</small></div>
     <div>${r.change}<small>${new Date(r.at*1000).toLocaleString(panelLocale)}</small></div>
     ${notices(r)?`<div class="topo-match">${notices(r)}</div>`:''}</div>`).join('');
    if(!visible.length)$('[data-log]',area).textContent=t('Нет подходящих событий','No matching events');
@@ -341,13 +361,16 @@ const topologyPanel=(()=>{
   const ctrl=timelineRequest=new AbortController(),signal=AbortSignal.any([ctrl.signal,AbortSignal.timeout(60000)]);
   const self=key(data.tailscale.self),active=()=>timelineRequest===ctrl&&root?.isConnected&&data.tailscale.monitor_epoch===epoch;
   const reports=[],feedback=$('#topo-history-status');
-  let missing=false;
+  let missing=false,control;
+  const compare=$('#topo-headscale')?.checked;
   $('#topo-history').disabled=true;
   feedback.textContent=t('Собираю записи за сутки…','Reading the last 24 hours…');
-  const collect=async source=>{
+  const collect=async (source,version)=>{
    try{
+    const [major,minor]=/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version)?version.split('.').map(Number):[];
+    const action=major>13||major===13&&minor>=8?'history-v2':'history';
     const report=await (source===self?api('/api/monitor/history?period=paths',undefined,signal):
-     api('/api/fleet-extra',{source,realm:fleet.realm,kind:'topology',params:{action:'history'}},signal));
+     api('/api/fleet-extra',{source,realm:fleet.realm,kind:'topology',params:{action}},signal));
     if(report.epoch!==epoch||report.from!==source||!Array.isArray(report.rows)||source!==self&&!remotePeer(source))throw Error();
     reports.push(report);
    }catch{missing=true}
@@ -356,6 +379,10 @@ const topologyPanel=(()=>{
   try{
    await collect(self);
    if(!active())return;
+   if(compare){
+    try{control=await networkAdmin.timelineNodes(signal)}catch{control=null}
+    if(!active())return;
+   }
    if(session.role!=='viewer'&&data.tailscale.online){
     fleet=await api('/api/fleet',undefined,signal);
     if(!active())return;
@@ -364,14 +391,14 @@ const topologyPanel=(()=>{
     sites=fleet.peers.filter(r=>r.status==='ready'&&r.online&&r.role!=='none'&&remotePeer(r.id)).map(r=>r.id);
     if(fleet.truncated||eligible.length>32)missing=true;
     for(let i=0;i<Math.min(32,eligible.length)&&active()&&!signal.aborted;i+=2){
-     await Promise.all(eligible.slice(i,i+2).map(r=>collect(r.id)));
+     await Promise.all(eligible.slice(i,i+2).map(r=>collect(r.id,r.version)));
     }
    }
   }catch{missing=true}
   finally{
    if(active()){
     timelineRequest=null;$('#topo-history').disabled=false;
-    if(reports.length)drawTimeline(reports,missing||signal.aborted,sites);
+    if(reports.length)drawTimeline(reports,missing||signal.aborted,sites,control);
     else feedback.textContent=t('Журналы недоступны. Проверьте версии панелей и время на роутерах.','History unavailable. Check panel versions and router clocks.');
     timelineTimer=setTimeout(()=>{clearTimeline();if(root?.isConnected)$('#topo-history-status').textContent=t('Обновите сравнение.','Refresh the comparison.')},60000);
    }

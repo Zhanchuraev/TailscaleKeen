@@ -202,6 +202,7 @@ func (h *monitorHistory) observeDiagnostics(t time.Time, snap M, ticks performan
 	last.routes = memoryRouteCount(snap)
 	h.memory.sample(at, ticks.instance, panel, last, &h.events)
 	h.presence.sample(at, snap)
+	h.observeAvailability(at, snap)
 	h.disconnects.sample(at, snap, ticks.instance, h.links.statusAt(at), resources)
 	if n := len(h.disconnects.rows); n > 0 && h.disconnects.rows[n-1].At == at {
 		e := &h.disconnects.rows[n-1]

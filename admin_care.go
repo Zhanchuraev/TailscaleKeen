@@ -201,18 +201,37 @@ func careIdentity(d adminDevice) string {
 	return policyRevision(M{"id": d.ID, "name": d.Name, "owner": d.UserID, "tags": d.Tags, "created": d.Created, "ips": d.IPs})
 }
 func (a *adminAPI) careSnapshot(id string, includeIPv6 bool) (adminCare, adminDevice, error) {
-	var c adminCare
-	var target adminDevice
-	if !adminNumericID(id) {
-		return c, target, errAdminRequest
+	inv, err := a.careInventory([]string{id})
+	if err != nil {
+		return adminCare{}, adminDevice{}, err
+	}
+	return inv.plan(id, includeIPv6)
+}
+
+// Read a single policy and set of nodes for every plan in this preview.
+// Approvals of another selected node are still protected for each target.
+type careInventory struct {
+	policy    string
+	targets   map[string]adminDevice
+	protected []netip.Prefix
+}
+
+func (a *adminAPI) careInventory(ids []string) (careInventory, error) {
+	inv := careInventory{targets: map[string]adminDevice{}}
+	for _, id := range ids {
+		if _, ok := inv.targets[id]; ok || !adminNumericID(id) {
+			return inv, errAdminRequest
+		}
+		inv.targets[id] = adminDevice{}
 	}
 	doc, _, err := a.requestPolicy("", "", false)
 	if err != nil {
-		return c, target, err
+		return inv, err
 	}
+	inv.policy = doc.Revision
 	protected, err := careProtected(*doc.Policy)
 	if err != nil {
-		return c, target, err
+		return inv, err
 	}
 	seen := map[string]bool{}
 	err = a.pages(false, func(page adminPage) error {
@@ -225,11 +244,10 @@ func (a *adminAPI) careSnapshot(id string, includeIPv6 bool) (adminCare, adminDe
 				return errAdminInvalid
 			}
 			seen[d.ID] = true
-			if d.ID == id {
-				target = d
-			}
 			routes := slices.Clone(d.Advertised)
-			if d.ID != id {
+			if _, ok := inv.targets[d.ID]; ok {
+				inv.targets[d.ID] = d
+			} else {
 				routes = append(routes, d.Approved...)
 			}
 			for _, s := range routes {
@@ -247,14 +265,35 @@ func (a *adminAPI) careSnapshot(id string, includeIPv6 bool) (adminCare, adminDe
 		}
 		return nil
 	})
-	if err != nil {
-		return c, target, err
+	inv.protected = protected
+	return inv, err
+}
+
+func (inv careInventory) plan(id string, includeIPv6 bool) (adminCare, adminDevice, error) {
+	var c adminCare
+	d := inv.targets[id]
+	protected := slices.Clone(inv.protected)
+	for other, device := range inv.targets {
+		if other == id {
+			continue
+		}
+		for _, s := range device.Approved {
+			p, e := netip.ParsePrefix(s)
+			if e != nil || p != p.Masked() || p.String() != s || p.Addr().Is4In6() {
+				return c, d, errAdminInvalid
+			}
+			if p.Bits() > 0 {
+				if len(protected) >= 8192 {
+					return c, d, errAdminSize
+				}
+				protected = append(protected, p)
+			}
+		}
 	}
-	d := target
 	if !d.Online || d.Authorized == nil || !*d.Authorized || d.Expired || d.Created == "" || d.Name == "" || d.Revision == "" || len(d.IPs) == 0 {
 		return c, d, errCareEmpty
 	}
-	c = adminCare{ID: id, IncludeIPv6: includeIPv6, Name: d.Name, Kind: "cleanup", Identity: careIdentity(d), Policy: doc.Revision, Before: sortedAdminRoutes(d.Approved), After: []string{}}
+	c = adminCare{ID: id, IncludeIPv6: includeIPv6, Name: d.Name, Kind: "cleanup", Identity: careIdentity(d), Policy: inv.policy, Before: sortedAdminRoutes(d.Approved), After: []string{}}
 	// Bound route comparisons even for unusually large or hostile replies.
 	if len(c.Before) > 4096 || len(protected) > 8192 {
 		return c, d, errAdminSize
@@ -285,7 +324,7 @@ func (a *adminAPI) careSnapshot(id string, includeIPv6 bool) (adminCare, adminDe
 	if len(c.Removed) == 0 {
 		return c, d, errCareEmpty
 	}
-	if err = d.validatePrune(c.After); err != nil {
+	if err := d.validatePrune(c.After); err != nil {
 		return c, d, err
 	}
 	return c, d, d.adminRoutes.check(adminRequest{Approved: c.After, Previous: c.Before})
@@ -356,6 +395,9 @@ func (a *adminAPI) care(q adminRequest, now time.Time) (any, error) {
 			}
 		}
 		view = append(view, entry.view())
+	}
+	if q.CareNodes != nil {
+		return a.careBatch(q, entries, credential, now)
 	}
 	c := entries[q.Slot]
 	b := careSlotStore(q.policyCtx.state, q.Slot)

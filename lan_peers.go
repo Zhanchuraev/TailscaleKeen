@@ -227,6 +227,7 @@ func lanBaseDestinations(c M, row string) []string {
 
 func lanManagedSubnets(c M) []string {
 	nets := slices.Clone(strList(c["subnets"]))
+	nets = append(nets, segmentDestinations(c)...)
 	for row := range gm(c, "peer_grants") {
 		nets = append(nets, lanOrdinaryDestinations(c, row)...)
 	}
@@ -264,8 +265,8 @@ func lanPeerLabels(c M, row string, snap M) []string {
 func (n *networkRuntime) refreshLANPeers(old M, blockTimed bool) (M, error) {
 	snap, err := n.ts.snapshot(true)
 	var local []netip.Prefix
+	var addresses []lanAddress
 	if err == nil {
-		var addresses []lanAddress
 		addresses, err = n.addresses()
 		for _, row := range addresses {
 			local = append(local, row.addr.Masked())
@@ -278,7 +279,20 @@ func (n *networkRuntime) refreshLANPeers(old M, blockTimed bool) (M, error) {
 	if err != nil {
 		snap = nil
 	}
-	routes := lanResolvePeers(old, snap, local, n.tun)
+	var routes M
+	if lanSegmentAuto(old) {
+		routes = M{}
+		if err == nil {
+			scan := n.segmentScan(old, snap, addresses)
+			if scan.Block != "" {
+				err = segmentScanError(scan.Block)
+			} else {
+				routes = scan.Grants
+			}
+		}
+	} else {
+		routes = lanResolvePeers(old, snap, local, n.tun)
+	}
 	if err == nil {
 		n.Service.markStandby(old, routes)
 	}

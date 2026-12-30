@@ -6,7 +6,16 @@ Manage Tailscale or your own Headscale network from a Keenetic or Netcraze route
 
 One ARM64 Go executable serves the panel and handles the CLI, accounts, routing, installation, updates and removal. Python is not required. Run `tailscalekeen licenses` to read third-party notices. By default the official `tailscaled` service runs separately. The release contains no personal control server, account or enrollment key. [Releases](https://github.com/Zhanchuraev/TailscaleKeen/releases) · [Changelog](CHANGELOG.md) · [Licenses](THIRD_PARTY.md)
 
-## TailscaleKeen 13.2.1
+## TailscaleKeen 13.8.0
+
+- Choose trusted subnet routers for a whole LAN segment in **Device access**. Auto-accept is opt-in. The panel detects an existing `S99tsk-home-routes` installation and prevents duplicate policy management.
+- Compare router events with current Headscale status, track subnet interruptions and test TCP or IPv6 on the active path.
+- Review multiple Headscale nodes before scheduling approval cleanup. Import a deployment plan for an independent network. Tailscale users can review auth key replacement and set posture requirements for multiple operating systems.
+- [Check LAN exit profiles, migrate a selection of settings and estimate full USB image space](docs/gateways-recovery-138.md). Concurrent exits require a separate Linux host. The update preserves existing network permissions.
+
+Detailed guides in Russian cover [LAN access](docs/lan-auto-138.ru.md), [monitoring](docs/observability-138.ru.md) and [administration](docs/admin-138.ru.md).
+
+### Appearance and cloud storage
 
 The layout follows the spacing and colours of Netcraze Ultra. Select an icon in the collapsed sidebar to open the menu over the current page. Use the arrow at the bottom to keep it expanded. On phones, long tab rows wrap to keep every section within reach.
 

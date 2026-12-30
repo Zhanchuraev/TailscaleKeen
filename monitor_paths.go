@@ -62,9 +62,10 @@ type pathHistoryRow struct {
 	After  string `json:"after"`
 }
 type pathHistoryReport struct {
-	At      int64            `json:"at"`
-	Partial bool             `json:"partial"`
-	Rows    []pathHistoryRow `json:"rows"`
+	At        int64            `json:"at"`
+	Partial   bool             `json:"partial"`
+	Rows      []pathHistoryRow `json:"rows"`
+	Recovered []int64          `json:"recovered,omitempty"`
 }
 
 func (s *Service) localPathHistory() (M, error) {
@@ -86,7 +87,7 @@ func (s *Service) localPathHistory() (M, error) {
 	m.historyMu.Unlock()
 	now := time.Now().Unix()
 	self := idOf(gm(snap, "self"))
-	report := s.pathHistory(snap, self, now)
+	report := s.pathHistoryWithRecovery(snap, self, now, true)
 	data, err := decodePathHistory(jsonBytes(report), snap, self, now)
 	if err != nil {
 		return nil, err
@@ -98,6 +99,7 @@ func (s *Service) localPathHistory() (M, error) {
 	h := &m.history
 	if realm != "" && realm == h.realm {
 		data["sites"] = h.siteComparison(peersOf(snap), now)
+		data["subnets"] = h.presence.subnetView(now-86400, now)
 		data["saved"] = h.archive.PathID != ""
 		data["restored"] = h.archive.pathCount
 		data["fault"] = h.archive.fault
@@ -111,6 +113,10 @@ func (s *Service) localPathHistory() (M, error) {
 }
 
 func (s *Service) pathHistory(snap M, reader string, now int64) pathHistoryReport {
+	return s.pathHistoryWithRecovery(snap, reader, now, false)
+}
+
+func (s *Service) pathHistoryWithRecovery(snap M, reader string, now int64, details bool) pathHistoryReport {
 	result := pathHistoryReport{At: now, Partial: true, Rows: []pathHistoryRow{}}
 	self := idOf(gm(snap, "self"))
 	peers, ok := snap["peers"].([]M)
@@ -143,6 +149,15 @@ func (s *Service) pathHistory(snap M, reader string, now int64) pathHistoryRepor
 	j := &h.presence
 	result.Partial = snap["peer_list_complete"] == false || j.base == 0 || j.base > start || j.last > now || now-j.last > 100 || j.paths.droppedAt >= start
 	rows := slices.Clone(j.paths.rows)
+	var closed map[lossKey]int64
+	if details {
+		closed = j.recoveries()
+		for _, e := range h.disconnects.rows {
+			if e.Recovered > e.At && !e.Interrupted {
+				closed[lossKey{presenceCode(self), e.At}] = e.Recovered
+			}
+		}
+	}
 	for _, at := range h.localOutages(start, now) {
 		rows = append(rows, pathTransition{at, self, "online", "offline"})
 	}
@@ -163,6 +178,13 @@ func (s *Service) pathHistory(snap M, reader string, now int64) pathHistoryRepor
 			continue
 		}
 		result.Rows = append(result.Rows, pathHistoryRow{topologyKey(self, reader, v.id), v.at, v.before, v.after})
+		if details {
+			var at int64
+			if v.after == "offline" {
+				at = closed[lossKey{presenceCode(v.id), v.at}]
+			}
+			result.Recovered = append(result.Recovered, at)
+		}
 	}
 	return result
 }
@@ -194,7 +216,10 @@ func decodePathHistory(raw []byte, snap M, source string, now int64) (M, error) 
 	}
 	rows := []M{}
 	seen := map[string]int64{}
-	for _, r := range v.Rows {
+	if v.Recovered != nil && len(v.Recovered) != len(v.Rows) {
+		return nil, fail
+	}
+	for i, r := range v.Rows {
 		if len(r.Key) != 32 || r.At < v.At-86400 || r.At > v.At || r.Before == r.After {
 			return nil, fail
 		}
@@ -202,6 +227,13 @@ func decodePathHistory(raw []byte, snap M, source string, now int64) (M, error) 
 			return nil, fail
 		}
 		offline := r.Before == "online" && r.After == "offline"
+		var end int64
+		if v.Recovered != nil {
+			end = v.Recovered[i]
+			if end != 0 && (!offline || end <= r.At || end > v.At) {
+				return nil, fail
+			}
+		}
 		if !validTransition(r.Before, r.After) {
 			return nil, fail
 		}
@@ -214,6 +246,9 @@ func decodePathHistory(raw []byte, snap M, source string, now int64) (M, error) 
 		}
 		seen[id] = r.At
 		rows = append(rows, M{"id": id, "at": r.At, "before": r.Before, "after": r.After})
+		if end != 0 {
+			rows[len(rows)-1]["recovered"] = end
+		}
 	}
 	return M{"from": source, "epoch": monitorEpoch(snap), "at": v.At, "partial": v.Partial || snap["peer_list_complete"] == false, "rows": rows}, nil
 }

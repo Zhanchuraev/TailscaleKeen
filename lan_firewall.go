@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,6 +29,9 @@ func lanSources(c M) []lanSource {
 	out := []lanSource{}
 	nets := strList(c["subnets"])
 	if gs(c, "mode") == "all" {
+		if lanSegmentAuto(c) {
+			nets = lanManagedSubnets(c)
+		}
 		for _, b := range lanBridges(c) {
 			addresses := strList(c["lan_sources"])
 			if c["bridges"] != nil {
@@ -93,12 +97,24 @@ func lanDesiredRules(c M, priority string) map[string]bool {
 	if priority == "69" {
 		action = " unreachable"
 	}
+	auto := routeSet(segmentDestinations(c))
 	for _, row := range lanSources(c) {
 		src := row.address
 		if gs(c, "mode") == "all" {
 			src = "all"
 		}
 		for _, dst := range row.routes {
+			if auto[dst] {
+				// Bind the learned path to the exact LAN source and never
+				// substitute a less specific route (including an exit).
+				suffix := action
+				if priority == "67" {
+					p, _ := netPrefix(dst)
+					suffix = " lookup 52 suppress_prefixlength " + strconv.Itoa(p.Bits()-1)
+				}
+				rules["from "+row.address+" to "+dst+" iif "+row.bridge+suffix] = true
+				continue
+			}
 			rules["from "+src+" to "+dst+" iif "+row.bridge+action] = true
 		}
 	}

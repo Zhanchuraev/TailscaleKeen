@@ -94,12 +94,33 @@ func (s *Service) maintain(stop <-chan struct{}) {
 	go func() { defer close(awgDone); s.watchAWG(stop) }()
 	defer func() { <-awgDone }()
 	previous := M{}
+	lastRegular := time.Now()
 	for {
+		// While opted in, recheck segment routes between the regular 20 s
+		// maintenance cycles. Keep update, egress and policy work on its old cadence.
+		interval := 20 * time.Second
+		if lanSegmentAuto(s.lanCurrent()) {
+			interval = 5 * time.Second
+		}
 		select {
 		case <-stop:
 			return
-		case <-time.After(20 * time.Second):
+		case <-time.After(interval):
 		}
+		if time.Since(lastRegular) < 20*time.Second {
+			if !s.updateActive() && s.jobs.lock.TryLock() {
+				_ = withOpLock(s.state, func() error {
+					if !lanSegmentAuto(s.lanCurrent()) || s.updateActive() {
+						return nil
+					}
+					_, err := networkOp(s, "lan-recover", M{})
+					return err
+				})
+				s.jobs.lock.Unlock()
+			}
+			continue
+		}
+		lastRegular = time.Now()
 		s.jobs.recoverPending()
 		s.prunePlans()
 		_, pendingErr := os.Stat(filepath.Join(s.state, "lan-access-pending.json"))

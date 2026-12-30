@@ -305,6 +305,7 @@ type rescueStats struct {
 	Packages      string
 	Settings      int
 	SettingsBytes int64
+	Index         string // bounded metadata, never file contents
 	Programs      int
 }
 
@@ -313,6 +314,17 @@ func rescueInspect(src io.Reader, v rescueInfo, parent string, stats *rescueStat
 }
 
 func rescueScan(src io.Reader, v rescueInfo, parent string, stats *rescueStats, mode rescueMode) (string, error) {
+	return rescueScanSubset(src, v, parent, stats, mode, nil)
+}
+
+// Scope is generated from verified archive indexes only. The caller cannot
+// supply a destination path. A partial selection still checks the entire tar.
+func rescueScanSubset(src io.Reader, v rescueInfo, parent string, stats *rescueStats, mode rescueMode, scope map[int]bool) (string, error) {
+	var entries []rescueEntry
+	if scope != nil && (mode != rescuePortable || len(scope) == 0 || len(scope) > rescueChoices) {
+		return "", errRescue
+	}
+	selected := 0
 	if mode < rescueExact || mode > rescuePortable || mode == rescuePreview && parent != "" {
 		return "", errRescue
 	}
@@ -371,6 +383,9 @@ func rescueScan(src io.Reader, v rescueInfo, parent string, stats *rescueStats, 
 			if n, e := gz.Read(buf[:1]); n != 0 || e != io.EOF {
 				return "", errRescue
 			}
+			if scope != nil && selected != len(scope) {
+				return "", errRescue
+			}
 			if root != nil {
 				for n, target := range links {
 					if root.Symlink(target, n) != nil {
@@ -384,6 +399,13 @@ func rescueScan(src io.Reader, v rescueInfo, parent string, stats *rescueStats, 
 				}
 			}
 			if stats != nil {
+				if report.Settings > 0 && len(entries) == report.Settings {
+					b, err := json.Marshal(entries)
+					if err != nil {
+						return "", errRescue
+					}
+					report.Index = string(b)
+				}
 				report.Items = i
 				report.Bytes = total
 				report.Sum = string(b)
@@ -409,6 +431,15 @@ func rescueScan(src io.Reader, v rescueInfo, parent string, stats *rescueStats, 
 		if config {
 			report.Settings++
 			report.SettingsBytes += h.Size
+			if report.Settings <= rescueChoices && rescueVisibleName(h.Name) {
+				entries = append(entries, rescueEntry{report.Settings, h.Name, h.Size})
+			}
+			if scope != nil {
+				config = scope[report.Settings]
+				if config {
+					selected++
+				}
+			}
 		}
 		write := root != nil && (mode == rescueExact || config)
 		if write && path.Dir(h.Name) != "." {

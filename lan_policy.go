@@ -55,7 +55,7 @@ func lanNormalize(p M) (M, error) {
 		bkey = "bridges"
 	}
 	for key := range p {
-		if key != bkey && key != "mode" && key != "devices" && key != "subnets" && key != "grants" && key != "public_groups" && key != "public_sources" && key != "public_lists" && key != "public_primary" && key != "public_dns" && key != "peer_grants" && key != "device_modes" && key != "limits" && key != "ipv6_grants" {
+		if key != bkey && key != "mode" && key != "devices" && key != "subnets" && key != "grants" && key != "public_groups" && key != "public_sources" && key != "public_lists" && key != "public_primary" && key != "public_dns" && key != "peer_grants" && key != "device_modes" && key != "limits" && key != "ipv6_grants" && key != "segment_sources" {
 			return nil, E("Укажите режим, сегменты LAN, устройства и подсети")
 		}
 	}
@@ -121,6 +121,20 @@ func lanNormalize(p M) (M, error) {
 	nets = netPrefixSort(nets)
 	sort.Strings(entries)
 	m := M{"mode": mode, "devices": entries, "subnets": nets}
+	if raw, present := p["segment_sources"]; present {
+		ids, ok := netStrings(raw)
+		if !ok || len(ids) > 64 || len(ids) > 0 && (mode != "all" || bkey != "bridges" || len(devices) != 0) {
+			return nil, E(lanInvalidPeers)
+		}
+		for _, id := range ids {
+			if !lanPeerID.MatchString(id) {
+				return nil, E(lanInvalidPeers)
+			}
+		}
+		if len(ids) > 0 {
+			m["segment_sources"] = netUnique(ids)
+		}
+	}
 	if raw, present := p["peer_grants"]; present {
 		g, err := lanPeerGrants(raw, entries)
 		if err != nil {
@@ -393,6 +407,9 @@ func (n *networkRuntime) lanWanted(params, snap, prior M) (M, error) {
 	if gs(c, "mode") == "off" {
 		return c, nil
 	}
+	if lanSegmentAuto(prior) && params["segment_sources"] == nil {
+		return nil, E(lanGroupsStale, 409)
+	}
 	if _, present := params["ipv6_grants"]; !present && len(gm(prior, "ipv6_grants")) > 0 {
 		return nil, E(lan6Invalid, 409)
 	}
@@ -450,7 +467,11 @@ func (n *networkRuntime) lanWanted(params, snap, prior M) (M, error) {
 		}
 	}
 	local = lanWithAdvertised(local, prefs)
-	if lanDynamic(c) {
+	if lanSegmentAuto(c) {
+		if err := n.bindSegmentSources(c, snap, prior, addresses); err != nil {
+			return nil, err
+		}
+	} else if lanDynamic(c) {
 		if e := lanBindPeers(c, snap, prior, local, n.tun); e != nil {
 			return nil, e
 		}
@@ -518,7 +539,7 @@ func (n *networkRuntime) lanWanted(params, snap, prior M) (M, error) {
 	}
 	// A source-only subscription on a router already accepting routes doesn't
 	// need to change how the router itself reaches its ZeroTier peers.
-	if lanDenyOnly(c) || (len(strList(c["subnets"])) == 0 && gb(prefs, "RouteAll") && len(strList(prior["zero_tier_sources"])) == 0) {
+	if lanDenyOnly(c) || (len(strList(c["subnets"])) == 0 && (lanSegmentAuto(c) || gb(prefs, "RouteAll") && len(strList(prior["zero_tier_sources"])) == 0)) {
 		zt = nil
 	}
 	c["zero_tier_sources"] = netUnique(zt)
@@ -562,6 +583,10 @@ func (n *networkRuntime) lanPreview(params M) (M, error) {
 	}
 	add("Сегменты LAN", shown(prior), shown(wanted))
 	add("Подсети", prior["subnets"], wanted["subnets"])
+	if lanSegmentAuto(prior) || lanSegmentAuto(wanted) {
+		add("Доверенные источники сегментов", segmentSourceLabels(prior, snap), segmentSourceLabels(wanted, snap))
+		add("Частные подсети сегментов", segmentDestinations(prior), segmentDestinations(wanted))
+	}
 	if wanted["bridges"] != nil && prior["bridges"] == nil && len(lanManagedSubnets(wanted)) > 0 {
 		add("Через Tailscale из остальных сегментов", "По системным правилам", "Закрыто к указанным подсетям")
 	}

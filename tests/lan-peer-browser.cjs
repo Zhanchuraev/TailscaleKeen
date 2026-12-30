@@ -11,7 +11,7 @@ const saved={mode:'selected',bridges:['br0'],devices:[a],device_bridges:{[a]:'br
 let browser;
 before(async()=>{browser=await chromium.launch({channel:process.env.TSK_CHROMIUM_CHANNEL});});
 after(async()=>{await browser?.close();});
-async function fixture(t,lan,lang='ru'){
+async function fixture(t,lan,lang='ru',scan={}){
  const page=await browser.newPage();
  t.after(()=>page.context().close());
  page.setDefaultTimeout(5500);
@@ -28,6 +28,7 @@ async function fixture(t,lan,lang='ru'){
   case '/api/session':return json({configured:true,authenticated:true,version:'1.0',user:'test',csrf:'fixture'});
   case '/api/dashboard':return json({panel_version:'1.0',system:{},config:{},devices:{},jobs:[],lan_access:lan,lan_access_revision:'test',tailscale:{online:true,backend_state:'Running',version:'1',health:[],prefs:{},self:{},peers:[peer,extra]}});
   case '/api/lan-segments':return json([{id:'br0',name:'Home',networks:['192.0.2.0/24']}]);
+  case '/api/lan-auto':return json(scan);
   case '/api/lan-devices':return json([a,b].map((d,i)=>({ip:d.split(' ')[0],mac:d.split(' ')[1],bridge:'br0',name:'Laptop '+i})));
   case '/api/actions/plan':{
    const body=route.request().postDataJSON();
@@ -49,6 +50,24 @@ async function fixture(t,lan,lang='ru'){
   return plans[0].params;
  }};
 }
+test('segment subscriptions opt in, inspect conflicts and send only trusted node IDs',async t=>{
+ const scan={rows:[{id:peer.ID,prefix:'192.168.10.0/24',reason:'zerotier'}]};
+ const {page,plan}=await fixture(t,{mode:'off',bridge:'br0',subnets:[],devices:[]},'en',scan);
+ await page.locator('[data-lan-autostart]').click();
+ assert.ok(await page.locator('#lan-access-form [type=submit]').isDisabled());
+ await page.locator('[data-lan-source-list] input[value="client-1"]').check();
+ await page.locator('[data-lan-scan] summary').click();
+ await page.locator('[data-lan-find]').fill('192.168.10');
+ await page.locator('[data-lan-candidates]').getByText('Overlaps ZeroTier').waitFor();
+ const got=await plan();
+ assert.deepEqual(got,{mode:'all',bridges:['br0'],devices:[],subnets:[],segment_sources:[peer.ID]});
+});
+test('the external adapter disables the segment toggle and reports active routes',async t=>{
+ const {page}=await fixture(t,{mode:'all',bridges:['br0'],subnets:['10.1.1.0/24'],devices:[]},'ru',{block:'adapter',active:['192.168.10.0/24']});
+ await page.locator('[data-lan-scan] summary').click();
+ await page.locator('[data-lan-adapter]').filter({hasText:'192.168.10.0/24'}).waitFor();
+ assert.ok(await page.locator('[name=segment_auto]').isDisabled());
+});
 test('automatic only from a clean policy with explicit selection',async t=>{
  const {page,plan}=await fixture(t,{mode:'off',bridge:'br0',subnets:[],devices:[]},'en');
  await page.locator('[data-lan-off] [data-lan-enable]').click();

@@ -361,6 +361,11 @@ func choiceInfo(cfg *choiceState, live choiceLive, v *choiceScan, rt *pathChoice
 		"revision": policyRevision(M{"rows": v.rows, "realm": v.realm, "tun": v.tun, "saved": cfg.Saved, "rules": live.entries, "lan": cfg.LAN, "groups": cfg.Groups, "access": policyRevision(v.lan)})}
 	cfg.clientInfo(v, rt, live, result)
 	result["groups"] = cfg.groupInfo(v)
+	// Only report prerequisites. Creating a namespace on a managed router
+	// would change the host and is not a capability probe.
+	_, nsErr := os.Readlink("/proc/self/ns/net")
+	tunDev, tunErr := os.Stat("/dev/net/tun")
+	result["exit_host"] = M{"netns": nsErr == nil, "tun": tunErr == nil && tunDev.Mode()&os.ModeCharDevice != 0}
 	if t := cfg.Trial; t != nil {
 		result["trial"] = M{"id": t.ID, "prefix": t.Prefix, "mode": t.Next.Mode, "target": t.Target, "mine": t.Owner == owner && rt.trial == t.ID, "seconds": max(0, int((choiceTimeout-time.Since(rt.started))/time.Second))}
 		gm(result, "trial")["clients"] = len(t.Clients)

@@ -1630,6 +1630,139 @@ function lanRouteSummary(routes){
  if(!routes?.length)return uiText("Нет активных подсетей");
  return routes.length>12?routeDetails(uiText("Активные подсети"),routes):E(routes.join(' · '));
 }
+function segmentAutoView(state){
+ const t=(ru,en)=>panelLanguage==='en'?en:ru;
+ return '<div class="note warn" data-lan-adapter hidden></div>'+
+  '<section data-lan-auto hidden>'+
+  check('segment_auto',t('Принимать частные подсети автоматически','Automatically accept private subnets'),
+   t('Для всех клиентов выбранных сегментов, включая новые устройства. Интернет и Exit Node остаются без изменений.',
+    'For all clients on the selected segments, including new devices. Internet and Exit Node settings stay unchanged.'),!!state.segment_sources?.length)+
+  '<div data-lan-source-options hidden><fieldset class="lan-segments"><legend>'+t('Доверенные источники','Trusted sources')+'</legend>'+
+  '<p class="muted small">'+t('Отметьте узлы, которым доверяете публиковать новые частные сети IPv4. Сети из ручного списка сохраняются отдельно.',
+    'Choose nodes you trust to advertise new private IPv4 networks. Manual subnets are kept separately.')+'</p>'+
+  '<div class="lan-segment-grid" data-lan-source-list></div></fieldset></div>'+
+  '<p class="muted small" data-lan-source-hint role="status"></p></section>'+
+  '<details data-lan-scan hidden><summary>'+t('Проверить подсеть','Check a subnet')+'</summary>'+
+  '<div class="lan-inline"><input class="search" type="search" data-lan-find aria-label="'+t('Подсеть или узел','Subnet or node')+
+   '" placeholder="192.168.10.0/24"><button type="button" class="quiet" data-lan-check>'+uiText("Обновить")+'</button></div>'+
+  '<div data-lan-candidates aria-live="polite"></div></details>';
+}
+
+function segmentAutoEditor(form,state,mode,refresh){
+ const t=(ru,en)=>panelLanguage==='en'?en:ru;
+ const toggle=form.elements.segment_auto, list=$('[data-lan-source-list]',form), hint=$('[data-lan-source-hint]',form);
+ const selected=new Set(state.segment_sources||[]), scan=$('[data-lan-scan]',form), search=$('[data-lan-find]',form);
+ const button=$('[data-lan-check]',form), adapter=$('[data-lan-adapter]',form), direct=$('[data-lan-autostart]',form);
+ const reasons={
+  profile:t('Изменился профиль Tailscale. Отключите прежнее правило и выберите источники заново.','Tailscale profile changed. Disable the old rule and reselect the sources.'),
+  bridge:t('Изменился адрес сегмента. Проверьте и сохраните настройки.','The segment address changed. Review and save the settings.'),
+  unknown:t('Не удалось проверить маршруты','Cannot inspect routes'),
+  capacity:t('Слишком много маршрутов','Too many routes'),
+  offline:t('Роутер не подключён','Router is offline'),
+  expired:t('Ключ источника истёк','Source key expired'),
+  'peer-offline':t('Источник не в сети','Source offline'),
+  standby:t('Нет основного маршрута от узла. Проверьте одобрение и резерв.','No primary route from this node. Check approval and standby status.'),
+  'not-allowed':t('Нет в разрешённых адресах узла','Not in the allowed IPs for this node'),
+  multiple:t('Несколько основных источников','Multiple primary sources'),
+  manual:t('Пересечение с ручным списком','Overlaps the manual list'),
+  zerotier:t('Пересечение с ZeroTier','Overlaps ZeroTier'),
+  local:t('Локальная или объявляемая сеть','Local or advertised subnet'),
+  policy:t('Приоритет другого правила','Higher priority routing rule'),
+  other:t('Маршрут в другой таблице','Route in a different table'),
+  nested:t('Вложенный маршрут Tailscale','Nested Tailscale route'),
+  accept:t('Приём маршрутов на роутере выключен','Route acceptance is off on this router'),
+  absent:t('Нет точного маршрута в таблице 52','No exact route in table 52'),
+  proxy:t('Не подтверждено исключение из правил XKeen','Cannot confirm an exception in XKeen rules')
+ };
+ let report, pending=false, checkedAt=0, last='';
+ const hasAdapter=()=>data.segment_adapter===true||report?.block==='adapter';
+ const choices=()=>new Map((data.tailscale.peers||[]).filter(p=>p.ID&&p.ID!==data.tailscale.self?.ID).map(p=>[String(p.ID),p]));
+ const label=(peers,id)=>peers.get(id)?.HostName||peers.get(id)?.DNSName||'#'+id;
+ function status(){
+  const peers=choices(), term=search.value.toLowerCase().trim(), rows=$('[data-lan-candidates]',form);
+  if(!report||report.block){rows.textContent=report?reasons[report.block]||'':t('Проверяем…','Checking…');return;}
+  const matches=(report.rows||[]).filter(r=>(r.prefix+' '+label(peers,r.id)).toLowerCase().includes(term));
+  if(!matches.length){
+   rows.textContent=t('Подсеть не найдена. Проверьте публикацию на источнике, одобрение на сервере и права доступа.','Subnet not found. Check the source advertisement, server approval and access rules.');
+   return;
+  }
+  rows.innerHTML=matches.slice(0,100).map(row=>{
+   const live=state.segment_sources?.includes(row.id)&&data.lan_access?.peer_routes?.[row.id]?.includes(row.prefix);
+   const detail=reasons[row.reason]||(live?t('В правилах панели','In panel rules'):
+    !toggle.checked||!selected.has(row.id)?t('Источник не выбран','Source not selected'):t('Доступна для приёма','Eligible'));
+   return '<div class="route-line"><div><strong>'+E(row.prefix)+'</strong><small>'+E(label(peers,row.id))+'</small></div><span>'+E(detail)+'</span></div>';
+  }).join('')+(matches.length>100?'<p>'+t('Показаны первые 100. Уточните поиск.','Showing the first 100. Refine your search.')+'</p>':'');
+ }
+ function draw(){
+  const all=mode.value==='all', mounted=hasAdapter();
+  adapter.hidden=!mounted;
+  if(mounted){
+   const active=report?.active;
+   adapter.textContent=t('Установлен отдельный адаптер S99tsk-home-routes. ','The standalone S99tsk-home-routes adapter is installed. ')+
+    (active?.length?t('В таблице 52 с правилами 64/65 · ','In table 52 with rules 64/65 · ')+active.join(', '):
+     active?t('Подтверждённых пар правил нет.','No confirmed rule pairs.'):t('Статус правил пока неизвестен.','Rule status is unknown.'))+
+    t(' Автоприём панели недоступен. При включении доступа через панель адаптер снимет свои правила.',
+     ' Panel auto-acceptance is unavailable. The adapter will withdraw its rules if panel access is enabled.');
+  }
+  direct.hidden=mounted;
+  $('[data-lan-auto]',form).hidden=!all;
+  toggle.disabled=mounted&&!toggle.checked;
+  $('[data-lan-source-options]',form).hidden=!toggle.checked;
+  scan.hidden=!all&&!mounted;
+  search.hidden=mounted;
+  if(all&&toggle.checked){
+   const peers=choices();
+   const ids=[...new Set([...selected,...peers.keys()])].sort((a,b)=>label(peers,a).localeCompare(label(peers,b),panelLocale));
+   const html=ids.map(id=>{
+    const node=peers.get(id), address=node?.TailscaleIPs?.[0]||'#'+id;
+    const count=(report?.rows||[]).filter(row=>!row.reason&&row.id===id).length;
+    return '<label class="lan-route-option"><input type="checkbox" value="'+E(id)+'" '+(selected.has(id)?'checked':'')+
+     '><span class="lan-route-name"><strong>'+E(label(peers,id))+'</strong><small>'+E(address)+' · '+
+     (!node?.Online?uiText("Не в сети"):report&&!report.block?t('Доступно сетей · ','Eligible networks · ')+count:uiText("В сети"))+'</small></span></label>';
+   }).join('');
+   if(html!==last){
+    const focus=list.contains(document.activeElement)?document.activeElement.value:null;
+    list.innerHTML=html;last=html;
+    for(const box of $$('input',list)){
+     box.onchange=()=>{if(box.checked)selected.add(box.value);else selected.delete(box.value);refresh();};
+     if(box.value===focus)box.focus({preventScroll:true});
+    }
+   }
+  }
+  hint.textContent=!toggle.checked?(state.segment_sources?.length&&!form.elements.subnets.value.trim()?
+   t('После применения доступ для сегментов будет выключен.','Applying will disable access for these segments.'):''):
+   reasons[report?.block]||(!selected.size?t('Выберите хотя бы один источник.','Choose at least one source.'):
+   t('Выбрано источников · ','Selected sources · ')+selected.size+' / 64');
+  if(all&&toggle.checked&&(!selected.size||selected.size>64||mounted))$('[type="submit"]',form).disabled=true;
+  if(scan.open)status();
+ }
+ async function load(){
+  if(pending||!form.isConnected)return;
+  pending=true;button.disabled=true;
+  try{report=await api('/api/lan-auto');}
+  catch{report={block:'unknown'};}
+  finally{pending=false;checkedAt=Date.now();button.disabled=false;}
+  if(form.isConnected)draw();
+ }
+ direct.onclick=()=>{mode.value='all';toggle.checked=true;refresh();load();toggle.focus();};
+ toggle.onchange=()=>{refresh();if(toggle.checked)load();};
+ button.onclick=load;
+ search.oninput=status;
+ scan.ontoggle=()=>{if(scan.open){status();load();}};
+ if(hasAdapter()||toggle.checked)load();
+ return {
+  draw,
+  refresh(){if(hasAdapter()||mode.value==='all'&&(toggle.checked||scan.open)){draw();if(Date.now()-checkedAt>19000)load();}},
+  apply(params){
+   if(mode.value==='all'&&toggle.checked)params.segment_sources=[...selected].sort();
+   else if(state.segment_sources?.length){
+    params.segment_sources=[];
+    if(mode.value==='all'&&!params.subnets.length)params.mode='off';
+   }
+  }
+ };
+}
+
 function lanAccessView(){
  const c=data.lan_access||{mode:'off',bridge:'br0',subnets:[]};
  const modes={off:uiText("Выключено"),selected:uiText("По устройствам"),all:uiText("Все устройства выбранных сегментов")};
@@ -1645,7 +1778,9 @@ function lanAccessView(){
   `<p>${uiText("Чтобы выбирать сети отдельно для каждого устройства, переключите режим.")}</p>`+
   `<button type="button" data-lan-enable>${uiText("Выбрать устройства")}</button></div>`+
   `<div class="note lan-state" data-lan-off><strong>${uiText("Правила доступа выключены")}</strong>`+
-  `<button type="button" data-lan-enable>${uiText("Настроить доступ")}</button></div>`+
+  `<button type="button" data-lan-enable>${uiText("Настроить доступ")}</button>`+
+  `<button type="button" class="quiet" data-lan-autostart>${uiText("Автоприём для сегментов")}</button></div>`+
+  segmentAutoView(c)+
   `<details class="lan-advanced"><summary>${uiText("Дополнительные настройки")}</summary>`+
   `<div class="lan-advanced-grid"><label class="lan-mode">${uiText("Режим доступа")}<select name="mode">`+
   Object.entries(modes).map(([value,label])=>'<option value="'+value+'" '+(c.mode===value?'selected':'')+'>'+label+'</option>').join('')+
@@ -1735,6 +1870,7 @@ function bindLanAccess(){
  const state=data.lan_access||{mode:'off',bridge:'br0',devices:[],subnets:[]};
  const revision=data.lan_access_revision;
  const {mode,subnets,manual_ip:manualIp,manual_mac:manualMac,device_search:search}=form.elements;
+ const autoSegments=segmentAutoEditor(form,state,mode,render);
  const devices=$('[data-lan-devices]',form), editor=$('[data-lan-editor]',form);
  const picker=$('.lan-picker',form), pickerList=$('[data-lan-picker-list]',picker), pickerStatus=$('[data-lan-picker-status]',picker);
  const openPicker=$('[data-lan-open]',form);
@@ -2113,6 +2249,7 @@ function bindLanAccess(){
    selected&&excluded?uiText("Правила для устройств снятых сегментов будут удалены при сохранении."):'';
   openPicker.disabled=!bridges.size;
   $('[type="submit"]',form).disabled=enabled&&!bridges.size;
+  autoSegments.draw();
   if(selected){renderDevices();renderEditor();}else editor.replaceChildren();
   renderPicker();
  }
@@ -2206,6 +2343,7 @@ function bindLanAccess(){
  function paramsForPlan(){
   const available=routes();
   const params={mode:mode.value,bridges:[...bridges].sort(),subnets:available,devices:[]};
+  autoSegments.apply(params);
   if(mode.value==='selected'){
    params.devices=visibleDevices().sort();
    params.grants=Object.fromEntries(params.devices.map(device=>[device,hasManual(device)?available.filter(route=>grants.get(device).has(route)):[]]));
@@ -2250,6 +2388,7 @@ function bindLanAccess(){
   if(focused)$(focused==='SUMMARY'?'summary':'div',next).focus({preventScroll:true});
  }
  function refreshPeers(){
+  if(form.isConnected&&revision===data.lan_access_revision)autoSegments.refresh();
   if(!form.isConnected||mode.value!=='selected'||!active||revision!==data.lan_access_revision)return;
   peers.clear();
   for(const peer of data.tailscale.peers)if(peer.ID)peers.set(String(peer.ID),peer);

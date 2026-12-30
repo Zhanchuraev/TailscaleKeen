@@ -204,13 +204,14 @@ for(const lang of ['ru','en'])test('different router · Entware migration is con
  await page.setViewportSize({width:320,height:840});
  const calls=[],vol='b'.repeat(64),file='tsk-20261201001200-1234567890123456.tgz';
  const preview={state:'verified',volume:vol,file,revision:'ready2',bytes:12000,items:55,free:2e8,needed:1e8,model:'Testing',arch:'arm64',firmware:'5',
+  catalog:[1,2,3].map(id=>({id,name:'opt/etc/'+'app'.repeat(48)+id+'.conf',bytes:120})),digest:'a'.repeat(64),
   source:{model:'Old device',arch:'mips',firmware:'4'},compatible:false,portable:true,portableNeeded:8e7,settings:3,programs:10,
   packages:{count:2,compared:true,missing:1,changed:1,rows:[{name:'nano',archive:'8.1',local:'7.8'},{name:'htop',archive:'3.2'}]}};
  await page.route('**/api/session',r=>r.fulfill({json:{configured:true,authenticated:true,user:'owner',role:'owner',csrf:'test',version:'12.4.0'}}));
  await page.route('**/api/backups?*',r=>r.fulfill({json:{items:[]}}));
  await page.route('**/api/rescue',async r=>{
   const q=r.request().postDataJSON();calls.push(q);
-  const responses={options:{volumes:[{id:vol,name:'USB'}],status:{state:'idle'}},list:{files:[file,file.replace('1200','1300')]},verify:preview,
+  const responses={options:{volumes:[{id:vol,name:'USB'}],status:{state:'idle'},image:{bytes:2**30,targets:{[vol]:{state:'same',free:2**33}}}},list:{files:[file,file.replace('1200','1300')]},verify:preview,
    migrate:{...preview,state:'restored',configsOnly:true,readback:true,destination:'.tsk-recovery/.tsk-rescue-0123'}};
   await r.fulfill({json:responses[q.op]});
  });
@@ -221,6 +222,7 @@ for(const lang of ['ru','en'])test('different router · Entware migration is con
  assert.match(await page.innerText('[data-r-source]'),/Old device.*mips/);
  assert.ok(await page.locator('[data-r-action=restore]').isDisabled());
  assert.ok(await page.locator('[data-r-action=migrate]').isEnabled());
+ assert.match(await page.textContent('[data-r-image]'),/того же диска|source disk/);
  await page.click('[data-r-packages] summary');
  assert.match(await page.innerText('[data-r-rows]'),/nano.*8.1.*7.8/);
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
@@ -228,6 +230,11 @@ for(const lang of ['ru','en'])test('different router · Entware migration is con
  assert.ok(await page.locator('[data-r-action=migrate]').isDisabled());
  await page.selectOption('[data-r-file]',{index:0});
  await page.click('[data-r-action=verify]');
+ await page.click('[data-r-selection] summary');
+ await page.click('[data-r-none]');
+ assert.ok(await page.locator('[data-r-action=migrate]').isDisabled());
+ await page.locator('[data-r-files] input').nth(1).check();
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
  page.once('dialog',d=>d.dismiss());
  await page.click('[data-r-action=migrate]');
  assert.deepEqual(calls.map(x=>x.op),['options','list','verify','verify']);
@@ -235,6 +242,6 @@ for(const lang of ['ru','en'])test('different router · Entware migration is con
  await page.click('[data-r-action=migrate]');
  await page.waitForSelector('[data-r-readback]');
  assert.match(await page.innerText('[data-r-readback]'),/entware-packages.tsv/);
- assert.deepEqual(calls.at(-1),{op:'migrate',file,volume:vol,revision:'ready2',confirmed:true});
+ assert.deepEqual(calls.at(-1),{op:'migrate',file,volume:vol,revision:'ready2',confirmed:true,selection:['2']});
  assert.deepEqual(plans,[]);
 });

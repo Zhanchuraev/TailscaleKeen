@@ -89,7 +89,7 @@ async function fixture(t,width,lang){
     }));
     await fixture.hold?.[period];
     return send({period,epoch,server_time:now,step,points:fixture.empty?[]:points,
-     target:fixture.target||'',...fixture.multi,alerts:fixture.alerts||[],events:fixture.events||[],presence:fixture.presence,archive:fixture.archive,
+     target:fixture.target||'',...fixture.multi,alerts:fixture.alerts||[],events:fixture.events||[],presence:fixture.presence,availability:fixture.availability,archive:fixture.archive,
      paths:fixture.preview?[{path:'direct',rx:3960000000,tx:800000000},{path:'derp',rx:214000000,tx:52000000},{path:'relay',rx:28300000,tx:6100000}]:
       [{path:'direct',rx:1250000,tx:300000},{path:'derp',rx:null,tx:null}],token_enabled:!!fixture.token});
    }
@@ -441,6 +441,21 @@ for(const [width,lang] of [[320,'ru'],[390,'en'],[1490,'ru']]){
  });
 }
 
+test('Subnet and device interruptions distinguish interrupted and recovered observations',async t=>{
+ const {page,fixture:state}=await fixture(t,390,'en');
+ const at=Math.floor(Date.now()/1000)-245;
+ state.events=[{at,kind:'peer_unstable',subject:'PC',state:'problem',duration:245}];
+ state.presence={state:'ready',last:at+180,rows:[{at,node:'abc',name:'PC',kind:'offline',before:'online',after:'offline'}]};
+ state.availability={tracking:true,losses:[{node:'abc',at,recovered:at+120}],subnets:[
+  {prefix:'10.0.0.0/24',at,recovered:at+180,reason:'offline'},
+  {prefix:'fd00:1::/64',at,interrupted:true,reason:'hidden'}]};
+ await page.click('[data-mon=events]');
+ await page.click('#availability-subnets summary');
+ assert.match(await page.innerText('#presence-list'),/Restored.*2 min/);
+ assert.match(await page.innerText('#availability-subnets'),/Observation interrupted/);
+ assert.match(await page.innerText('#availability-subnets'),/3 min/);
+ assert.match(await page.innerText('#mon-body'),/Unstable connection/);
+});
 for(const [width,lang] of [[320,'ru'],[390,'en']])test('Visibility log separates disappearance from offline, filters by node '+lang,async t=>{
  const {page,fixture:state}=await fixture(t,width,lang);
  const at=Math.floor(Date.now()/1000)-245;

@@ -366,6 +366,10 @@ function rescuePanelView(){
   <label>${t('Накопитель','Drive')}<select data-r-volume></select></label>
   <div class="form-actions"><button type="button" data-r-action="reload">${t('Обновить','Refresh')}</button><button type="button" data-r-action="create" disabled>${t('Создать локальную копию','Create local backup')}</button></div>
   <p data-r-space class="muted small"></p>
+  <details><summary>${t('Поместится ли полный образ USB?','Will a full USB disk image fit?')}</summary>
+   <p data-r-image aria-live="polite"></p>
+   <p class="muted small">${t('Это оценка места для всех разделов, включая свободное пространство. Для точной копии подключите отключённый диск к компьютеру и снимайте образ без записи на исходный диск. Панель не читает секторы и не отключает USB.','The estimate covers all partitions and unused sectors. Create the image offline on a computer with the source unmounted and read-only. This check neither reads raw sectors nor unmounts USB devices.')}</p>
+  </details>
   <div data-r-input hidden>
    <h3>${t('2. Проверьте копию на целевом роутере','2. Check the backup on the destination router')}</h3>
    <details><summary>${t('Перенести файл .age с компьютера','Stage an .age file from a computer')}</summary>
@@ -386,9 +390,16 @@ function rescuePanelView(){
     <div class="table-wrap"><table class="table"><thead><tr><th>${t('Пакет','Package')}</th><th>${t('В архиве','Backup')}</th><th>${t('На роутере','Router')}</th></tr></thead><tbody data-r-rows></tbody></table></div>
     <p data-r-limit class="muted small"></p>
    </details>
+   <p data-r-digest class="muted small" hidden></p>
    <div data-r-choose>
     <h3>${t('3. Подготовьте файлы на USB','3. Stage the files on USB')}</h3>
     <p>${t('Рабочая /opt и настройки роутера сохранятся. Полная распаковка включает программы и startup-config. Для переноса настроек будут отобраны только обычные файлы конфигурации и список пакетов, если он доступен.','Live /opt and router settings stay unchanged. Full extraction includes programs and startup-config. Migration selects ordinary configuration files and the package list when available.')}</p>
+    <details data-r-selection hidden><summary>${t('Выбрать файлы для переноса','Choose settings to migrate')}</summary>
+     <p class="muted small">${t('Выбор действует только для переноса настроек. Список пакетов включается отдельно. При полной распаковке будут извлечены все файлы.','Selection applies only to settings migration. A package list is included when available. Full extraction always restores every file.')}</p>
+     <div class="form-actions"><button data-r-all type="button">${t('Выбрать все','Select all')}</button><button data-r-none type="button">${t('Снять выбор','Clear selection')}</button></div>
+     <div data-r-files></div>
+    </details>
+    <p data-r-count class="muted small"></p>
     <div class="form-actions"><button type="button" data-r-action="restore" class="primary" disabled>${t('Распаковать полностью','Extract all')}</button>
     <button type="button" data-r-action="migrate" disabled>${t('Подготовить перенос настроек','Stage settings')}</button></div>
     <p data-r-advice class="muted small"></p>
@@ -406,7 +417,55 @@ function rescuePanelBind(){
  const t=serveText,pick=k=>root.querySelector('[data-r-'+k+']'),box=root.querySelector('details'),drive=pick('volume'),file=pick('file'),note=pick('note');
  const action=k=>root.querySelector('[data-r-action="'+k+'"]');
  const call=params=>api('/api/rescue',params,AbortSignal.timeout(15000));
- let rev='',busy=false,request=0,timer,full=false,portable=false;
+ let rev='',busy=false,request=0,timer,full=false,portable=false,image=null,selection=null;
+ function showImage(){
+  const target=image?.targets?.[drive.value];
+  const hints={same:t('Это другой раздел того же диска. Нужен отдельный диск.','This partition is on the source disk. Use a separate disk.'),
+   space:t('Недостаточно места с запасом 64 МиБ.','Not enough space including the 64 MiB reserve.'),
+   capacity:t('Места с запасом 64 МиБ достаточно. Проверьте предельный размер файла перед копированием.','Enough space including a 64 MiB reserve. Check file size limits before copying.'),
+   fat:t('FAT не примет единый файл такого размера.','FAT cannot store a single file of this size.')};
+  pick('image').textContent=image?.bytes?
+   [t('Диск Entware','Entware disk')+' · '+size(image.bytes),target?t('Свободно','Available')+' · '+size(target.free):'',hints[target?.state]||t('Подключите независимый диск для оценки места.','Connect a separate disk to estimate available space.')].filter(Boolean).join(' · '):
+   t('Не удалось определить физический USB-диск Entware.','Could not identify the Entware USB disk.');
+ }
+ function refreshSelection(){
+  if(!selection)return;
+  const rows=[...pick('files').querySelectorAll('input:checked')];
+  const bytes=rows.reduce((n,x)=>n+Number(x.dataset.bytes),0);
+  selection.ids=rows.map(x=>x.value);
+  const needed=selection.overhead+bytes;
+  portable=rows.length>0&&needed<=selection.free;
+  pick('count').textContent=t('Выбрано','Selected')+' '+rows.length+' / '+selection.total+' · '+t('Нужно с запасом','Required with reserve')+' '+size(needed)+
+    (rows.length&&needed>selection.free?t(' · Недостаточно места',' · Insufficient space'):'');
+  controls();
+ }
+ function choose(r){
+  selection=null;pick('selection').hidden=true;pick('selection').open=false;pick('files').replaceChildren();pick('count').textContent='';
+  const digest=pick('digest');digest.hidden=!r.digest;
+  digest.replaceChildren();
+  if(/^[0-9a-f]{64}$/.test(r.digest||'')){
+   digest.append(t('Контрольная сумма содержимого SHA-256','Content SHA-256')+' · ');
+   for(const chunk of r.digest.match(/.{8}/g))digest.append(chunk,document.createElement('wbr'));
+  }
+  if(!r.settings||r.state==='restored')return;
+  if(!Array.isArray(r.catalog)||r.catalog.length!==r.settings){
+   pick('count').textContent=t('По отдельности можно выбрать до 256 конфигураций с короткими именами. Сейчас доступен перенос всего набора.','Selection requires up to 256 configurations with short names. The full set can still be migrated.');return;
+  }
+  const bytes=r.catalog.reduce((n,k)=>n+k.bytes,0);
+  selection={total:r.settings,overhead:r.portableNeeded-bytes,free:r.free,ids:[]};
+  for(const entry of r.catalog){
+   const label=document.createElement('label'),x=document.createElement('input'),name=document.createElement('bdi');
+   name.textContent=entry.name;label.className='check';x.type='checkbox';x.checked=true;
+   x.value=String(entry.id);x.dataset.bytes=String(entry.bytes);label.append(x,name);
+   pick('files').append(label);
+  }
+  pick('selection').hidden=false;refreshSelection();
+ }
+ pick('files').onchange=refreshSelection;
+ for(const id of ['all','none'])pick(id).onclick=()=>{
+  for(const el of pick('files').querySelectorAll('input'))el.checked=id==='all';
+  refreshSelection();
+ };
  const size=n=>Number.isFinite(n)?Math.ceil(n/1048576).toLocaleString(panelLanguage)+t(' МиБ',' MiB'):'—';
  const open=k=>k===request&&box.open&&root.isConnected&&session.role==='owner';
  function commands(){
@@ -457,20 +516,20 @@ function rescuePanelBind(){
    pick('match').textContent=allowed?t('Модель, архитектура и прошивка совпадают.','Model, architecture and firmware match.'):t('Модель, архитектура или прошивка отличаются. Полная распаковка заблокирована.','Model, architecture or firmware differ. Full extraction is blocked.');
    if(!done)note.textContent=r.state==='saved'?t('Копия сохранена и проверена.','Backup saved and checked.'):t('Целостность архива подтверждена.','Archive integrity verified.');
    pick('totals').textContent=[r.items+t(' записей',' entries'),size(r.bytes),t('Программ','Programs')+' '+(r.programs??'—'),t('Конфигураций для переноса','Portable settings')+' '+(r.settings??'—')].join(' · ');
-   packageReport(r.packages);
+   packageReport(r.packages);choose(r);
    pick('choose').hidden=done;
    pick('finish').hidden=!done;
    if(done){
-    pick('readback').textContent=[r.configsOnly?t('Подготовлены настройки.','Settings staged.'):t('Выполнена полная распаковка.','Full archive staged.'),r.readback?t('Записанные файлы прочитаны и сверены.','Written files read back and verified.'):'',r.packages?.count?'entware-packages.tsv':''].join(' ');
+    pick('readback').textContent=[r.configsOnly?t('Подготовлены настройки.','Settings staged.'):t('Выполнена полная распаковка.','Full archive staged.'),r.readback?t('Записанные файлы прочитаны и сверены.','Written files read back and verified.'):'',r.selected?t('Конфигураций','Configurations')+' · '+r.selected:'',r.packages?.count?'entware-packages.tsv':''].join(' ');
     return;
    }
    const hints=[t('Свободно','Free')+' '+size(r.free)];
    if(allowed)hints.push(t('Полная распаковка','Full extraction')+' '+size(r.needed));
    if(r.portable)hints.push(t('Перенос настроек','Settings migration')+' '+size(r.portableNeeded));
    else hints.push(t('Нет конфигураций или списка пакетов для переноса.','No eligible configuration files or package inventory to migrate.'));
-   if((allowed&&!full)||(r.portable&&!portable))hints.push(messages.space);
+   if((allowed&&!full)||(r.portable&&!portable&&!selection))hints.push(messages.space);
    pick('advice').textContent=hints.join(' · ');
-   if(full||portable)rev=r.revision;
+   if(full||portable||selection)rev=r.revision;
   }
  }
  async function run(op,job){
@@ -487,13 +546,14 @@ function rescuePanelBind(){
     const prev=v.status.volume||drive.value;
     drive.replaceChildren(...v.volumes.map(x=>new Option(x.name,x.id)));
     if(v.volumes.some(x=>x.id===prev))drive.value=prev;
-    r=v.status;
+    r=v.status;image=v.image;showImage();
    }else if(op==='view')r=await call({op});
    else if(op!=='list'){
     const payload={op,volume:drive.value};
     if(op!=='create')payload.file=file.value;
     if(op!=='verify')payload.confirmed=true;
     if(op==='restore'||op==='migrate')payload.revision=previous;
+    if(op==='migrate'&&selection&&selection.ids.length<selection.total)payload.selection=selection.ids;
     r=await call(payload);
    }
    if(!open(k))return;
@@ -519,7 +579,7 @@ function rescuePanelBind(){
   if(box.open){void run('reload');return}
   clearTimeout(timer);request++;timer=null;busy=false;rev='';file.replaceChildren();pick('output').hidden=true;
  };
- drive.onchange=()=>{file.replaceChildren();void run('list')};
+ drive.onchange=()=>{showImage();file.replaceChildren();void run('list')};
  file.onchange=()=>{rev='';note.textContent='';pick('output').hidden=true;controls()};
  for(const field of ['ip','port'])$('[data-rescue-'+field+']').addEventListener('input',commands);
 }

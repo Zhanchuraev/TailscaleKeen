@@ -90,6 +90,32 @@ const networkAdmin=(()=>{
   }catch{return []}
  }
  function readSaved(){return profiles()[0]}
+ // An explicit, owner-only comparison. Never give the map credentials, user
+ // records, or controller-only devices. A saved secondary server does not
+ // represent the current tailnet, even if it uses the same address range.
+ function timelineProfile(){
+  const control=activeControl();
+  if(!session.authenticated||session.role!=='owner'||!allowedPanel()||!control)return null;
+  return profiles().find(v=>v.provider==='headscale'&&v.server===control&&v.control===control);
+ }
+ async function timelineNodes(signal){
+  const entry=timelineProfile(),epoch=data.tailscale.monitor_epoch;
+  if(!entry||!epoch)throw Error();
+  const {provider,server,savedToken}=entry;
+  const reply=await api('/api/admin',{provider,server,savedToken,action:'list'},signal);
+  if(signal.aborted||epoch!==data?.tailscale?.monitor_epoch||timelineProfile()?.savedToken!==savedToken||!Array.isArray(reply?.devices))throw Error();
+  const ids=new Map(),add=(ip,id)=>ids.set(ip,ids.has(ip)?null:id);
+  for(const p of [data.tailscale.self,...data.tailscale.peers])for(const ip of p.TailscaleIPs||[])add(ip,String(p.ID));
+  const rows=new Map();
+  for(const node of reply.devices){
+   if(!Array.isArray(node.ips)||typeof node.online!=='boolean')continue;
+   const matches=new Set(node.ips.map(ip=>ids.get(ip)).filter(Boolean));
+   if(matches.size!==1)continue;
+   const [id]=matches;
+   rows.set(id,rows.has(id)?null:{id,online:node.online,at:Math.floor(Date.parse(node.lastSeen)/1000)});
+  }
+  return [...rows.values()].filter(Boolean);
+ }
  function storeProfiles(list){
   if(list.length>16)return false;
   try{
@@ -725,6 +751,10 @@ const networkAdmin=(()=>{
         if(result.issued){
          openEditor(title,`<p>${t('Скопируйте ключ сейчас. Прежний ключ можно отозвать отдельно после проверки нового.','Copy the key now. You can revoke the previous key separately after checking the new one.')}</p>
           <strong>ID ${E(result.id)}</strong><input id="tenant-key" type="password" aria-label="Auth key" autocomplete="off" readonly>
+          ${op==='authIssue'&&body.id&&result.rotationProof?`<div class="admin-care">
+           <label class="check-row"><input type="checkbox" id="tenant-replacement-saved"><span>${t('Новый ключ сохранён. Разрешаю повторную проверку и отзыв прежнего ключа','I saved the new key. Recheck and revoke the old key')} · ID ${E(body.id)}</span></label>
+           ${actionButton('tenant-replacement-finish',t('Завершить замену','Complete rotation'),'danger')}
+           <small id="tenant-replacement-state" role="status">${t('Если одноразовый ключ уже использован, проверьте устройство и отзовите прежний ключ вручную.','If the single-use key was already consumed, verify the device and revoke the old key separately.')}</small></div>`:''}
           <div class="dialog-actions">${actionButton('tenant-copy',t('Скопировать','Copy'),'primary')}${actionButton('admin-cancel',uiText('Закрыть'))}</div>`);
          const box=$('#tenant-key');box.value=result.issued;result.issued='';
          $('#tenant-copy').onclick=async ev=>{
@@ -732,6 +762,26 @@ const networkAdmin=(()=>{
           try{if(!window.isSecureContext||!navigator.clipboard?.writeText)throw Error();await navigator.clipboard.writeText(box.value);btn.textContent=t('Скопировано','Copied')}
           catch{if(box.isConnected){box.type='text';box.select();btn.textContent=t('Скопируйте вручную','Copy manually')}}
          };
+         const finish=$('#tenant-replacement-finish'),saved=$('#tenant-replacement-saved');
+         if(finish){
+          finish.disabled=true;
+          saved.onchange=()=>finish.disabled=!saved.checked;
+          finish.onclick=async()=>{
+           if(!current()||flight||!saved.checked||finish.disabled||!window.confirm(t('Отозвать прежний ключ после проверки нового?','Revoke the old key after verifying the new one?')+' ID '+body.id+' → '+result.id))return;
+           saved.disabled=finish.disabled=true;
+           const note=$('#tenant-replacement-state'),validDialog=()=>current()&&curr===dialog&&curr.open&&box.isConnected;
+           note.textContent=uiText('Загрузка…');
+           try{
+            const fresh=await send('authKeys');
+            if(!validDialog())return;
+            if(!fresh.revision||body.id===result.id||![body.id,result.id].every(key=>fresh.keys.some(k=>k.id===key&&k.keyType==='auth'&&!k.invalid&&!k.revoked))){
+             note.textContent=t('Один из ключей недоступен. Отзыв не отправлен.','One key is unavailable. No revocation sent.');return;
+            }
+            await send('authRevoke',{id:body.id,replacementId:result.id,rotationProof:result.rotationProof,revision:fresh.revision,expect:'authRevoke'});
+            if(validDialog())note.textContent=t('Прежний ключ отозван.','Old key revoked.');
+           }catch{if(validDialog())note.textContent=t('Проверьте состояние обоих ключей в списке. Повторный отзыв не отправлен.','Check both keys in the list. Revocation was not retried.')}
+          };
+         }
          $('#admin-cancel').onclick=()=>{box.value='';curr.close()};
         }else curr.close();
         status(t('Запрос принят. Нажмите «Проверить» для повторной сверки.','Request accepted. Select Check to verify the result.'));
@@ -1359,6 +1409,7 @@ const networkAdmin=(()=>{
   // Match explicit network selectors only. This is a local explanation of two
   // snapshots, never an authorization decision, connectivity probe or write.
   const accessList=a=>Array.isArray(a)&&a.length>0&&a.every(s=>typeof s==='string'&&s.length>0);
+  const postureAssertions=value=>Array.isArray(value)?value:value?.assertions;
   function accessNetwork(input){
    if(typeof input!=='string'||input.length>64)return;
    const [address,prefix,...extra]=input.split('/');
@@ -1407,7 +1458,7 @@ const networkAdmin=(()=>{
    const knownTags=new Set(state.devices.flatMap(d=>d.tags));
    const knownUsers=new Set([...state.users.flatMap(u=>[u.name,u.email]),...state.devices.map(d=>d.user)].filter(Boolean).map(accessLogin));
    const activeLists=obj=>new Set(Object.keys(obj||{}).filter(key=>accessList(obj[key])));
-   const groups=activeLists(root.groups),postures=activeLists(root.postures);
+   const groups=activeLists(root.groups),postures=new Set(Object.keys(root.postures||{}).filter(key=>accessList(postureAssertions(root.postures[key]))));
    const disabledIPs=new Set(state.devices.filter(accessUnverified).flatMap(d=>d.ips).map(ip=>accessNetwork(ip)?.number));
    const knownIPs=new Set(state.devices.flatMap(d=>d.ips).map(ip=>accessNetwork(ip)?.number));
    const pools=['100.64.0.0/10','fd7a:115c:a1e0::/48'].map(accessNetwork);
@@ -1432,7 +1483,8 @@ const networkAdmin=(()=>{
    };
    checkPosture('defaultSrcPosture',root.defaultSrcPosture);
    for(const name of groups)for(const member of root.groups[name])checkSelector(name,member);
-   for(const [key,checks] of Object.entries(root.postures||{})){
+   for(const [key,definition] of Object.entries(root.postures||{})){
+    const checks=postureAssertions(definition);
     if(!accessList(checks))continue;
     const systems=checks.filter(x=>/^node:os\s*==\s*'[^']+'$/.test(x)).map(x=>x.split("'")[1]);
     if(new Set(systems).size>1)flag(key,t('Взаимоисключающие требования к ОС','Conflicting operating system requirements'));
@@ -1743,8 +1795,13 @@ const networkAdmin=(()=>{
     <label>${t('Проверка','Posture')}<select id="posture-select"><option value="">${t('Новая проверка','New posture')}</option>${names.map((key,i)=>`<option value="${i}">${E(key)}</option>`).join('')}</select></label>
     <label>${t('Имя после posture:','Name after posture:')}<input id="posture-name" required maxlength="64" pattern="[a-zA-Z][a-zA-Z0-9_\\-]{0,63}" placeholder="work"></label>
     <label>${t('Система','OS')}<select id="posture-os"><option value="">${t('Любая','Any')}</option>${systems.map(os=>`<option value="${os}">${os}</option>`).join('')}</select></label>
+    <details id="posture-alternatives"><summary>${t('Другие разрешённые системы','Other allowed systems')}</summary>
+     <small>${t('Подойдёт любая из отмеченных систем. Версия и канал проверяются для каждой.','Any selected OS can match. Version and channel apply to all.')}</small>
+     ${systems.map(s=>`<label class="check-row"><input data-posture-os type="checkbox" value="${s}"><span>${s}</span></label>`).join('')}</details>
     <label>${t('Минимальная версия Tailscale','Minimum Tailscale version')}<input id="posture-version" maxlength="17" placeholder="1.98.0" dir="ltr"></label>
     <label class="check-row"><input id="posture-stable" type="checkbox"><span>${t('Только стабильный канал обновлений','Require stable release channel')}</span></label>
+    <label class="check-row"><input id="posture-alert" type="checkbox"><span>${t('Предупреждать в Tailscale, если устройство не прошло проверку','Show a Tailscale warning when the check fails')}</span></label>
+    <label id="posture-notice" hidden>${t('Сообщение пользователю (необязательно)','Message to the user (optional)')}<input id="posture-message" maxlength="256"></label>
     <label>${t('Добавить условие к разрешению','Require posture on grant')}<select id="posture-grant"><option value="">${t('Только определение','Definition only')}</option>${options}</select></label>
     <small>${t('Доступны только grants без проверки и без общей defaultSrcPosture. Диагностика устройства доступна в разделе управления Tailscale.','Only grants without a check or a defaultSrcPosture are available. See Tailscale management for device diagnostics.')}</small>
     <output id="posture-preview" dir="ltr" aria-live="polite"></output>
@@ -1753,30 +1810,68 @@ const networkAdmin=(()=>{
    const error=$('#admin-editor-error'),remove=$('#posture-remove'),preview=$('#posture-preview');
    const selected=()=>pick.value===''?'':names[Number(pick.value)];
    const ver=/^\d{1,5}\.\d{1,5}(?:\.\d{1,5})?$/;
-   const assertions=()=>[os.value&&`node:os == '${os.value}'`,version.value&&`node:tsVersion >= '${version.value}'`,stable.checked&&"node:tsReleaseTrack == 'stable'"].filter(Boolean);
-   const refresh=()=>{preview.textContent=assertions().join('\n')};
+   const additional=$$('[data-posture-os]',form),alert=$('#posture-alert'),message=$('#posture-message');
+   const assertions=()=>{
+    const allowed=[...new Set([os.value,...additional.filter(f=>f.checked).map(f=>f.value)].filter(Boolean))];
+    const system=allowed.length>1?`node:os IN ['${allowed.join("', '")}']`:allowed.length?`node:os == '${allowed[0]}'`:'';
+    return [system,version.value&&`node:tsVersion >= '${version.value}'`,stable.checked&&"node:tsReleaseTrack == 'stable'"].filter(Boolean);
+   };
+   const definition=()=>{
+    const rows=assertions();
+    if(alert.checked)return {assertions:rows,onFailure:{showAlerts:['warn-in-client'],...(message.value?{endUserMessage:message.value}:{})}};
+    return Array.isArray(checks[selected()])?rows:{assertions:rows};
+   };
+   const refresh=()=>{
+    const blocked=$('#posture-save').disabled;
+    for(const field of additional){
+     if(field.value===os.value)field.checked=false;
+     field.disabled=blocked||!os.value||field.value===os.value;
+     if(!os.value)field.checked=false;
+    }
+    $('#posture-alternatives').hidden=!os.value;
+    $('#posture-notice').hidden=!alert.checked;
+    message.disabled=blocked||!alert.checked;
+    preview.textContent=blocked?'':JSON.stringify(definition(),null,2);
+   };
    const referenced=(obj,key)=>typeof obj==='string'?obj.toLowerCase()===key.toLowerCase():!!obj&&typeof obj==='object'&&Object.values(obj).some(v=>referenced(v,key));
    const change=()=>{
     const k=selected();
     name.readOnly=!!k;name.value=k.slice(8);os.value='';version.value='';stable.checked=false;grant.value='';
+    alert.checked=false;message.value='';for(const field of additional)field.checked=false;
     let valid=true;
     if(k){
-     const rows=checks[k];
-     valid=Array.isArray(rows)&&rows.length>0&&/^posture:[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(k);
+     const item=checks[k],rows=postureAssertions(item);
+     valid=accessList(rows)&&/^posture:[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(k);
+     if(valid&&!Array.isArray(item)){
+      valid=Object.keys(item).every(f=>['assertions','onFailure'].includes(f));
+      if(valid&&Object.hasOwn(item,'onFailure')){
+       const failure=item.onFailure,text=failure?.endUserMessage;
+       valid=Array.isArray(failure?.showAlerts)&&failure.showAlerts.length===1&&failure.showAlerts[0]==='warn-in-client'&&
+        Object.keys(failure).every(f=>['showAlerts','endUserMessage'].includes(f))&&
+        (text===undefined||typeof text==='string'&&text.length<=256&&!/[\r\n]/.test(text));
+       if(valid){alert.checked=true;message.value=text||''}
+      }
+     }
      if(valid)for(const assertion of rows){
       const m=typeof assertion==='string'&&assertion.match(/^node:(os ==|tsVersion >=|tsReleaseTrack ==) '([a-z0-9.]+)'$/);
-      if(m&&m[1]==='os =='&&systems.includes(m[2])&&!os.value)os.value=m[2];
+      const multi=assertion.match(/^node:os IN \[\s*('[a-z]+'(?:,\s*'[a-z]+')*)\s*\]$/);
+      if(multi&&!os.value){
+       const values=multi[1].match(/[a-z]+/g);
+       if(values.some(v=>!systems.includes(v))||new Set(values).size!==values.length){valid=false;break}
+       os.value=values[0];for(const field of additional)field.checked=values.slice(1).includes(field.value);
+      }else if(m&&m[1]==='os =='&&systems.includes(m[2])&&!os.value)os.value=m[2];
       else if(m&&m[1]==='tsVersion >='&&ver.test(m[2])&&!version.value)version.value=m[2];
       else if(m&&m[1]==='tsReleaseTrack =='&&m[2]==='stable'&&!stable.checked)stable.checked=true;
       else {valid=false;break}
      }
     }
     error.textContent=valid?'':unsupported;
-    for(const input of [os,version,stable,grant,$('#posture-save')])input.disabled=!valid;
+    for(const input of [os,version,stable,alert,grant,$('#posture-save')])input.disabled=!valid;
+    $('#posture-alternatives').open=additional.some(f=>f.checked);
     remove.hidden=!k||!valid||referenced(root,k);
-    if(valid)refresh();else preview.textContent='';
+    refresh();
    };
-   pick.onchange=change;change();form.oninput=refresh;
+   pick.onchange=change;change();form.oninput=refresh;form.onchange=refresh;
    $('#admin-cancel').onclick=()=>dialog.close();
    function patch(deleting){
     if(policyBusy()||policy!==p||source!==p.draft||$('#posture-save').disabled)return;
@@ -1785,7 +1880,7 @@ const networkAdmin=(()=>{
     if(deleting&&(!selected()||referenced(root,k)))return;
     if(!deleting&&(!assertions().length||version.value&&!ver.test(version.value))){error.textContent=t('Задайте хотя бы одно условие. Пример версии — 1.98.0.','Set at least one assertion. Use a version such as 1.98.0.');return}
     try{
-     let text=policyPatch(doc,['postures',k],assertions(),deleting);
+     let text=policyPatch(doc,['postures',k],definition(),deleting);
      if(!deleting&&grant.value!==''){
       const index=Number(grant.value);
       if(!canAttach(grants[index]))throw Error(unsupported);
@@ -2117,7 +2212,7 @@ const networkAdmin=(()=>{
       ${policySelectors('via',t('Через узлы с тегами (via)','Via tagged routers'),'via','tag:router',r.via||[],all)}
       <small>${t('Любой из указанных тегов. Пустое поле снимает ограничение этого правила. Другие разрешения продолжают действовать. Проверьте поддержку via на сервере.','Any listed tag matches. Leaving this blank removes the restriction on this rule. Other grants remain effective. Check via support on the server.')}</small></details>`;
     if(!acl&&login.provider==='tailscale'){
-     const names=[...new Set([...(r.srcPosture||[]),...Object.keys(all.postures||{}).filter(key=>/^posture:[a-zA-Z][a-zA-Z0-9_-]*$/.test(key)&&accessList(all.postures[key]))])];
+     const names=[...new Set([...(r.srcPosture||[]),...Object.keys(all.postures||{}).filter(key=>/^posture:[a-zA-Z][a-zA-Z0-9_-]*$/.test(key)&&accessList(postureAssertions(all.postures[key])))])];
      const inherited=Object.keys(all).some(key=>key.toLowerCase()==='defaultsrcposture');
      if(names.length&&(!inherited||r.srcPosture)){
       fields+=`<details id="policy-posture-options" ${r.srcPosture?'open':''}><summary>${t('Проверки источника','Source conditions')} · Device Posture</summary>
@@ -2563,14 +2658,30 @@ const networkAdmin=(()=>{
      <p>${t('Панель проверяет выбранный узел каждый час. Через 7 дней она сохранит копию и снимет одобрения с выбранных адресов, если узел по-прежнему их не объявляет. Каждая следующая партия проверяется ещё 7 дней.','Checks run hourly for 7 days before each cleanup. The panel backs up and removes approvals for the selected public host addresses if the selected device never advertises them during checks.')}</p>
      <p class="muted small">${t('Подсети, Exit Node, адреса с автоодобрением и пересечения с другими узлами исключены. При изменениях или пропуске проверок задание отменяется.','Subnets, exit routes, automatic approvals and overlaps with other nodes are excluded. Changes or missed checks cancel this task.')}</p>
      ${choices.length?`<label>${t('Устройство','Device')}<select id="care-id">${choices.map(d=>`<option value="${E(d.id)}">${E(deviceName(d))} · ID ${E(d.id)}</option>`).join('')}</select></label>
+       ${choices.length>1?`<details><summary>${t('Добавить устройства','Add devices')}</summary>
+        <p class="muted small">${t('До 8 устройств с учётом основного. Для каждого нужен свободный слот. При групповом выборе проверяются все подходящие адреса.','Up to 8 devices including the first one. Each requires a free slot. Group review covers all eligible addresses.')}</p>
+        <div class="care-routes">${choices.map(d=>`<label class="check-row"><input type="checkbox" data-care-extra value="${E(d.id)}"><span>${E(deviceName(d))} · ID ${E(d.id)}</span></label>`).join('')}</div></details>`:''}
        <label class="check-row"><input id="care-v6" type="checkbox"><span>${t('Помимо IPv4 /32 проверить публичные IPv6 /128','Include public IPv6 /128 alongside IPv4 /32')}</span></label>
        <label>${t('Расписание','Schedule')}<select id="care-weeks"><option value="0">${t('Один раз через 7 дней','Once after 7 days')}</option>${[2,4,8].map(n=>`<option value="${n}">${t('Раз в неделю, число этапов','Weekly, total batches')} · ${n}</option>`).join('')}</select></label>
        ${actionButton('care-preview',t('Проверить адреса','Check addresses'),'primary')}`:`<p class="muted">${t('Нет подключённых устройств с лишними одобрениями /32 или /128.','No online devices with unused /32 or /128 approvals.')}</p>`}
      <h3>${t('Временный доступ','Temporary access')}</h3>
      <p>${t('Откройте «Правила доступа». В сохранённых изолированных группах выберите направление и время доступа.','Open Access rules to schedule a one-way connection between saved, isolated groups.')}</p></div>`);
+    if($('#care-id')){
+     const primary=$('#care-id'),extras=$$('[data-care-extra]',dialog);
+     const sync=()=>{
+      for(const field of extras)if(field.value===primary.value)field.checked=false;
+      const full=extras.filter(f=>f.checked).length>=7;
+      for(const field of extras)field.disabled=field.value===primary.value||(!field.checked&&full);
+     };
+     primary.onchange=sync;for(const field of extras)field.onchange=sync;sync();
+    }
     if($('#care-preview'))$('#care-preview').onclick=()=>{
      const args={id:$('#care-id').value,...(Number($('#care-weeks').value)?{careWeeks:Number($('#care-weeks').value)}:{}),...($('#care-v6').checked?{includeIPv6:true}:{})};
-     void careRequest('carePreview',args,j=>reviewCare(j,args));
+     const extra=$$('[data-care-extra]:checked',dialog).map(f=>f.value);
+     if(extra.length){
+      args.careNodes=[args.id,...extra];delete args.id;
+      void careRequest('carePreview',args,j=>reviewCareBatch(j,args));
+     }else void careRequest('carePreview',args,j=>reviewCare(j,args));
     };
     return;
    }
@@ -2639,6 +2750,21 @@ const networkAdmin=(()=>{
     const narrow={...args,careRoutes:[...selected]};
     void careRequest('carePreview',narrow,result=>reviewCare(result,narrow));
    };
+  }
+  function reviewCareBatch(batch,args){
+   const jobs=batch.jobs;
+   if(!batch.expect||!Array.isArray(jobs)||jobs.length!==args.careNodes.length||jobs.some((job,i)=>job.id!==args.careNodes[i]||!job.removed?.length))throw Error(t('Список изменился. Проверьте узлы ещё раз.','Device list changed. Check again.'));
+   openEditor(t('Групповая очистка','Group cleanup'),`<div class="admin-care">
+    <strong>${t('Устройств','Devices')} · ${jobs.length} · ${t('Одобрений к снятию','Approvals to remove')} · ${E(batch.total)}</strong>
+    ${jobs.map(j=>careSummary(j)+`<small>${t('Одобрения до и после','Approvals before and after')} · ${E(j.beforeCount)} → ${E(j.afterCount)}</small>`).join('')}
+    <p class="note warn">${t('Перед сохранением панель перепроверит все узлы. Через 7 дней начнётся снятие перечисленных одобрений. Каждое задание можно отменить отдельно. Для восстановления нужно заново объявить адреса.','Every device is rechecked before scheduling. Removal starts in 7 days. Each task can be cancelled separately. Restoring requires re-advertisement.')}</p>
+    <label class="check-row"><input id="care-batch-confirm" type="checkbox"><span>${t('Разрешаю все перечисленные этапы и хранение зашифрованного токена на роутере до завершения заданий. Выход из браузера их не отменит.','Allow all listed batches and storage of the encrypted token on the router until completion. Signing out will not cancel them.')}</span></label>
+    <div class="dialog-actions">${actionButton('care-batch-apply',t('Запланировать','Schedule'),'primary')}${actionButton('care-cancel',uiText('Отмена'))}</div></div>`);
+   const agree=$('#care-batch-confirm'),apply=$('#care-batch-apply');
+   apply.disabled=true;
+   agree.onchange=()=>apply.disabled=!agree.checked;
+   $('#care-cancel').onclick=()=>dialog.close();
+   apply.onclick=()=>agree.checked&&void careRequest('careEnable',{...args,expect:batch.expect,careConsent:true},showCare);
   }
   function reviewCare(job,args){
    const windowed=job.kind==='window';
@@ -3135,7 +3261,7 @@ const networkAdmin=(()=>{
   if(stored?.auto&&stored.control===activeControl())resume(stored);
   else signIn();
  }
- return {view,bind,reset,accessNotice,watchNotice,policyTree,knownServer:host=>profiles().some(p=>new URL(p.server).hostname===host)||activeControl()==='https://'+host};
+ return {view,bind,reset,accessNotice,watchNotice,policyTree,canCompare:()=>!!timelineProfile(),timelineNodes,knownServer:host=>profiles().some(p=>new URL(p.server).hostname===host)||activeControl()==='https://'+host};
 })();
 
 // Export remains local. The optional deployment endpoint accepts a typed plan only.
@@ -3163,6 +3289,12 @@ const deploymentPanel=(()=>{
       <label>${t('Номер подсети','Subnet number')}<input id="deploy-slot" type="number" min="1" max="8191" step="1" value="257" required></label>
       <output id="deploy-ranges" dir="ltr"></output>
      </div>
+     <div class="actions">
+      <button type="button" id="deploy-suggest">${t('Подобрать по домену','Suggest from domain')}</button>
+      <button type="button" id="deploy-import">${t('Открыть файл плана','Open plan file')}</button>
+      <input type="file" id="deploy-plan-file" accept=".json,application/json" hidden>
+     </div>
+     <small id="deploy-plan-note" role="status"></small>
      <p class="note warn">${t('Для управления из панели нужен API v0 в предварительной версии 0.30.0-beta.1. Стабильная 0.29.9 использует другой API. Мастер предназначен для нового проекта, исключите совпадения с действующей установкой.','Panel administration requires API v0 from preview release 0.30.0-beta.1. Stable 0.29.9 has a different API. This wizard is for new projects only. Avoid conflicts with existing installations.')}</p>
      <p>${t('Каждому серверу нужны свой домен, свободный порт, уникальный проект и отдельный план адресов. Доступ извне обеспечит действующий HTTPS-прокси на хосте.','Use a separate domain, free port, unique project and address plan for each server. A working HTTPS proxy on the host provides external access.')}</p>
     </div>
@@ -3186,8 +3318,7 @@ const deploymentPanel=(()=>{
    <div id="deploy-out" aria-live="polite"></div>
   </details>`;
  }
- function ranges(){
-  const slot=Number($('#deploy-slot').value);
+ function ranges(slot=Number($('#deploy-slot').value)){
   if(!Number.isInteger(slot)||slot<1||slot>8191)return null;
   return {slot,v4:`100.${64+Math.floor(slot/256)}.${slot%256}.0/24`,v6:`fd7a:115c:a1e0:${slot.toString(16)}::/64`};
  }
@@ -3266,14 +3397,17 @@ const deploymentPanel=(()=>{
   form.onsubmit=e=>{e.preventDefault();send('check')};
   start.onclick=()=>send('launch');
  }
- function headscale(name){
-  const host=$('#deploy-domain').value.trim().toLowerCase(),port=Number($('#deploy-port').value),subnet=ranges();
+ function projectPlan(){
+  return {domain:$('#deploy-domain').value.trim().toLowerCase(),port:Number($('#deploy-port').value),slot:Number($('#deploy-slot').value),version:$('#deploy-version').value};
+ }
+ function headscale(name,spec=projectPlan()){
+  const {domain:host,port,slot}=spec,subnet=ranges(slot);
   const labels=host.split('.');
   if(!subnet||!Number.isInteger(port)||port<1024||port>65535||host.length>245||labels.length<2||
     !labels.every(s=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s))||!/[a-z]/.test(labels.at(-1))||
     /(?:^|\.)(?:localhost|local|internal|onion|invalid|ts\.net|tailscale\.com)$/.test(host)||/^(?:0x[a-f0-9]+|\d+)$/.test(labels.at(-1))||
     $('#deploy-kind').value!=='manage'&&networkAdmin.knownServer(host))throw Error(t('Укажите отдельный домен, свободный порт и номер подсети от 1 до 8191.','Use a separate domain, a free port, and a subnet number from 1 to 8191.'));
-  const beta=$('#deploy-version').value==='beta',version=beta?'0.30.0-beta.1':'0.29.9';
+  const beta=spec.version==='beta',version=beta?'0.30.0-beta.1':'0.29.9';
   const project='tsk-hs-'+name+'-'+subnet.slot+(beta?'-v0':'-v1');
   const yaml=`name: ${project}
 services:
@@ -3404,6 +3538,8 @@ volumes:
   }
   const subnet=ranges();
   $('#deploy-ranges').textContent=subnet?subnet.v4+' · '+subnet.v6:'—';
+  $('#deploy-suggest').hidden=$('#deploy-kind').value!=='headscale';
+  $('#deploy-plan-note').textContent='';
   clearOutput();
  }
  function reset(){
@@ -3432,9 +3568,58 @@ volumes:
   const root=node();
   if(!authorized()||!root)return;
   decorateFields(root);mode();
-  const form=$('#deploy-form');
-  form.oninput=form.onchange=mode;
-  $('#deploy-clear').onclick=()=>{reset();root.open=true;$('#deploy-name').focus()};
+  const form=$('#deploy-form'),file=$('#deploy-plan-file');
+  let generation=0;
+  form.oninput=form.onchange=ev=>{if(ev.target!==file){generation++;mode()}};
+  function populate(spec){
+   const {name,domain,slot,port,version}=spec;
+   if(typeof domain!=='string'||domain!==domain.toLowerCase()||!Number.isInteger(slot)||!Number.isInteger(port))throw Error();
+   if(!/^[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?$/.test(name)||!['beta','stable'].includes(version))throw Error();
+   headscale(name,spec); // validate first, then replace the form as a unit
+   for(const [key,value] of Object.entries({name,domain,slot,port,version}))$('#deploy-'+key).value=value;
+   generation++;mode();
+   $('#deploy-plan-note').textContent=t('Проверьте порт, адреса и DNS на VPS. Подстановка не запускает сеть.','Check the port, addresses and DNS on the VPS. Filling the form does not start a network.');
+  }
+  $('#deploy-suggest').onclick=()=>{
+   if(!authorized()||root!==node()||$('#deploy-kind').value!=='headscale')return;
+   clearOutput();
+   const spec=projectPlan(),host=spec.domain;
+   // Deterministic hints only. Exclude known Tailscale device addresses.
+   let seed=0;
+   for(const c of host)seed=(seed*31+c.charCodeAt(0))>>>0;
+   const occupied=new Set();
+   for(const device of [data.tailscale.self,...(data.tailscale.peers||[])])for(const ip of device?.TailscaleIPs||[]){
+    const match=/^100\.(\d+)\.(\d+)\./.exec(ip);
+    if(match)occupied.add((Number(match[1])-64)*256+Number(match[2]));
+    const v6=/^fd7a:115c:a1e0:([0-9a-f]{1,4}):/i.exec(ip);
+    if(v6)occupied.add(parseInt(v6[1],16));
+   }
+   spec.name='hs-'+host.split('.')[0].slice(0,21).replace(/-+$/,'');
+   spec.slot=1+seed%8191;
+   while(occupied.has(spec.slot)&&occupied.size<8191)spec.slot=spec.slot%8191+1;
+   spec.port=18080+spec.slot;
+   try{if(occupied.has(spec.slot))throw Error();populate(spec)}
+   catch{$('#deploy-error').textContent=t('Укажите отдельный домен и проверьте доступность адресов.','Use a separate domain and verify available address space.')}
+  };
+  $('#deploy-import').onclick=()=>file.click();
+  file.onchange=async()=>{
+   const selected=file.files[0],ticket=++generation,kind=$('#deploy-kind').value;
+   file.value='';
+   if(!selected||!authorized()||kind==='ssh')return;
+   clearOutput();
+   const valid=()=>authorized()&&root===node()&&generation===ticket&&$('#deploy-kind').value===kind;
+   try{
+    if(selected.size>4096)throw Error();
+    const text=await selected.text();if(!valid())return;
+    // Require strict JSON and also reject ambiguous duplicate fields.
+    const plans=JSON.parse(text);
+    networkAdmin.policyTree('{"plans":'+text+'}');
+    if(!Array.isArray(plans)||plans.length!==1||Object.keys(plans[0]).sort().join(',')!=='domain,name,port,slot,version'||
+     !['name','domain','version'].every(k=>typeof plans[0][k]==='string')||/(?:tskey-|hskey-|PRIVATE KEY)/i.test(text))throw Error();
+    populate(plans[0]);
+   }catch{if(valid())$('#deploy-error').textContent=t('Выберите JSON с одним планом, выгруженным мастером. Пароли в файле не допускаются.','Select a JSON file with a single exported plan and no credentials.')}
+  };
+  $('#deploy-clear').onclick=()=>{generation++;reset();root.open=true;$('#deploy-name').focus()};
   form.onsubmit=e=>{
    e.preventDefault();clearOutput();
    if(!authorized()||root!==node())return;
@@ -3445,6 +3630,7 @@ volumes:
     const out=$('#deploy-out');
     out.innerHTML=`<h3>${E(plan.summary)}</h3>
      <div class="actions"><button id="deploy-download" type="button">${t('Скачать Compose','Download Compose')}</button>
+      ${plan.spec?`<button type="button" id="deploy-caddy">${t('Скачать фрагмент Caddyfile','Download Caddyfile snippet')}</button>`:''}
       ${plan.patch?`<button type="button" id="deploy-download-patch">${t('Скачать JSON Patch','Download JSON Patch')}</button>`:''}</div>
      ${plan.patch?`<p>${t('Сверьте правило в test с текущей политикой. Внесите только поля из add, проверьте черновик в редакторе и отдельно подтвердите запись. Файл содержит выбранное правило, храните его приватно.','Compare the test rule with the current policy. Add only the fields listed in add, validate the draft and confirm separately. Keep the patch private as it contains the selected rule.')}</p><pre dir="ltr">${E(plan.patch)}</pre>`:''}
      <details><summary>${t('Просмотреть Compose','Preview Compose')}</summary><pre dir="ltr">${E(plan.yaml)}</pre></details>
@@ -3460,7 +3646,16 @@ volumes:
      out.innerHTML=`<h3>${E(plan.summary)}</h3>`;
      deployOnVPS(out,plan,save);return;
     }
-    if(plan.spec)deployOnVPS(out,plan,save);
+    if(plan.spec){
+     $('#deploy-caddy').onclick=()=>save(`${plan.spec.domain} {
+    reverse_proxy 127.0.0.1:${plan.spec.port} {
+        header_up True-Client-IP {remote_host}
+        header_up X-Real-IP {remote_host}
+    }
+}
+`,plan.filename.replace('.yaml','.caddy'),'text/plain');
+     deployOnVPS(out,plan,save);
+    }
     $('#deploy-download').onclick=()=>save(plan.yaml,plan.filename,'application/yaml');
     if(plan.patch)$('#deploy-download-patch').onclick=()=>save(plan.patch,plan.filename.replace('.yaml','.patch.json'),'application/json-patch+json');
    }catch(error){$('#deploy-error').textContent=error.message}
